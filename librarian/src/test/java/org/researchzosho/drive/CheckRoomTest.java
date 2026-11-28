@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -71,15 +72,26 @@ class CheckRoomTest {
         assertEquals(ContentJudge.Verdict.UNJUDGED, new ContentJudge(null, m -> slow.classify(m, 4)).ask("A page.", "Is it about ferries?").verdict());
         assertTrue(System.currentTimeMillis() - t0 < 1_900, "one limit: " + (System.currentTimeMillis() - t0) + " ms");
         assertEquals(List.of(4), asked, "never asked again after a time out");
-        // a model that thought for most of the limit: the second ask has what is left of it, not a limit of its own
+        // a model that thought for most of the limit: the second ask has what is left of it, not a limit of its own. The limit is counted
+        // on the test's own clock, so what is left never hangs on how fast this machine is (the public CI's Mac, 2026-11-28: a first ask
+        // that took 800 ms of a real second left under 50 ms there, the second ask was never made, and the test failed)
         stop(); asked.clear();
-        String url2 = serve(max -> max < DriveClient.THINKING_ROOM ? thought() : said("yes"), max -> max < DriveClient.THINKING_ROOM ? 800L : 2_000L);
-        DriveClient thinker = new DriveClient(url2, "m").decisionTimeout(Duration.ofSeconds(1));
-        long t1 = System.currentTimeMillis();
-        String s = thinker.classify(question(), 4);
-        long took = System.currentTimeMillis() - t1;
-        assertTrue(took < 1_450, "both asks within the one limit (a second limit of its own would take 1,800 ms): " + took + " ms, answered \"" + s + "\"");
-        assertEquals(List.of(4, DriveClient.THINKING_ROOM), asked);
+        AtomicLong nanos = new AtomicLong(1_000_000_000L);
+        DriveClient.DECISION_NANOS = nanos::get;
+        try {
+            // the first ask takes six of the limit's ten seconds: the second is asked with the four that are left, and answered
+            String url2 = serve(max -> { if (max < DriveClient.THINKING_ROOM) nanos.addAndGet(Duration.ofSeconds(6).toNanos()); return max < DriveClient.THINKING_ROOM ? thought() : said("yes"); }, max -> 0L);
+            DriveClient thinker = new DriveClient(url2, "m").decisionTimeout(Duration.ofSeconds(10));
+            assertEquals("yes", thinker.classify(question(), 4), "asked again with what is left of the one limit");
+            assertEquals(List.of(4, DriveClient.THINKING_ROOM), asked);
+            // the first ask takes all but 20 ms of the limit: under 50 ms are left, so no second ask is made. A second ask with a limit of
+            // its own would have been made here
+            stop(); asked.clear();
+            String url3 = serve(max -> { if (max < DriveClient.THINKING_ROOM) nanos.addAndGet(Duration.ofSeconds(10).toNanos() - 20_000_000L); return max < DriveClient.THINKING_ROOM ? thought() : said("yes"); }, max -> 0L);
+            DriveClient spent = new DriveClient(url3, "m").decisionTimeout(Duration.ofSeconds(10));
+            assertEquals("", spent.classify(question(), 4), "nothing is left of the one limit: unanswered");
+            assertEquals(List.of(4), asked, "and the second ask was never made");
+        } finally { DriveClient.DECISION_NANOS = System::nanoTime; }
         // and such a model is asked to reason briefly, beside thinking off
         ObjectNode body = M.createObjectNode();
         DriveClient.decisionSettings(body);

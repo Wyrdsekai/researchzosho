@@ -41,6 +41,7 @@ import java.util.TreeMap;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.LongFunction;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.function.BooleanSupplier;
 import java.util.concurrent.ConcurrentHashMap;
@@ -1611,7 +1612,14 @@ public final class DriveClient {
      */
     public static final long PICTURE_SEED = 0;
 
-    public String classify(ArrayNode messages, int maxTokens) { return classify(messages, maxTokens, System.nanoTime()); }
+    /**
+     * The clock a typed question's one limit is counted on ({@link System#nanoTime}). A test sets its own, so what is left of the limit
+     * for a second ask does not hang on how fast the machine is (the public CI's Mac runner, 2026-11-28: a first ask that left 200 ms
+     * on a fast machine left none there, and the second was never made).
+     */
+    static volatile LongSupplier DECISION_NANOS = System::nanoTime;
+
+    public String classify(ArrayNode messages, int maxTokens) { return classify(messages, maxTokens, DECISION_NANOS.getAsLong()); }
 
     /**
      * The same, inside a limit that began at {@code began} ({@link System#nanoTime}): a typed question the server refused, then asked this
@@ -1669,7 +1677,7 @@ public final class DriveClient {
         CLASSIFY_UNANSWERED.remove();
         Duration limit = decisionLimitFor(promptChars(body), maxTokens);
         if (decisionLimit != null) {
-            limit = decisionLimit.minus(Duration.ofNanos(System.nanoTime() - began));
+            limit = decisionLimit.minus(Duration.ofNanos(DECISION_NANOS.getAsLong() - began));
             if (limit.toMillis() < 50) { CLASSIFY_PROBLEM.set("the time for the question had run out"); CLASSIFY_UNANSWERED.set(new HttpTimeoutException("the time for the question had run out")); return ""; }
         }
         if (bedrock != null || anthropic != null || openai != null) {
@@ -1680,7 +1688,7 @@ public final class DriveClient {
                 if (content.isBlank() && !msg.path("reasoning_content").asText("").isBlank() && maxTokens < THINKING_ROOM) {
                     // a model that reasons spent the small budget thinking (gpt-oss, the live check of 2026-11-18): once more with room, and
                     // inside a request within what is left of its one limit; never after a refusal or a time out, which throw before this
-                    Duration left = decisionLimit != null ? decisionLimit.minus(Duration.ofNanos(System.nanoTime() - began)) : decisionLimitFor(promptChars(body), THINKING_ROOM);
+                    Duration left = decisionLimit != null ? decisionLimit.minus(Duration.ofNanos(DECISION_NANOS.getAsLong() - began)) : decisionLimitFor(promptChars(body), THINKING_ROOM);
                     if (left.toMillis() >= 50) {
                         body.put("max_tokens", THINKING_ROOM);
                         msg = accept(bedrock != null ? bedrock.chat(model, body, left) : anthropic != null ? anthropic.chat(model, body, left) : openai.chat(model, body, left), where);
@@ -1757,7 +1765,7 @@ public final class DriveClient {
                 body.put("max_tokens", THINKING_ROOM);
                 // inside a request the two asks share its one limit, so a check never waits it twice (round F); in a run the second has its own
                 if (decisionLimit != null) {
-                    limit = decisionLimit.minus(Duration.ofNanos(System.nanoTime() - began));
+                    limit = decisionLimit.minus(Duration.ofNanos(DECISION_NANOS.getAsLong() - began));
                     if (limit.toMillis() < 50) { CLASSIFY_PROBLEM.set("the model thought before answering and gave no answer"); return ""; }
                 } else limit = decisionLimitFor(body.toString().length(), THINKING_ROOM);
                 continue;
