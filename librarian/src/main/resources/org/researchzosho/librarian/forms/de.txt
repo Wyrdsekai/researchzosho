@@ -1,0 +1,205 @@
+# The words of this language written as themselves only in the search index (WordForms): no folded form, no stem, so
+# each matches only itself. Besides these, the program takes the language's stop words from Lucene's own list for it.
+# Word, a tab, why. Two parts:
+# 1. The number words: the cardinals from null to zwanzig, the tens, hundert and tausend (with the Swiss ss), and the ordinals in their five endings, as the language's grammar gives them.
+#    A number is never another word's form.
+# 2. The measured list: of the 200 commonest pairs of words that the light stemmer (with folding) gives a form in common, in the
+#    50,000 commonest words of the language (OpenSubtitles 2018 frequency lists), the pairs read by hand on 2026-11-27 that are two
+#    different words, by a rule written before the count; one word of each pair. Not meant to be complete: about one pair in
+#    twenty of those read was two different words, and they do not thin out further down.
+
+null	number
+eins	number
+zwei	number
+drei	number
+vier	number
+fünf	number
+sechs	number
+sieben	number
+acht	number
+neun	number
+zehn	number
+elf	number
+zwölf	number
+dreizehn	number
+vierzehn	number
+fünfzehn	number
+sechzehn	number
+siebzehn	number
+achtzehn	number
+neunzehn	number
+zwanzig	number
+dreißig	number
+dreissig	number
+vierzig	number
+fünfzig	number
+sechzig	number
+siebzig	number
+achtzig	number
+neunzig	number
+hundert	number
+tausend	number
+erste	number
+ersten	number
+erster	number
+erstes	number
+erstem	number
+zweite	number
+zweiten	number
+zweiter	number
+zweites	number
+zweitem	number
+dritte	number
+dritten	number
+dritter	number
+drittes	number
+drittem	number
+vierte	number
+vierten	number
+vierter	number
+viertes	number
+viertem	number
+fünfte	number
+fünften	number
+fünfter	number
+fünftes	number
+fünftem	number
+sechste	number
+sechsten	number
+sechster	number
+sechstes	number
+sechstem	number
+siebte	number
+siebten	number
+siebter	number
+siebtes	number
+siebtem	number
+siebente	number
+siebenten	number
+siebenter	number
+siebentes	number
+siebentem	number
+achte	number
+achten	number
+achter	number
+achtes	number
+achtem	number
+neunte	number
+neunten	number
+neunter	number
+neuntes	number
+neuntem	number
+zehnte	number
+zehnten	number
+zehnter	number
+zehntes	number
+zehntem	number
+elfte	number
+elften	number
+elfter	number
+elftes	number
+elftem	number
+zwölfte	number
+zwölften	number
+zwölfter	number
+zwölftes	number
+zwölftem	number
+dreizehnte	number
+dreizehnten	number
+dreizehnter	number
+dreizehntes	number
+dreizehntem	number
+vierzehnte	number
+vierzehnten	number
+vierzehnter	number
+vierzehntes	number
+vierzehntem	number
+fünfzehnte	number
+fünfzehnten	number
+fünfzehnter	number
+fünfzehntes	number
+fünfzehntem	number
+sechzehnte	number
+sechzehnten	number
+sechzehnter	number
+sechzehntes	number
+sechzehntem	number
+siebzehnte	number
+siebzehnten	number
+siebzehnter	number
+siebzehntes	number
+siebzehntem	number
+achtzehnte	number
+achtzehnten	number
+achtzehnter	number
+achtzehntes	number
+achtzehntem	number
+neunzehnte	number
+neunzehnten	number
+neunzehnter	number
+neunzehntes	number
+neunzehntem	number
+zwanzigste	number
+zwanzigsten	number
+zwanzigster	number
+zwanzigstes	number
+zwanzigstem	number
+dreißigste	number
+dreißigsten	number
+dreißigster	number
+dreißigstes	number
+dreißigstem	number
+dreissigste	number
+dreissigsten	number
+dreissigster	number
+dreissigstes	number
+dreissigstem	number
+vierzigste	number
+vierzigsten	number
+vierzigster	number
+vierzigstes	number
+vierzigstem	number
+fünfzigste	number
+fünfzigsten	number
+fünfzigster	number
+fünfzigstes	number
+fünfzigstem	number
+sechzigste	number
+sechzigsten	number
+sechzigster	number
+sechzigstes	number
+sechzigstem	number
+siebzigste	number
+siebzigsten	number
+siebzigster	number
+siebzigstes	number
+siebzigstem	number
+achtzigste	number
+achtzigsten	number
+achtzigster	number
+achtzigstes	number
+achtzigstem	number
+neunzigste	number
+neunzigsten	number
+neunzigster	number
+neunzigstes	number
+neunzigstem	number
+hundertste	number
+hundertsten	number
+hundertster	number
+hundertstes	number
+hundertstem	number
+tausendste	number
+tausendsten	number
+tausendster	number
+tausendstes	number
+tausendstem	number
+
+ihnen	them (met ihn, him)
+ihr	you, plural (met ihre, her/their)
+sich	the reflexive (met sicher, safe)
+schon	already (met schön, beautiful)
+wegen	because of (met weg, away)
+lieber	rather (met Liebe, love)
+schwester	sister (met schwer, heavy: the stemmer cuts both to schw)
+erst	only, not until (met erste, first)

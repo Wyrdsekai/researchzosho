@@ -23,6 +23,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -80,7 +81,11 @@ class ReserveTest {
         for (Thread t : calls) t.join();
         long spent = store.useSpentBy(u.id(), "operator");
         long passed = answers.stream().filter(a -> a == 200).count(), refused = answers.stream().filter(a -> a == 402).count();
-        assertTrue(refused > 0, "some were refused: " + answers);
-        assertTrue(spent <= 1_000_000 + 250_000 + 450_000, "the month's $1.00, its margin, and one call's worth at most; spent " + spent + " in " + passed + " calls");
+        // since 0.8.5 the gate answers at once; this test's client does not say it waits (the library's own drive client does, and is told
+        // "not now"), so when the others' holds fill the room it is refused at the cap, as before
+        assertTrue(passed >= 1 && refused > 0 && passed + refused == answers.size(), "the calls at once saw each other: " + answers);
+        assertTrue(spent <= 1_000_000, "never past the month's $1.00 (no margin since 0.8.5); spent " + spent + " in " + passed + " calls");
+        int again = c.send(HttpRequest.newBuilder(URI.create(env.get("RESEARCHZOSHO_DRIVE") + "/v1/chat/completions")).header(Gated.USE, u.id()).POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString()).statusCode();
+        assertEquals(402, again, "asked again once they ended: what was spent and its most pass the cap, and it is refused");
     }
 }

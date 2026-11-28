@@ -136,12 +136,22 @@ class NodeGatesTest {
             assertEquals(37_000, micros("acct_p", "search"), "Tavily's advanced search is two credits at $0.008");
             assertEquals(4, quantity("acct_p", "search"), "and still four searches against the searches cap");
             assertEquals(37_000, store.useSpent(u.id()), "the use's own dollars");
-            // the month's dollars hold for a search as for the model: past the cap and its margin, the search is refused
+            // a search puts its price aside before it is made, as a model call does (0.8.5): with less than one search's price left under the
+            // month it is not made, and the refusal says what was spent and what it could have cost
+            store.setCap("acct_p", Caps.MONTH_DOLLARS, 37_000 + 3_999);
+            r = c.send(HttpRequest.newBuilder(URI.create(search + "/brave/res/v1/web/search?q=held")).header(Gated.USE, u.id()).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(402, r.statusCode(), r.body());
+            assertTrue(r.body().contains("This account stopped at its cap for this month: $0.04 spent of $0.04, and the next step could cost up to $0.01."), r.body());
+            assertEquals(4, quantity("acct_p", "search"), "the search was not made");
+            store.setCap("acct_p", Caps.MONTH_DOLLARS, 37_000 + 4_000);
+            assertEquals(200, c.send(HttpRequest.newBuilder(URI.create(search + "/brave/res/v1/web/search?q=fits")).header(Gated.USE, u.id()).GET().build(), HttpResponse.BodyHandlers.ofString()).statusCode(), "its price fits: made");
+            assertEquals(5, quantity("acct_p", "search"));
+            // the month's dollars hold for a search as for the model: past the cap, the search is refused
             store.addUsage(List.of(new AccountStore.Usage(System.currentTimeMillis(), "acct_p", "lib_acct_p", u.id(), "model", "operator", "default", 1, 0, 1, 1, 0, 300_000, false)));
             store.setCap("acct_p", Caps.MONTH_DOLLARS, 0);
             r = c.send(HttpRequest.newBuilder(URI.create(search + "/brave/res/v1/web/search?q=more")).header(Gated.USE, u.id()).GET().build(), HttpResponse.BodyHandlers.ofString());
             assertEquals(402, r.statusCode(), r.body());
-            assertEquals(4, quantity("acct_p", "search"), "the refused search was not made");
+            assertEquals(5, quantity("acct_p", "search"), "the refused search was not made");
         } finally { place.stop(0); }
     }
 
@@ -290,14 +300,22 @@ class NodeGatesTest {
         assertEquals(403, none.statusCode());
         assertTrue(none.body().contains("must be part of work the service let start") && none.body().contains(Gated.MARK), none.body());
         assertEquals(0, model.calls.get(), "nothing reached the model");
-        // a use with a ceiling of $0.10: the gate lets it go a tenth past, at least $0.25, and then refuses
+        // a use with a ceiling of $0.10 (0.8.5: no margin past it): a call is made only while what was spent and its own most are within it;
+        // a call that says nothing of what it may write may write the program's own most, 4,096 tokens, $0.008 at $2 a million
         AccountStore.Use u = use("acct_c", 100_000);
-        store.addUsage(List.of(new AccountStore.Usage(System.currentTimeMillis(), "acct_c", u.library(), u.id(), "model", "operator", "default", 1, 0, 1, 1, 0, 340_000, false)));
-        assertEquals(200, call("/v1/chat/completions", u.id(), null, body).statusCode(), "under $0.35: its unit finishes");
-        store.addUsage(List.of(new AccountStore.Usage(System.currentTimeMillis(), "acct_c", u.library(), u.id(), "model", "operator", "default", 1, 0, 1, 1, 0, 20_000, false)));
+        store.addUsage(List.of(new AccountStore.Usage(System.currentTimeMillis(), "acct_c", u.library(), u.id(), "model", "operator", "default", 1, 0, 1, 1, 0, 90_000, false)));
+        assertEquals(200, call("/v1/chat/completions", u.id(), null, body).statusCode(), "$0.09 spent and its most of under a cent: within $0.10, made");
+        store.addUsage(List.of(new AccountStore.Usage(System.currentTimeMillis(), "acct_c", u.library(), u.id(), "model", "operator", "default", 1, 0, 1, 1, 0, 5_000, false)));
+        long calls = model.calls.get();
+        HttpResponse<String> stopped = call("/v1/chat/completions", u.id(), null, body);
+        assertEquals(402, stopped.statusCode());
+        assertTrue(stopped.body().contains("This work stopped at its cap: $0.10 spent of $0.10, and its next step could cost up to $0.01."), "below its cap, and no room for one more call's most: " + stopped.body());
+        assertEquals(calls, model.calls.get(), "the call was not made");
+        assertTrue(M.readTree(stopped.body()).path("next_step_dollars").asDouble() > 0.005, "and the refusal says what it could have cost, for the work's resume: " + stopped.body());
+        store.addUsage(List.of(new AccountStore.Usage(System.currentTimeMillis(), "acct_c", u.library(), u.id(), "model", "operator", "default", 1, 0, 1, 1, 0, 5_000, false)));
         HttpResponse<String> over = call("/v1/chat/completions", u.id(), null, body);
         assertEquals(402, over.statusCode());
-        assertTrue(over.body().contains("This work has spent the most it may ($0.10), so it stops here."), over.body());
+        assertTrue(over.body().contains("This work has spent the most it may ($0.10), so it stops here."), "spent to its ceiling: as before: " + over.body());
         // the account's month: $5 and a tenth more, and then every use of it is refused
         AccountStore.Use v = use("acct_d", -1);
         store.addUsage(List.of(new AccountStore.Usage(System.currentTimeMillis(), "acct_d", v.library(), "use_earlier", "model", "operator", "default", 1, 0, 1, 1, 0, 5_500_000, false)));

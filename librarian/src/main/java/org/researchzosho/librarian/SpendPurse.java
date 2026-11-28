@@ -42,13 +42,16 @@ final class SpendPurse implements DriveClient.Purse, AutoCloseable {
         return p;
     }
 
+    /** The job this work is part of ("" for none): the caps' hold stops that job at a cap ({@link Holds#here}). */
+    String jobId() { return jobId; }
+
     @Override public String use() { return use; }
     @Override public String lane() { return lane; }
 
     /** What a job of this kind is for. */
     static String purposeOfJob(String kind) {
         return switch (kind == null ? "" : kind) {
-            case "research", "career-search", "career-read", HomeFind.JOB_KIND -> RESEARCH;
+            case "research", "career-search", "career-read", CareerEmployers.JOB_KIND, HomeFind.JOB_KIND -> RESEARCH;
             case "crews" -> NIGHTLY;
             case "translate", Translation.JOB_KIND -> TRANSLATION;
             case VideoRecall.JOB_KIND, Collection.JOB_KIND -> PICTURE;
@@ -74,6 +77,9 @@ final class SpendPurse implements DriveClient.Purse, AutoCloseable {
     }
 
     private static volatile LibraryStore outside;
+
+    /** The library whose ledger takes the calls made outside any piece of work in this process now; null for none. */
+    static LibraryStore outside() { return outside; }
 
     /**
      * The calls made outside any piece of work (a request answered at once): each written alone, for other work, on the ledger of the

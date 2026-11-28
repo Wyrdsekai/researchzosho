@@ -154,7 +154,7 @@ class RateLimitsTest {
 
     /** A shared limit of 10 a window over two processes: 5 at each, and no more than the window's pace adds while the burst lasted. */
     static void heldInShares(Burst b, String what) {
-        long more = b.ms() * 2 * 5 / 20_000;   // the tokens the two buckets gain at 10 per 20 seconds while the burst lasts
+        long more = b.ms() * 2 * 5 / 10_000;   // the tokens the two buckets gain at 10 per 10 seconds while the burst lasts
         assertTrue(b.total() >= 10 && b.total() <= 10 + more, what + ": " + b.total() + " let through in " + b.ms() + " ms, of 16");
         for (int i = 0; i < 2; i++) assertTrue(b.ok()[i] >= 5 && b.ok()[i] <= 5 + more, what + ": process " + (i + 1) + " let " + b.ok()[i] + " through");
         assertNotNull(b.refused()[0], what); assertNotNull(b.refused()[1], what);
@@ -184,7 +184,7 @@ class RateLimitsTest {
     @EnabledOnOs(value = OS.LINUX, disabledReason = "starts the accounts service as a second process, which runs on Linux only in 0.8.0 and refuses to start elsewhere")
     void theFrequentLimitsAreEachProcesssShareAndTheTwoTogetherHoldTheWholeOne(@TempDir Path tmp) throws Exception {
         Proxy.OVERRIDE = "127.0.0.1";   // the router in front of both processes: the address it forwards counts
-        String window = "10 per 20 seconds";
+        String window = "10 per 10 seconds";   // each refusal's wait is waited out below: the window is as short as the bursts allow (one ran 84 ms)
         start(tmp, Map.of(RateLimits.Limit.API.setting(), window, RateLimits.Limit.PAGES.setting(), window, RateLimits.Limit.ADDRESS.setting(), window));
         AccountService.Made ann = AccountService.newAccount(store, root, "Ann Example", "", false, "the test");
         String key = store.mintKey(ann.account().id(), ann.library().id(), "read", "a script").secret();
@@ -199,7 +199,7 @@ class RateLimitsTest {
         assertEquals("rate_limited", err.path("code").asText(), no.body());
         assertTrue(err.path("message").asText().matches("Too many requests from this account\\. Try again in \\d+ seconds?\\."), no.body());
         long wait = retryAfter(no);
-        assertTrue(wait >= 1 && wait <= 5 && err.path("retry_after").asLong() == wait, "about 4 s, a fifth of the window at each process's half pace: " + wait);
+        assertTrue(wait >= 1 && wait <= 5 && err.path("retry_after").asLong() == wait, "about 2 s, a fifth of the window at each process's half pace: " + wait);
         // an MCP call is told the same as a JSON-RPC error, which the host's model reads
         HttpResponse<String> mcp = post(one.url(), "/rpc", program, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"library_status\",\"arguments\":{}}}");
         JsonNode env = M.readTree(mcp.body());
@@ -257,9 +257,10 @@ class RateLimitsTest {
         stub = new OidcTest.Stub();
         Oidc.OVERRIDE = OidcTest.settings(stub, "example.org");
         AccountService.SIGNUP_OVERRIDE = "anyone";
-        String window = "3 per 4 seconds";
+        // each limit's acts are made inside its window and its wait is waited out twice below: the windows are as short as the acts allow
+        String window = "3 per 2 seconds";
         Map<String, String> settings = new HashMap<>(Map.of(RateLimits.Limit.SIGNIN.setting(), window, RateLimits.Limit.JOIN.setting(), window, RateLimits.Limit.CHANGES.setting(), window,
-                RateLimits.Limit.SIGNUP.setting(), "2 per 4 seconds", RateLimits.Limit.ADDRESS.setting(), "off", RateLimits.Limit.PAGES.setting(), "off"));
+                RateLimits.Limit.SIGNUP.setting(), "2 per 2 seconds", RateLimits.Limit.ADDRESS.setting(), "off", RateLimits.Limit.PAGES.setting(), "off"));
         start(tmp, settings);
         AccountService.Made ann = AccountService.newAccount(store, root, "Ann Example", "", false, "the test");
         store.setPassword(ann.account().id(), Passwords.hash("ann's long password"));
@@ -270,6 +271,7 @@ class RateLimitsTest {
 
         // ---- failed sign-ins from one address, three names at the two processes; the fourth is refused before its password is read ----
         String[] names = {"Nobody One", "Nobody Two", "Ann Example"};
+        long signinsFrom = System.currentTimeMillis();
         for (int i = 0; i < 3; i++) assertEquals(403, post(i % 2 == 0 ? one.url() : twoUrl, "/login", form, "name=" + enc(names[i]) + "&password=wrong").statusCode());
         HttpResponse<String> signin = post(twoUrl, "/login", form, "name=" + enc("Ann Example") + "&password=" + enc("ann's long password"));
         long signinAt = System.currentTimeMillis();
@@ -280,6 +282,7 @@ class RateLimitsTest {
 
         // ---- join links opened from one address: the fourth is refused before its code is looked at ----
         String code = store.newInvite(AccountService.newAccount(store, root, "Bo Example", "", false, "the test").account().id(), "the test", 7);
+        long joinsFrom = System.currentTimeMillis();
         for (int i = 0; i < 3; i++) assertEquals(403, send(i % 2 == 0 ? one.url() : twoUrl, "/join?code=not-a-code-" + i, Map.of("Accept", "text/html")).statusCode());
         HttpResponse<String> join = send(twoUrl, "/join?code=" + code, Map.of("Accept", "text/html"));
         long joinAt = System.currentTimeMillis();
@@ -289,6 +292,7 @@ class RateLimitsTest {
         // ---- sign-ups through the provider from one address: two, then the third is refused on the sign-in page ----
         int accounts = store.accounts().size();
         HttpResponse<String> third = null;
+        long signupsFrom = System.currentTimeMillis();
         for (int i = 0; i < 3; i++) {
             stub.sub = "sub-" + i; stub.email = "person" + i + "@example.org"; stub.name = "Person " + i;
             HttpResponse<String> go = send(i % 2 == 0 ? one.url() : twoUrl, "/login/oidc", Map.of());
@@ -319,6 +323,7 @@ class RateLimitsTest {
         assertEquals(accounts + 3, store.accounts().size());
 
         // ---- changes to a password, a wrong current one counted: the fourth is refused on the account page ----
+        long changesFrom = System.currentTimeMillis();
         for (int i = 0; i < 3; i++) {
             HttpResponse<String> r = post(i % 2 == 0 ? one.url() : twoUrl, "/account", ann1, "op=password&current=wrong&password=" + enc("a new long password") + "&again=" + enc("a new long password"));
             assertEquals(303, r.statusCode(), r.body());
@@ -331,12 +336,17 @@ class RateLimitsTest {
 
         // ---- people one account invites into its libraries: two, then the third is refused and makes no link ----
         int before = store.accounts().size();
+        long invitesFrom = System.currentTimeMillis();
         for (int i = 0; i < 2; i++) assertEquals(200, post(i % 2 == 0 ? one.url() : twoUrl, "/account", ann1, "op=member-let-in&library=" + ann.library().id() + "&name=" + enc("New Name " + i) + "&level=read").statusCode());
         HttpResponse<String> made = post(twoUrl, "/account", ann1, "op=member-let-in&library=" + ann.library().id() + "&name=" + enc("New Name 2") + "&level=read");
         long madeAt = System.currentTimeMillis();
         assertEquals(429, made.statusCode());
         assertTrue(made.body().matches("(?s).*Too many people invited by this account just now\\. Try again in \\d seconds?\\..*"), made.body());
         assertEquals(2, store.invitations(ann.library().id()).size(), "the third made nothing");
+
+        // each limit's acts came inside its window of 2 s (said, so that a window too short for a slow machine is seen before it fails)
+        System.out.println("[limits] the acts up to each refusal took: sign-ins " + (signinAt - signinsFrom) + " ms, join links " + (joinAt - joinsFrom) + " ms, sign-ups "
+                + (thirdAt - signupsFrom) + " ms, password changes " + (changeAt - changesFrom) + " ms, invitations " + (madeAt - invitesFrom) + " ms");
 
         // ---- and both let go once their own waits have passed ----
         waitOut(changeAt, change); waitOut(madeAt, made);

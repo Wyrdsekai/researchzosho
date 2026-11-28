@@ -21,6 +21,10 @@ print(v["verdict"], [a["id"] for a in v["accepted"]], [d["id"] for d in v["unrev
 
 text = lib.read("https://example.org/paper.pdf", max_chars=4000)["text"]
 
+# the reports that hold these words, the ones whose question holds them first, each with the passage and its section
+for r in lib.reports(words="keigo subtitles")["reports"]:
+    print(r["day"], r["id"], r["title"], r.get("section"), r.get("passage"))
+
 job = lib.research("What did Japanese sources say about keigo in subtitles after 2020?")
 result = lib.wait(job["job_id"])          # an overnight ask; poll or wait
 

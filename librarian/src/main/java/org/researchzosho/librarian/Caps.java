@@ -12,6 +12,22 @@ import java.util.Map;
 final class Caps {
     private Caps() { }
 
+    /** What the caps' one rule answers a send: it goes, it waits for others to end, or its work stops at the cap. */
+    enum Room { START, NOT_NOW, CAPPED }
+
+    /**
+     * The caps' one rule (0.8.5), the one piece of code the service's store ({@link AccountStore#reserve}) and a library of one's own's
+     * ({@link CapsStore#reserve}) both answer by: a send goes only when what was spent and its own most are within the cap; when they are,
+     * but not with what other sends in flight hold too, not now (it waits and asks again); else its work stops at the cap. So nothing passes
+     * a cap, and work is stopped no more than one send's most below it. {@code cap} -1: no cap.
+     */
+    static Room room(long spent, long holding, long mine, long cap) {
+        if (cap < 0) return Room.START;
+        if (spent + mine > cap) return Room.CAPPED;
+        if (spent + holding + mine > cap) return Room.NOT_NOW;
+        return Room.START;
+    }
+
     /** A month's dollars of the service's model (the person's own key's work is not counted against it). */
     static final String MONTH_DOLLARS = "month_dollars";
     /** A month's searches through the service's paid search places. */
@@ -80,4 +96,10 @@ final class Caps {
     static String size(long mb) { return mb >= 1024 ? String.format(Locale.ROOT, "%.1f GB", mb / 1024.0) : mb + " MB"; }
 
     static String dollars(long micros) { return String.format(Locale.ROOT, "$%.2f", micros / 1_000_000.0); }
+
+    /** The most something may cost, as a person reads it: rounded up to the cent, so a step that may cost a fraction of one is never "$0.00". */
+    static String dollarsUp(long micros) { return String.format(Locale.ROOT, "$%.2f", Math.ceil(Math.max(0, micros) / 10_000.0) / 100.0); }
+
+    /** What is left under a cap, as a person reads it: rounded down to the cent, so it never reads as more room than there is. */
+    static String dollarsDown(long micros) { return String.format(Locale.ROOT, "$%.2f", Math.floor(Math.max(0, micros) / 10_000.0) / 100.0); }
 }

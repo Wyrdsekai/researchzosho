@@ -75,6 +75,35 @@ class CareerSourcesTest {
         assertTrue(asked.stream().noneMatch(u -> u.contains("indeed")), "a job board is never read");
     }
 
+    @Test void aHybridJobOnAshbyIsAJobAtItsPlaceWithHybridSaidNotRemoteWork() {   // 0.8.5: Ashby's isRemote is true for Remote and Hybrid alike
+        pages.put("https://api.ashbyhq.com/posting-api/job-board/petitpont?includeCompensation=true", """
+                {"jobs": [
+                  {"title": "iOS Engineer", "location": "Paris", "isRemote": true, "workplaceType": "Hybrid", "jobUrl": "https://jobs.ashbyhq.com/petitpont/1"},
+                  {"title": "Android Engineer", "location": "Paris", "isRemote": true, "workplaceType": "Remote", "jobUrl": "https://jobs.ashbyhq.com/petitpont/2"},
+                  {"title": "Web Engineer", "location": "Lyon", "isRemote": false, "workplaceType": "OnSite", "jobUrl": "https://jobs.ashbyhq.com/petitpont/3"},
+                  {"title": "Data Engineer", "location": "Lille", "isRemote": true, "jobUrl": "https://jobs.ashbyhq.com/petitpont/4"},
+                  {"title": "ML Engineer", "location": "Remote (France)", "isRemote": true, "workplaceType": "Hybrid", "jobUrl": "https://jobs.ashbyhq.com/petitpont/5"},
+                  {"title": "QA Engineer", "location": "Nantes (Hybrid)", "isRemote": true, "workplaceType": "Hybrid", "jobUrl": "https://jobs.ashbyhq.com/petitpont/6"},
+                  {"title": "SRE Engineer", "location": "", "isRemote": true, "workplaceType": "Hybrid", "jobUrl": "https://jobs.ashbyhq.com/petitpont/7"},
+                  {"title": "Security Engineer", "location": "Paris", "isRemote": true, "workplaceType": "Hybrid", "jobUrl": "https://jobs.ashbyhq.com/petitpont/8",
+                   "secondaryLocations": [{"location": "Remote", "address": {"postalAddress": {"addressCountry": "France"}}}, {"location": "London"},
+                                          {"location": "Remote (EU)", "address": {"postalAddress": {"addressCountry": "Germany"}}}]}]}""");
+        List<Opening> got = CareerSources.read(new Feed("ashby", "petitpont", "a test"), "Petit Pont", List.of()).openings();
+        assertEquals(8, got.size());
+        assertFalse(got.get(0).remote(), "hybrid is not remote work"); assertEquals("Paris, hybrid", got.get(0).location(), "its place, with hybrid said");
+        assertTrue(got.get(1).remote()); assertEquals("Paris", got.get(1).location());
+        assertFalse(got.get(2).remote()); assertEquals("Lyon", got.get(2).location());
+        assertTrue(got.get(3).remote(), "no workplace type given: the flag is all the board says");
+        assertTrue(got.get(4).remote(), "the place's own words say remote"); assertEquals("Remote (France)", got.get(4).location());
+        assertFalse(got.get(5).remote()); assertEquals("Nantes (Hybrid)", got.get(5).location(), "said once");
+        assertFalse(got.get(6).remote()); assertEquals("", got.get(6).location(), "no place given stays no place given");
+        assertTrue(got.get(7).remote(), "hybrid in Paris, and remote from France as another of its places");
+        assertEquals("Paris, hybrid; Remote (France); Remote (EU)", got.get(7).location(), "each remote place with its country when its words name none");
+        CareerCut.Cut fromFrance = new CareerCut.Cut(List.of("Engineer"), List.of(), List.of(), List.of(), List.of(), "only", List.of("France", "FR", "FRA"), List.of(), List.of(), 0, 0, "library", "", "");
+        assertEquals("it is not remote", CareerCut.judge(fromFrance, got.get(0), List.of()).why(), "remote only from France: a hybrid job in Paris is set aside as not remote");
+        assertTrue(CareerCut.judge(fromFrance, got.get(4), List.of()).passes());
+    }
+
     @Test void aFeedUnderALongerNameIsSomeoneElsesUntilTheCompanysOwnCareersPageLinksIt() {
         searches.put("Ramp careers jobs", List.of(new Hit("Ramp Network - Jobs", "https://jobs.lever.co/rampnetwork"), new Hit("Careers | Ramp", "https://ramp.com/careers")));
         pages.put("https://ramp.com/careers", "<html><a href=\"https://jobs.ashbyhq.com/ramp\">Open roles</a></html>");
@@ -362,6 +391,49 @@ class CareerSourcesTest {
             assertFalse(CareerSources.posting(u), u);
             assertTrue(CareerSources.boardsIn(u, "t").isEmpty(), u);
         }
+    }
+
+    @Test void aPostingOnGreenhousesEmbeddedApplicationFormIsAPostingOfItsBoard() {
+        // an Exa answer of 2026-11-26 gave this address, the board in for= and the posting's number in token=: it was taken for no posting
+        String gh = "https://boards.greenhouse.io/embed/job_app?for=sandboxaq&token=5562099004";
+        assertTrue(CareerSources.posting(gh));
+        assertEquals(List.of("greenhouse:sandboxaq"), CareerSources.boardsIn(gh, "t").stream().map(Feed::label).toList());
+        assertEquals("5562099004", CareerSources.postingId(gh), "the number its board's list gives the posting");
+        pages.put("https://boards-api.greenhouse.io/v1/boards/sandboxaq/jobs?content=true", """
+                {"jobs": [{"id": 5562099004, "title": "Machine Learning Engineer, Causal Discovery", "location": {"name": "Remote"}, "absolute_url": "https://job-boards.greenhouse.io/sandboxaq/jobs/5562099004", "content": ""}]}""");
+        assertTrue(CareerSources.stillListed(new CareerSources.Discovered("SandboxAQ", new Feed("greenhouse", "sandboxaq", "t"), "Machine Learning Engineer, Causal Discovery", gh), List.of()),
+                "its board lists it by that number");
+        String board = "https://boards.greenhouse.io/embed/job_board?for=sandboxaq";
+        assertFalse(CareerSources.posting(board), "the embedded board is the board, no posting");
+        assertEquals(List.of("greenhouse:sandboxaq"), CareerSources.boardsIn(board, "t").stream().map(Feed::label).toList());
+    }
+
+    @Test void aCompanyWhosePostingFoundFirstIsGoneIsKeptByTheNextOfItsPostingsThatItsBoardStillLists() {
+        // a search gave two postings of one employer and its board no longer listed the first: the second was passed over as a company found
+        // already, and the employer was lost (2026-11-27, in the recorded answers: Expedia's, Bayada's, Allina's)
+        searches.put("\"Payroll\" (site:jobs.ashbyhq.com OR site:greenhouse.io OR site:jobs.lever.co)", List.of(
+                new Hit("Payroll Clerk - Stats Perform", "https://statsperform.teamtailor.com/jobs/8000001-payroll-clerk"),
+                new Hit("Payroll Administrator - Stats Perform", "https://statsperform.teamtailor.com/jobs/8621163-payroll-administrator")));
+        pages.put("https://statsperform.teamtailor.com/jobs.rss", recorded("teamtailor-jobs.rss"));
+        List<CareerSources.Discovered> ds = CareerSources.discover(List.of("\"Payroll\""), List.of(), 5, t -> true, d -> CareerSources.stillListed(d, List.of()));
+        assertEquals(List.of("Stats Perform"), ds.stream().map(CareerSources.Discovered::company).toList());
+        assertEquals("Payroll Administrator - Stats Perform", ds.get(0).posting(), "the posting its board still lists");
+    }
+
+    @Test void aSearchChecksAtMostThreeOfOneEmployersPostingsAndEachAddressOnce() {
+        // an employer with many stale postings in a search engine's copy cost one check a hit once its later postings were checked in
+        // turn (2026-11-27); a search checks three of an employer's postings at most, and an address it checked once it does not check again
+        List<Hit> five = new ArrayList<>();
+        for (int i = 1; i <= 5; i++) five.add(new Hit("Payroll Clerk " + i + " - Stats Perform", "https://statsperform.teamtailor.com/jobs/800000" + i + "-payroll-clerk-" + i));
+        five.add(new Hit("Payroll Clerk 1 - Stats Perform", "https://statsperform.teamtailor.com/jobs/8000001-payroll-clerk-1"));
+        searches.put("\"Payroll\" (site:jobs.ashbyhq.com OR site:greenhouse.io OR site:jobs.lever.co)", five);
+        searches.put("\"Payroll\" (site:apply.workable.com OR site:myworkdayjobs.com OR site:recruitee.com)", List.of(new Hit("Payroll Clerk 2 - Stats Perform", "https://statsperform.teamtailor.com/jobs/8000002-payroll-clerk-2")));
+        pages.put("https://statsperform.teamtailor.com/jobs.rss", recorded("teamtailor-jobs.rss"));   // lists none of them
+        List<String> checked = new ArrayList<>();
+        List<CareerSources.Discovered> ds = CareerSources.discover(List.of("\"Payroll\""), List.of(), 5, t -> true, d -> { checked.add(d.url()); return CareerSources.stillListed(d, List.of()); });
+        assertTrue(ds.isEmpty());
+        assertEquals(List.of("https://statsperform.teamtailor.com/jobs/8000001-payroll-clerk-1", "https://statsperform.teamtailor.com/jobs/8000002-payroll-clerk-2",
+                "https://statsperform.teamtailor.com/jobs/8000003-payroll-clerk-3"), checked, "three of its postings, each once");
     }
 
     @Test void theListsOfTheSystemsReadSince084AreReadInTheirOwnShapes() {

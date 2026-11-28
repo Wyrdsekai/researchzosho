@@ -39,3 +39,19 @@ jobs:
           java-version: ${{ matrix.java }}
           cache: gradle
       - run: ./gradlew :librarian:test :client:test --console=plain
+      # What each test class took on this runner, the slowest first, in the job's log. The script's budget is set on the
+      # development machine's cores, so here it is read and never fails the job.
+      - name: The test classes' times
+        if: always()
+        run: python3 scripts/suite-time.py --top 40 || true
+      # The reports themselves, kept with the run for two weeks, so a slow or failing class on one runner can be read afterwards.
+      - name: Keep the test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-${{ matrix.os }}-jdk${{ matrix.java }}
+          path: |
+            librarian/build/test-results/test/*.xml
+            client/build/test-results/test/*.xml
+          retention-days: 14
+          if-no-files-found: warn

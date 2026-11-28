@@ -56,20 +56,21 @@ class DriveStopTest {
     @EnumSource(HangingServer.Mode.class)
     void withoutAStopTheTimeLimitEndsTheCall(HangingServer.Mode mode) throws Exception {
         try (HangingServer s = new HangingServer(mode)) {
-            DriveClient c = new DriveClient(s.url(), "placeholder-model").timeLimit(Duration.ofSeconds(2));
+            // one second, the shortest limit the program says in whole words: every call here waits it out
+            DriveClient c = new DriveClient(s.url(), "placeholder-model").timeLimit(Duration.ofSeconds(1));
             long t0 = System.nanoTime();
             RuntimeException e = assertTimeoutPreemptively(Duration.ofSeconds(20), () -> assertThrows(RuntimeException.class, () -> c.chat(task(), null, 64, "auto")));
             long ms = (System.nanoTime() - t0) / 1_000_000;
             assertTrue(ms < 8_000, "ended at its limit, not later: " + ms + " ms");
             assertTrue(e.getMessage().startsWith("chat() failed against"), "a request that did not get through, which a research run does not ask again with the same limit: " + e);
             assertInstanceOf(HttpTimeoutException.class, e.getCause(), "a transport failure: " + e);
-            assertTrue(e.getCause().getMessage().contains("gave no answer within 2 seconds") || e.getCause().getMessage().contains("did not finish its answer within 2 seconds"), e.getCause().getMessage());
+            assertTrue(e.getCause().getMessage().contains("gave no answer within 1 second") || e.getCause().getMessage().contains("did not finish its answer within 1 second"), e.getCause().getMessage());
             assertTrue(s.awaitClosed(5), "the connection was closed when the call was given up");
             // a decision and a one-word question end the same way
             s.reset();
             String[] said = assertTimeoutPreemptively(Duration.ofSeconds(20), () -> new String[]{c.classify(task(), 4), DriveClient.lastClassifyProblem()});
             assertEquals("", said[0]);
-            assertTrue(said[1].contains("did not answer in time") && said[1].contains("gave no answer within 2 seconds"), said[1]);
+            assertTrue(said[1].contains("did not answer in time") && said[1].contains("gave no answer within 1 second"), said[1]);
             s.reset();
             assertTimeoutPreemptively(Duration.ofSeconds(20), () -> assertThrows(IOException.class, () -> c.postChat(M.createObjectNode().set("messages", task()))));
         }

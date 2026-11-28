@@ -51,6 +51,12 @@ public final class FamilyAsking {
     static volatile long PAUSE_MS = 3_000;
 
     /**
+     * How long one of the setting's seconds lasts where the asking waits (a question's time, and the pause after it): a second. A test that
+     * lets questions' times run out shortens it; what the asking says ("If no answer comes in 5 seconds") stays the setting's.
+     */
+    static volatile long SECOND_MS = 1_000;
+
+    /**
      * The one lock that filing goes through while a read asks beside it: the reading holds it while it files a file and works out the
      * questions the file raised, and the asker while it checks a question and files an answer. Never held while a model reads or a
      * question waits.
@@ -309,7 +315,7 @@ public final class FamilyAsking {
                         ? "The question stays open, and the library asks it once more when the reading is finished. The reading goes on."
                         : "The question waits for you: researchzosho genealogy who"));
                 // a moment before the next question, so an answer typed just too late is not taken as the answer to the next one
-                Thread.sleep(Math.min(PAUSE_MS, secs * 1000L));
+                Thread.sleep(Math.min(PAUSE_MS, secs * SECOND_MS));
                 return;
             }
             if (t.line() == null) {
@@ -464,7 +470,7 @@ public final class FamilyAsking {
 
     /** Waits up to {@code seconds} for a whole line, looking every {@link #POLL_MS} milliseconds, and reads it only when one is there. */
     static Typed lineWithin(int seconds) throws IOException {
-        long end = System.nanoTime() + seconds * 1_000_000_000L;
+        long end = System.nanoTime() + seconds * SECOND_MS * 1_000_000L;
         while (true) {
             if (typed()) return new Typed(Interaction.readLine(), false);
             if (System.nanoTime() >= end) return new Typed(null, true);

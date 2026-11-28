@@ -149,7 +149,7 @@ class PhoneDoorRoutesTest {
     @Test
     void theDoorsRoutesAreTheTableAndAnUnknownMethodOrSpellingIsNone() {
         for (String[] ok : new String[][]{{"GET", "/m"}, {"GET", "/m/pair"}, {"GET", "/m/phone.js"}, {"GET", "/m/icon.png"}, {"GET", "/m/state"}, {"POST", "/m/pair"},
-                {"GET", "/m/conv"}, {"POST", "/m/ask"}, {"GET", "/m/live"}, {"POST", "/m/stop"}, {"POST", "/m/new"}, {"GET", "/m/runs"}, {"POST", "/m/runs/stop"}, {"POST", "/m/seen"},
+                {"GET", "/m/conv"}, {"POST", "/m/ask"}, {"GET", "/m/live"}, {"POST", "/m/stop"}, {"POST", "/m/new"}, {"GET", "/m/runs"}, {"POST", "/m/runs/stop"}, {"POST", "/m/runs/takeup"}, {"POST", "/m/seen"},
                 {"GET", "/m/read"}, {"GET", "/m/read/I-0001-a-report"}, {"GET", "/m/images/a.png"}, {"GET", "/m/h/abcdefghijklmnopqrstuv"}, {"GET", "/m/h/short"},
                 {"GET", "/m/app.webmanifest"}, {"GET", "/m/icon-192.png"}, {"GET", "/m/icon-512.png"}, {"GET", "/m/icon-512-maskable.png"}})
             assertTrue(PhoneDoor.routeOf(ok[0], ok[1]) != null, ok[0] + " " + ok[1]);
@@ -158,7 +158,7 @@ class PhoneDoorRoutesTest {
                 {"POST", "/m/app.webmanifest"}, {"GET", "/m/manifest.json"}, {"GET", "/m/icon-1024.png"}, {"GET", "/m/icon-192.png/"}})
             assertFalse(PhoneDoor.routeOf(no[0], no[1]) != null, no[0] + " " + no[1]);
         for (String icon : PhonePage.ICONS.keySet()) assertEquals("icon", PhoneDoor.routeOf("GET", icon), "every icon the page names is a door route: " + icon);
-        assertEquals(18, PhoneDoor.ROUTES.size(), "eighteen named routes; the page answers at two addresses, the icons at four");
+        assertEquals(19, PhoneDoor.ROUTES.size(), "nineteen named routes (0.8.5: a failed run of the phone's own resumed from it); the page answers at two addresses, the icons at four");
         assertEquals("back", PhoneDoor.routeOf("GET", "/m/h/abcdefghijklmnopqrstuv"), "an old home-screen address is only a way back to /m");
         assertFalse(PhoneDoor.ROUTES.containsKey("home"), "nothing makes a home-screen code");
     }

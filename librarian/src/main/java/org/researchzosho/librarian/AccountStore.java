@@ -3,6 +3,7 @@ package org.researchzosho.librarian;
 import org.researchzosho.drive.Gated;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -920,24 +921,118 @@ public final class AccountStore implements AutoCloseable {
     static volatile long RESERVED_MS = 35 * 60_000L;
 
     /**
-     * {@code micros} put aside for one call of the use {@code use} of {@code account}, while what that use and that account's month
-     * (the operator's dollars) have spent and put aside for other calls is under {@code useLimit} and {@code monthLimit} (-1: no limit):
-     * the check and the putting aside are one step, so calls made at once see each other. The reservation's id; {@code "!use"} or
-     * {@code "!month"} when that limit is reached.
+     * The process that puts a row aside: its machine (the machine id where the system keeps one, else its host name, read once and only
+     * when first needed: never at the class's load, where a name server could keep it waiting), the machine's name (containers made from
+     * one image share a machine id, never a name), the machine's boot, its id and when it started. Fields kept apart by "|".
+     */
+    private static volatile String holder;
+
+    static String holder() {
+        String h = holder;
+        if (h != null) return h;
+        ProcessHandle me = ProcessHandle.current();
+        h = clean(machine()) + "|" + clean(host()) + "|" + clean(boot()) + "|" + me.pid() + "|" + me.info().startInstant().map(Instant::toEpochMilli).orElse(0L);
+        holder = h;
+        return h;
+    }
+
+    private static String clean(String s) { return s == null ? "" : s.strip().replace('|', '/'); }
+
+    /** This machine: its machine id (Linux), else its host name as the system gives it. */
+    static String machine() {
+        for (String f : List.of("/etc/machine-id", "/var/lib/dbus/machine-id")) {
+            try { String id = Files.readString(Path.of(f)).strip(); if (!id.isEmpty()) return id; } catch (IOException | RuntimeException none) { /* another system */ }
+        }
+        String env = System.getenv("COMPUTERNAME") != null ? System.getenv("COMPUTERNAME") : System.getenv("HOSTNAME");
+        if (env != null && !env.isBlank()) return env;
+        try { return InetAddress.getLocalHost().getHostName(); } catch (IOException e) { return ""; }
+    }
+
+    /** This machine's name, as the system gives it ("" when it gives none). */
+    static String host() {
+        String env = System.getenv("COMPUTERNAME") != null ? System.getenv("COMPUTERNAME") : System.getenv("HOSTNAME");
+        if (env != null && !env.isBlank()) return env;
+        try { String n = Files.readString(Path.of("/proc/sys/kernel/hostname")).strip(); if (!n.isEmpty()) return n; } catch (IOException | RuntimeException none) { /* another system */ }
+        try { return InetAddress.getLocalHost().getHostName(); } catch (IOException e) { return ""; }
+    }
+
+    /** This machine's boot: the boot id (Linux), else when the first process of the system started; "" when neither can be read. */
+    static String boot() {
+        try { String id = Files.readString(Path.of("/proc/sys/kernel/random/boot_id")).strip(); if (!id.isEmpty()) return id; } catch (IOException | RuntimeException none) { /* another system */ }
+        return ProcessHandle.of(1).flatMap(p -> p.info().startInstant()).map(i -> String.valueOf(i.toEpochMilli())).orElse("");
+    }
+
+    /** What a holder's process is, seen from this one: still running, certainly ended, or not to be told from here (another machine's). */
+    enum Holder { ALIVE, ENDED, UNKNOWN }
+
+    /**
+     * Whether the process that put a row aside still runs. The same machine (its id and its name) and boot: by its id and its start (an id
+     * taken again later is another process). The same machine after another boot: ended. Another machine (another id, or the same id under
+     * another name: a container of the same image), or a row that names none: not to be told from here. Its start is the JDK's reading of
+     * the process's start against the wall clock: a wall clock stepped since could read a live process as ended (a named gap), which
+     * frees its hold and never writes anything.
+     */
+    static Holder holderState(String holder) {
+        String[] h = holder == null ? new String[0] : holder.split("\\|", -1);
+        String[] me = holder().split("\\|", -1);
+        if (h.length != 5 || h[0].isEmpty() || !h[0].equals(me[0]) || !h[1].equals(me[1])) return Holder.UNKNOWN;
+        if (!h[2].isEmpty() && !me[2].isEmpty() && !h[2].equals(me[2])) return Holder.ENDED;   // the machine started again since
+        try {
+            long pid = Long.parseLong(h[3]), started = Long.parseLong(h[4]);
+            if (started == 0) return Holder.UNKNOWN;
+            return ProcessHandle.of(pid).map(p -> p.info().startInstant().map(Instant::toEpochMilli).orElse(0L) == started ? Holder.ALIVE : Holder.ENDED).orElse(Holder.ENDED);
+        } catch (NumberFormatException e) { return Holder.UNKNOWN; }
+    }
+
+    /** What is added to a hold's own time limit before a hold of a process that cannot be told from here is freed. */
+    static final long UNTIL_MARGIN_MS = 10 * 60_000L;
+
+    /**
+     * Frees the holds no call holds any more (0.8.5): a hold of a process of this machine that has ended (a terminal closed in the middle of
+     * a call, a process killed, a machine started again) at once; one of a process that cannot be told from here (another machine's) once
+     * its call's own time limit and a margin have passed ({@code until}; a row from before 0.8.5, after {@link #RESERVED_MS}). A hold of a
+     * process that runs here is never freed by its age. What any call spent is never freed: it is money spent.
+     */
+    private void freeHolds() throws IOException {
+        long now = now();
+        for (String h : query("SELECT DISTINCT holder FROM reserved", r -> r.getString(1))) {
+            Holder state = holderState(h);
+            if (state == Holder.ENDED) update("DELETE FROM reserved WHERE holder = ?", h);
+            else if (state == Holder.UNKNOWN) update("DELETE FROM reserved WHERE holder = ? AND ((until > 0 AND until + ? < ?) OR (until = 0 AND at < ?))", h, UNTIL_MARGIN_MS, now, now - RESERVED_MS);
+        }
+    }
+
+    /**
+     * {@code micros}, the most one call of the use {@code use} of {@code account} may cost, put aside while it runs (0.8.5, the caps' hold).
+     * The check and the putting aside are one step, so calls made at once see each other. The rule, for the use's ceiling and the account's
+     * month (the operator's dollars; -1: no limit): what was spent and this call's most must be within the limit, or the answer is
+     * {@code "!use"} or {@code "!month"} and the work stops at its cap; within it, but not with what other calls in flight hold too, the
+     * answer is {@code "~use"} or {@code "~month"}: not now, and the caller waits and asks again. Otherwise the reservation's id. So nothing
+     * passes a cap, and a work is stopped no more than one call's most below it. {@code untilMs}: when the call's own time limit ends.
      */
     public synchronized String reserve(String account, String use, long micros, long useLimit, long monthLimit, String month) throws IOException {
+        return reserve(account, use, micros, useLimit, monthLimit, month, 0);
+    }
+
+    public synchronized String reserve(String account, String use, long micros, long useLimit, long monthLimit, String month, long untilMs) throws IOException {
         return inTransaction(() -> {
             if (!sqlite) query("SELECT id FROM accounts WHERE id = ? FOR UPDATE", r -> r.getString(1), account);   // one account's calls one after another, whatever process
-            update("DELETE FROM reserved WHERE at < ?", now() - RESERVED_MS);
+            freeHolds();
+            long mine = Math.max(0, micros);
             long forUse = one("SELECT COALESCE(SUM(micros), 0) FROM reserved WHERE use_id = ?", r -> r.getLong(1), use);
             long forAccount = one("SELECT COALESCE(SUM(micros), 0) FROM reserved WHERE account_id = ?", r -> r.getLong(1), account);
-            if (useLimit >= 0 && useSpentBy(use, "operator") + forUse >= useLimit) return "!use";
+            // the caps' one rule (Caps.room), as a library of one's own asks it of its own store
+            if (useLimit >= 0) {
+                Caps.Room r = Caps.room(useSpentBy(use, "operator"), forUse, mine, useLimit);
+                if (r != Caps.Room.START) return r == Caps.Room.CAPPED ? "!use" : "~use";
+            }
             if (monthLimit >= 0) {
-                Long spent = one("SELECT COALESCE(SUM(micros), 0) FROM usage_month WHERE account_id = ? AND month = ? AND payer = 'operator'", r -> r.getLong(1), account, month);
-                if ((spent == null ? 0 : spent) + forAccount >= monthLimit) return "!month";
+                Long s = one("SELECT COALESCE(SUM(micros), 0) FROM usage_month WHERE account_id = ? AND month = ? AND payer = 'operator'", r -> r.getLong(1), account, month);
+                Caps.Room r = Caps.room(s == null ? 0 : s, forAccount, mine, monthLimit);
+                if (r != Caps.Room.START) return r == Caps.Room.CAPPED ? "!month" : "~month";
             }
             String id = id("r_");
-            update("INSERT INTO reserved (id, account_id, use_id, micros, at) VALUES (?, ?, ?, ?, ?)", id, account, use, Math.max(0, micros), now());
+            update("INSERT INTO reserved (id, account_id, use_id, micros, at, holder, until) VALUES (?, ?, ?, ?, ?, ?, ?)", id, account, use, mine, now(), holder(), untilMs);
             return id;
         });
     }
@@ -949,7 +1044,7 @@ public final class AccountStore implements AutoCloseable {
     public synchronized String reserveCount(String account, String kind, long cap, String month) throws IOException {
         return inTransaction(() -> {
             if (!sqlite) query("SELECT id FROM accounts WHERE id = ? FOR UPDATE", r -> r.getString(1), account);
-            update("DELETE FROM reserved WHERE at < ?", now() - RESERVED_MS);
+            freeHolds();
             Long done = one("SELECT COALESCE(SUM(quantity), 0) FROM usage_month WHERE account_id = ? AND month = ? AND kind = ? AND payer = 'operator'", r -> r.getLong(1), account, month, kind);
             Long held = one("SELECT COUNT(*) FROM reserved WHERE account_id = ? AND use_id = ?", r -> r.getLong(1), account, "count:" + kind);
             if ((done == null ? 0 : done) + (held == null ? 0 : held) >= cap) return "!";
@@ -983,7 +1078,7 @@ public final class AccountStore implements AutoCloseable {
     }
 
     /** A call's reservation given back: what it cost is written, or it was not made. */
-    public void unreserve(String id) throws IOException { if (id != null && !id.startsWith("!")) update("DELETE FROM reserved WHERE id = ?", id); }
+    public void unreserve(String id) throws IOException { if (id != null && !id.startsWith("!") && !id.startsWith("?") && !id.startsWith("~")) update("DELETE FROM reserved WHERE id = ?", id); }
 
     /** A use's rows, oldest first. */
     public List<Usage> usageOfUse(String id) throws IOException {

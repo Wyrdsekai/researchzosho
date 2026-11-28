@@ -110,8 +110,9 @@ public final class LibrarianCli {
               repair                       fix what an earlier version saved wrongly, such as a database or PDF saved as unreadable text. The service does this by itself once after each update
               rebuild                      rebuild the whole search index and INDEX.md from the files (slow: every entry is read again)
               ask <question…>              what the library holds on a question, with sources
-              search <words…>              search the shelves: each hit with its id, title and a snippet (get opens one)
-              get <id>                     one entry whole, by its id (F-…, I-…, A-…, or a saved page's file name)
+              search <words…> [--reports|--claims|--pages]   search the shelves: the reports that match first, then the claims and the saved pages, each hit with its id, title and the passage that matched; --reports, --claims or --pages keeps to one kind (get opens one)
+              reports [words…] [--since <day>] [--before <day>] [--subject <slug>]   every report, newest first; with words the ones that hold them, best match first, each with the passage under its section. A day: 2026-11-20, 2026-11, "7 days"
+              get <id> [--find <words…>]   one entry whole, by its id (F-…, I-…, A-…, or a saved page's file name); --find shows the passages of it that hold the words, each under its section
               read <address or id> [--in <language>]   a saved page as text; --in reads a report in that language, translated by the model and kept
               established <claim…>         whether the shelves establish a claim: the verdict from the entries' own states, and the entries
               changes [--since <cursor>] [--limit N]   what changed on the shelves, oldest first, with the cursor to continue from
@@ -162,11 +163,13 @@ public final class LibrarianCli {
                                            send a question. The service picks it up within seconds. --length, --citations and --shape: the report's length, how its sources are written, and a reading list or an outline in place of a report.{FIELD_MODES}
               research                     how research runs share the model: workers, pause, window. Today's turns by user, and what is running
               research workers <n> · pause · resume · stop <J-…> · window <HH:MM-HH:MM|off>    change them now. A running question follows at its next step. stop ends one research run there
-              jobs [<J-…>]                 every research run, queued and running first, then the last finished. One id: its state, progress, wait, and where its report went
+              jobs [<J-…>] [--kind <kind>] [--after <J-…>]   the runs, queued and running first, then the last finished with the id of each one's report; --kind keeps to one kind (research, translation…), --after goes on to older ones. One id: its state, progress, wait, and where its report went
               jobs <J-…> --choose <n|name> · --yes | --no   answer a run that waits: for one of its named choices, or whether to research it at all
               jobs <J-…> --withdraw-scores   a translation's units off the record its checks' thresholds and length band are measured from
               jobs <J-…> --stop             stop a job of any kind: a queued one never starts, a running one ends within seconds, also in the middle of
                                            a step, and stays stopped through a restart of the service
+              jobs <J-…> --resume           take up again a run that failed or was stopped, where it stopped, from the work it kept
+                                           (kept 30 days); a kind that keeps no work begins again with the same ask
               seeks [list | read <group> [<J-…>] | merge <group> | drop <group>]
                                            the same question researched several times apart (research ask … --seek <group>): the seeks, one's report, the merge, the end
               stats [<n>]                  the research runs side by side: turns, rounds, citation checks, sources, fetches. The last n rows (default 20) and the totals
@@ -179,8 +182,8 @@ public final class LibrarianCli {
                                            password); reset takes away the password, passkeys, one-time code and every signed-in browser
               connect <address> <token | --file path> · connect off · connect
                                            point these commands at a library elsewhere (the address `share` printed there, the token a reader got):
-                                           ask, search, get, read, established, research, jobs, status, changes, subjects, questions, map,
-                                           perspectives, inbox and mcp go there; the folder's verbs say to run them on the library's computer
+                                           ask, search, reports, get, read, established, research, jobs, status, changes, subjects, questions,
+                                           map, perspectives, inbox and mcp go there; the folder's verbs say to run them on the library's computer
               share [status | off | --public | --cloudflare [--mail <address…>] | --door N]
                                            reach the library from outside your home, behind a relay it dials out to: Tailscale on your tailnet
                                            (reachable now; --tailscale for an address that lasts, --tailnet for your tailnet only), or a Cloudflare quick tunnel. Free; nothing is installed for you
@@ -756,7 +759,14 @@ public final class LibrarianCli {
         // whatever the verb changed, the vault (when the person has one) follows before the prompt comes back
         long before = 0; LibraryStore watched = null;
         try { watched = LibraryStore.open(); if (Vault.exists(watched)) before = Vault.newest(watched); } catch (Exception ignored) { }
-        int rc = dispatch(args, baseUrl, model);
+        // a command that asks the model itself (the chat in a terminal, sharpen, perspectives…): while it runs, its calls go on the library's
+        // ledger and are held to the library's caps as the service's are (0.8.5); serve sets its own. What was set before comes back after it
+        boolean serves = args.length > 1 && args[1].equals("serve");
+        LibraryStore outsideWas = SpendPurse.outside(), heldWas = Holds.library;
+        if (!serves && watched != null) { SpendPurse.outsideWork(watched); Holds.serve(watched); }
+        int rc;
+        try { rc = dispatch(args, baseUrl, model); }
+        finally { if (!serves && watched != null) { if (outsideWas != null) SpendPurse.outsideWork(outsideWas); else SpendPurse.outsideWorkEnds(watched); Holds.library = heldWas; } }
         boolean given = watched != null && NotHolder.why(watched.root()) != null;   // another process holds the library: nothing more is written into it
         if (watched != null && before != 0 && !given && !(args.length > 1 && args[1].equals("vault"))) { try { Vault.followUp(watched, before); } catch (Exception ignored) { } }
         return rc;
@@ -860,6 +870,8 @@ public final class LibrarianCli {
                     System.out.println("Research runs now save their drafts here.");
                 }
                 case "status" -> { status(store); String up = Version.updateNotice(); if (!up.isEmpty()) System.out.println("\n" + up);
+                    String again = up.isEmpty() ? "" : Jobs.beginsAgainOnUpdate(store, Chrome.now());   // before an update is taken: what begins again after it (0.8.5)
+                    if (!again.isEmpty()) System.out.println(again);
                     // what an upgrade did to the search settings, said once
                     String searchAfter = Searx.afterUpgrade(); if (!searchAfter.isEmpty()) System.out.println("\n" + searchAfter);
                     String sm = ModelServer.suggestionNotice(); if (!sm.isEmpty()) System.out.println("\n" + sm); }
@@ -875,6 +887,7 @@ public final class LibrarianCli {
                     int n = new LibrarianIndex(store).refresh(System.out::println);   // an index built by another embeddings server: what is done about it, said before the work
                     store.regenerateIndex();
                     System.out.println("refreshed " + n + " entr" + (n == 1 ? "y" : "ies") + " (changed or removed files); catalog/INDEX.md regenerated");
+                    vectorsToTheEnd(store);
                     return 0;
                 }
                 case "rebuild" -> {
@@ -886,6 +899,7 @@ public final class LibrarianCli {
                     store.regenerateIndex();
                     System.out.println("re-indexed " + n + " entries; catalog/INDEX.md regenerated"
                             + (migrated > 0 ? "; " + migrated + " review signature(s) carried over to the current hash formula" : ""));
+                    vectorsToTheEnd(store);
                 }
                 case "add" -> { return add(store, args); }
                 case "translate" -> { return TranslateCli.translate(store, args); }
@@ -911,7 +925,7 @@ public final class LibrarianCli {
                     var o = Triples.fill(store, Triples.driveExtractor(new DriveClient(baseUrl, model)), n);
                     System.out.println(o.asked() + " asked, " + o.filled() + " filled. The map updates at the next nightly maintenance, or now with `researchzosho graph`");
                 }
-                case "get", "read", "established", "changes", "submit" -> { return Remote.run(args, System.out, System.err, Remote.local(store)); }   // the same lines as when connected to a library elsewhere, through the same protocol calls
+                case "get", "read", "established", "changes", "submit", "reports" -> { return Remote.run(args, System.out, System.err, Remote.local(store)); }   // the same lines as when connected to a library elsewhere, through the same protocol calls
                 case "help" -> {
                     if (args.length < 3) { System.out.print(USAGE); return 0; }
                     return Remote.run(args, System.out, System.err, Remote.local(store));   // help and words: the program's own documentation, as the chat's /help and library_help answer
@@ -1611,7 +1625,7 @@ public final class LibrarianCli {
                     return 0;
                 }
                 case "career" -> {
-                    String usage = "researchzosho career, on its own, says where things stand for you.\nusage: researchzosho career board <an employer's name> [<its board's address> | --site <its website> | --size <how many people> | --forget] | provide <a resume, a LinkedIn file, a web address, or words> [--name <whose>] | reading | read | interview | answers | company [drop] <name> | keep-out [drop] <words> | search [--here] | companies | openings | like <id> [why] | pass <id> [why] | keep <company> | drop <company> | cut [again | <part> <words>] | more | watch [on|off|now] | wants | want <topic> <decided|guess|open> <words> | evidence | list";
+                    String usage = "researchzosho career, on its own, says where things stand for you.\nusage: researchzosho career board <an employer's name> [<its board's address> | --site <its website> | --size <how many people> | --forget] | provide <a resume, a LinkedIn file, a web address, or words> [--name <whose>] | reading | read | interview | answers | company [drop] <name> | keep-out [drop] <words> | search [--here] | companies | openings | like <id> [why] | pass <id> [why] | keep <company> | drop <company> | cut [again | <part> <words>] | town <country> | more | watch [on|off|now] | wants | want <topic> <decided|guess|open> <words> | evidence | list";
                     ObjectNode a = new ObjectMapper().createObjectNode();
                     a.putObject("patron").put("did", "person").put("name", System.getProperty("user.name", "person")).put("runtime", "cli");
                     a.put("how", "researchzosho career");
@@ -1678,6 +1692,12 @@ public final class LibrarianCli {
                             };
                             System.out.println(sub.equals("more") ? CareerFind.more(store, sk, p, () -> false) : CareerFind.run(store, sk, p, () -> false, vary));
                             System.out.println("Type researchzosho career openings to read what it found, or open the Career page.");
+                            String fieldJob = sub.equals("search") && !Share.serviceRunning.getAsBoolean() ? CareerEmployers.waiting(store, sk) : "";   // the research of the person's field, filed by the search: no service runs it, so it runs here, after the openings are on the page
+                            if (!fieldJob.isEmpty()) {
+                                System.out.println("The research of the employers in your field runs now, here, as a run of its own (" + fieldJob + "), " + CareerEmployers.TAKES
+                                        + ". The openings above are on your page already; its employers join your list when it ends. If you close this terminal, the next search runs it again.");
+                                System.out.println(CareerEmployers.runHere(store, fieldJob, p));
+                            }
                         }
                         case "openings" -> {
                             Career.Seeker sk = Career.seeker(store, named);
@@ -1713,6 +1733,12 @@ public final class LibrarianCli {
                             if (!words.isEmpty() && words.get(0).equals("again")) a.put("again", true);
                             else if (!words.isEmpty()) a.put(words.get(0).replace('-', '_'), String.join(" ", words.subList(1, words.size())));
                             System.out.println(lp.career(a).path("summary").asText());
+                        }
+                        case "town" -> {   // which of two towns of one name: career town Spain, or career town Valencia, Spain (0.8.5)
+                            if (words.isEmpty()) { System.out.println(lp.career(a.put("op", "cut").put("seeker", whose)).path("summary").asText()); return 0; }
+                            String all = String.join(" ", words); int comma = all.lastIndexOf(',');
+                            try { System.out.println(lp.career(a.put("op", "town").put("seeker", whose).put("town", comma > 0 ? all.substring(0, comma).strip() : "").put("country", comma > 0 ? all.substring(comma + 1).strip() : all)).path("summary").asText()); }
+                            catch (ProtocolError e) { System.out.println(e.getMessage()); return 2; }
                         }
                         case "interview" -> {   // the interview at the terminal, one question at a time, as in the chat
                             Career.Seeker sk = Career.seeker(store, named);
@@ -1886,6 +1912,8 @@ public final class LibrarianCli {
                             boolean restart = !Arrays.asList(args).contains("--no-restart");
                             String ver = null; for (int i = 3; i < args.length; i++) if (args[i].matches("\\d+\\.\\d+\\.\\d+")) ver = args[i];
                             Updater.unhold();   // asked for by hand: a version gone back from is no longer held back
+                            String again = restart ? Jobs.beginsAgainOnUpdate(store, Chrome.now()) : "";   // said before the restart, so nobody is surprised after it (0.8.5)
+                            if (!again.isEmpty()) (json ? System.err : System.out).println(again);
                             // with --json the progress lines go to the error stream, so the output is one JSON document
                             Updater.Outcome o = Updater.now(ver, restart, json ? System.err : System.out);
                             System.out.println(json ? Updater.outcomeJson(o) : o.note());
@@ -2113,6 +2141,16 @@ public final class LibrarianCli {
     /** The most `status` waits for its look at the embeddings server; the look's own bounds end it sooner (two seconds to connect, ten to answer). */
     static final Duration STATUS_LOOK_WAIT = Duration.ofSeconds(20);
 
+    /** After refresh and rebuild: the vectors of the reports' questions and sections that wait, made now, to the end, saying how far it is. */
+    private static void vectorsToTheEnd(LibraryStore store) throws IOException {
+        LibrarianIndex.Shape s = new LibrarianIndex(store, Embeddings.none()).shape();
+        if (!s.vectorsWait() || "none".equals(Embeddings.configured(false).modelId())) return;
+        System.out.println("search by meaning: making the vectors of " + (s.questionsWaiting() > 0 ? s.questionsWaiting() + " report question(s) and " : "") + s.partsWaiting() + " part(s) of " + s.reportsWaiting() + " report(s); searches answer meanwhile");
+        LibrarianIndex.Filled f = IndexUpkeep.toTheEnd(store, System.out::println);
+        System.out.println("search by meaning: " + f.made() + " vector(s) made in " + String.format(Locale.ROOT, "%.0f", f.seconds()) + " s" + (f.stopped().isEmpty() ? "" : "; stopped: " + f.stopped()
+                + (f.blocked() ? "" : ". The rest follow " + (IndexUpkeep.State.nights(store) ? "at night, or with researchzosho refresh" : "with researchzosho refresh"))));
+    }
+
     private static void status(LibraryStore store) throws Exception {
         var scan = store.scanFindings();
         long stale = scan.findings().stream().filter(Finding::reviewStale).count();
@@ -2133,6 +2171,14 @@ public final class LibrarianCli {
         System.out.println("  subjects: " + Cataloger.vocabulary(store).size()
                 + "   saved searches: " + Serials.shelves(store).size());
         System.out.println("  " + SearchByMeaning.standingNow(STATUS_LOOK_WAIT).sentence());   // a command run once knows nothing before it asks: the look made now, within its own bounds
+        String waits = Jobs.waitingSaid(store, Chrome.now());   // runs whose model is away (0.8.5): said where a person looks first
+        if (!waits.isEmpty()) System.out.println("  " + waits + " " + Chrome.now().t("researchzosho jobs lists them."));
+        String kept = Jobs.keptSaid(store, Chrome.now());   // what is kept for taking runs up again, and when it goes (0.8.5)
+        if (!kept.isEmpty()) System.out.println("  " + kept);
+        String night = Crews.cappedSaid(store);   // the last night: a step a cap stopped (0.8.5)
+        if (!night.isEmpty()) System.out.println("  " + night);
+        IndexUpkeep.Standing ix = IndexUpkeep.standing(store);   // the search index brought to this version's shape (0.8.5): said while it is under way
+        if (ix != null && ix.tells()) System.out.println("  " + ix.sentence(Chrome.now()));
         for (String p : scan.problems()) System.out.println("  PROBLEM: " + p);
         for (String told : UncheckedPages.tell(store)) System.out.println("  " + told);   // pages saved before their check, and pages a later check removed
         if (drafts + stale > 0) System.out.println("  → `researchzosho inbox` has " + (drafts + stale) + " item(s) for you");
@@ -2377,6 +2423,7 @@ public final class LibrarianCli {
                     var r = new LibraryProtocol(store).research(ask, new LibraryProtocol.Way(how, "cli", false));
                     System.out.println("sent as " + r.path("job_id").asText() + (r.hasNonNull("field") ? ", in " + r.path("field").asText() + " mode" : "") + (quick ? " (quick: front of the line, short limits)" : "") + ". The service picks it up within seconds. researchzosho jobs " + r.path("job_id").asText() + " shows how it goes");
                     if (!options.isEmpty()) System.out.println("The report is to be " + options.described() + ".");
+                    if (!r.path("cost").path("said").asText("").isEmpty()) System.out.println(r.path("cost").path("said").asText());   // what it may cost, and what is left under its caps (0.8.5)
                     String letIn = ContentOffer.described(LibraryProtocol.allowOf(r));
                     if (!letIn.isEmpty()) System.out.println("This run lets in " + letIn + ", for this question only, because you asked for it.");
                     Profile yt = Fields.enabledNamed(store, "youtube");
@@ -2530,7 +2577,7 @@ public final class LibrarianCli {
             System.out.print("  …"); System.out.flush();
             String reply;
             int before = current[0].size();
-            try { reply = libH[0].say(line, line); } catch (Exception e) { reply = Chrome.now().t("(the model did not answer: {0})", e.getMessage()); }
+            try { reply = libH[0].say(line, line); } catch (Exception e) { String away = Librarian.awayReply(e); reply = away.isEmpty() ? Chrome.now().t("(the model did not answer: {0})", e.getMessage()) : away; }
             // the library's own addresses in it as a terminal opens them, and what it shows under the reply: the gallery and each picture by its full address
             reply = ChatShown.forTerminal(reply, ChatShown.address(store));
             for (ObjectNode m : current[0].repliesSince(before)) { String under = ChatShown.text(m.path("shown"), ChatShown.address(store), Chrome.now(), ChatShown.galleryIn(m.path("content").asText(""), m.path("shown"))); if (!under.isEmpty()) reply = reply + "\n\n" + under; }
@@ -3015,8 +3062,11 @@ public final class LibrarianCli {
     static int jobs(LibraryStore store, String[] args) throws Exception {
         var a = new ObjectMapper().createObjectNode();
         a.putObject("patron").put("did", "person").put("name", System.getProperty("user.name", "person")).put("runtime", "cli");
-        String id = args.length > 2 ? args[2].strip() : "";
-        if (!id.isEmpty()) a.put("job_id", id); else a.put("limit", 10);
+        String id = args.length > 2 && !args[2].startsWith("--") ? args[2].strip() : "";
+        Remote.JobsAsked asked = id.isEmpty() ? Remote.JobsAsked.of(args) : null;   // the list: a kind, a length, the run it goes on after (0.8.5)
+        if (asked != null && asked.usage() != null) { System.err.println(asked.usage()); return 2; }
+        if (!id.isEmpty()) a.put("job_id", id);
+        else { a.put("limit", asked.limit()); if (!asked.after().isEmpty()) a.put("cursor", asked.after()); if (!asked.kind().isEmpty()) a.put("kind", asked.kind()); }
         // the person's answer to a run that waits for one of its named choices: the number or the name, as the run listed them
         if (!id.isEmpty() && args.length > 4 && args[3].equals("--choose")) {
             a.put("op", "choose"); a.put("choice", String.join(" ", Arrays.asList(args).subList(4, args.length)).strip());
@@ -3031,6 +3081,14 @@ public final class LibrarianCli {
             JsonNode r;
             try { r = new LibraryProtocol(store).job(a); } catch (ProtocolError e) { System.err.println(e.getMessage()); return 1; }
             System.out.println(stopSaid(id, r));
+            return 0;
+        }
+        // a run that failed or was stopped, taken up again where it stopped, from the work it kept (0.8.5); one a cap stopped, as before
+        if (!id.isEmpty() && args.length > 3 && args[3].equals("--resume")) {
+            a.put("op", "take_up");
+            JsonNode r;
+            try { r = new LibraryProtocol(store).job(a); } catch (ProtocolError e) { System.err.println(e.getMessage()); return 1; }
+            System.out.println(r.hasNonNull("said") ? r.get("said").asText() : "Run " + id + " is " + r.path("state").asText() + ": it goes on where its cap stopped it.");
             return 0;
         }
         // a translation's units taken off the record the checks' thresholds are measured from, as `translate scores withdraw <job>` does
@@ -3054,6 +3112,13 @@ public final class LibrarianCli {
             System.out.println("  queued " + j.path("queued_at").asText() + (j.hasNonNull("started_at") ? " · started " + j.get("started_at").asText() : "") + (j.hasNonNull("ended_at") ? " · ended " + j.get("ended_at").asText() : "") + " · " + elapsed(j.path("elapsed_s").asLong()));
             if (j.hasNonNull("drive")) System.out.println("  drive: " + j.get("drive").asText() + (j.hasNonNull("model") ? "  (model: " + j.get("model").asText() + ")" : ""));
             if (j.hasNonNull("waiting")) System.out.println("  waiting: " + j.get("waiting").asText());
+            if (j.hasNonNull("cost_said") && !"done".equals(j.path("state").asText())) System.out.println("  cost: " + j.get("cost_said").asText());   // what it was told before it started (0.8.5)
+            if (j.path("waiting_for_model").isObject()) {   // a run whose model is away (0.8.5): since when, what the server did, that it goes on, and the stop
+                JsonNode w = j.path("waiting_for_model");
+                System.out.println("  " + Character.toUpperCase(w.path("said").asText().charAt(0)) + w.path("said").asText().substring(1) + "."
+                        + (w.path("drive").asText("").isEmpty() ? "" : " The model server at " + w.path("drive").asText() + ": " + w.path("seen").asText("it does not answer") + ".")
+                        + " It keeps what it has; the wait does not count against its limits. To stop it: researchzosho jobs " + j.path("job_id").asText() + " --stop");
+            } else if (j.path("waited_for_model_s").asLong(0) >= 60) System.out.println("  It waited " + Jobs.durationSaid(j.path("waited_for_model_s").asLong() * 1000) + " for the model, which does not count against its limits.");
             if (j.path("state").asText().equals("running")) { RunProgress.View v = RunProgress.of(j, System.currentTimeMillis(), RunProgress.typicalSeconds(new LibraryProtocol(store), a.path("patron"))); System.out.println("  " + v.stage() + " · " + RunProgress.elapsed(v.elapsedSeconds()) + " elapsed · about " + v.percent() + "% done"); }
             if (j.has("progress") && j.get("progress").isObject()) System.out.println("  progress: " + progressWords(j.get("progress")));
             if (j.hasNonNull("no_progress_since")) System.out.println("  The run has shown no progress since " + localTime(j.get("no_progress_since").asText()) + ". It may be waiting for something that does not come, such as a model or a site that does not answer. "
@@ -3062,6 +3127,10 @@ public final class LibrarianCli {
             boolean declinedRun = j.path("declined").path("run").asBoolean(false);
             if (j.path("declined").isObject()) System.out.println("  declined: " + j.path("declined").path("statement").asText());
             if (!declinedRun && j.hasNonNull("result") && !j.get("result").asText().isBlank()) System.out.println("  " + (j.path("is_error").asBoolean(false) ? "error: " : "result: ") + Acquisitions.compress(j.get("result").asText(), 300));
+            String takeUp = Jobs.takeUpLine(store, j);   // a failed or stopped run: why, what it kept, and the command, until when (0.8.5)
+            if (!takeUp.isEmpty()) System.out.println("  " + takeUp);
+            List<String> spent = CareerFind.spentOfJob(store, new Jobs(store, x -> "").get(id));   // a job search's report: what it spent on web searches (0.8.5)
+            if (!spent.isEmpty()) System.out.println("  web searches and what they cost: " + String.join(" ", spent));
             if (Translation.JOB_KIND.equals(j.path("kind").asText())) {   // a translation: its units on the record the checks are measured from, and the way to take them off
                 String rec = Translation.onRecordSaid(store, j.path("job_id").asText(), Chrome.now());
                 if (!rec.isEmpty()) System.out.println("  " + rec + " " + Chrome.now().t("researchzosho jobs {0} --withdraw-scores takes this translation off the record.", j.path("job_id").asText()));
@@ -3070,10 +3139,12 @@ public final class LibrarianCli {
         }
         int running = 0, queued = 0;
         for (var j : r.path("active")) { if ("running".equals(j.path("state").asText())) running++; else queued++; }
-        System.out.println("research runs: " + running + " running, " + queued + " queued" + (r.path("paused").asBoolean(false) ? "  (research paused)" : ""));
+        System.out.println((asked.kind().isEmpty() || asked.kind().equals("research") ? "research runs" : "runs of the kind " + asked.kind()) + ": " + running + " running, " + queued + " queued" + (r.path("paused").asBoolean(false) ? "  (research paused)" : ""));
         for (var j : r.path("active")) System.out.println("  " + jobRow(j));
-        if (r.path("finished").size() > 0) { System.out.println("finished (newest first):"); for (var j : r.path("finished")) System.out.println("  " + jobRow(j)); }
-        if (r.path("active").size() == 0 && r.path("finished").size() == 0) System.out.println("  No research runs yet. researchzosho research ask \"<question…>\" starts one");
+        if (r.path("finished").size() > 0) { System.out.println(asked.after().isEmpty() ? "finished (newest first):" : "finished, older than " + asked.after() + ":"); for (var j : r.path("finished")) System.out.println("  " + jobRow(j)); }
+        if (r.path("active").size() == 0 && r.path("finished").size() == 0) System.out.println(asked.after().isEmpty() && asked.kind().isEmpty() ? "  No research runs yet. researchzosho research ask \"<question…>\" starts one" : "  None.");
+        if (r.hasNonNull("next_cursor")) System.out.println(asked.olderSaid(r.path("next_cursor").asText()));
+        if (r.path("finished").size() > 0) System.out.println("researchzosho jobs <J-…> says how one went; researchzosho get <I-…> opens a report; researchzosho reports lists every report.");
         return 0;
     }
 
@@ -3081,13 +3152,20 @@ public final class LibrarianCli {
         StringBuilder b = new StringBuilder(j.path("job_id").asText()).append(" [").append(j.path("state").asText()).append("] ").append(j.path("kind").asText());
         b.append(" · ").append(elapsed(j.path("elapsed_s").asLong()));
         if (j.has("progress") && j.get("progress").isObject()) b.append(" · ").append(progressWords(j.get("progress")));
-        if (j.hasNonNull("waiting")) b.append(" · waiting for the model");
-        if (j.hasNonNull("resumed")) b.append(" · ").append(j.get("resumed").asText().replaceFirst("\\.$", "").replaceFirst("^R", "r").replaceFirst("^S", "s"));
+        if (j.path("waiting_for_model").isObject()) b.append(" · ").append(j.path("waiting_for_model").path("said").asText("waiting for the model"));   // since when, and that it goes on (0.8.5)
+        else if (j.hasNonNull("waiting") && !Jobs.CAPPED.equals(j.path("state").asText())) b.append(" · waiting for the model");
+        if (j.path("waited_for_model_s").asLong(0) >= 60 && !j.path("waiting_for_model").isObject()) b.append(" · waited ").append(Jobs.durationSaid(j.path("waited_for_model_s").asLong() * 1000)).append(" for the model");
+        boolean saidWaiting = j.path("waiting_for_model").isObject() && Jobs.MODEL.equals(j.path("resume").path("why").asText());   // the wait is said once
+        if (j.hasNonNull("resumed") && !saidWaiting) b.append(" · ").append(j.get("resumed").asText().replaceFirst("\\.$", "").replaceFirst("^R", "r").replaceFirst("^S", "s"));
         if (j.hasNonNull("no_progress_since")) b.append(" · no progress since ").append(localTime(j.get("no_progress_since").asText()));
         if (j.path("declined").path("run").asBoolean(false)) b.append(" · declined by the model");
         else if (j.path("declined").isObject()) b.append(" · parts declined by the model");
         if (j.hasNonNull("question")) b.append(" · ").append(Acquisitions.compress(j.get("question").asText(), 70));
         if (j.path("translation").isObject()) b.append(" · ").append(j.path("translation").path("short").asText(""));   // a document's translation: who translates and who reads, in a few words
+        if (j.hasNonNull("investigation")) b.append(" · report ").append(Remote.shortId(j.get("investigation").asText()));   // a finished run's write-up, by the id get takes (0.8.5)
+        if ("failed".equals(j.path("state").asText()) && j.path("take_up").isObject())   // it can be taken up again where it stopped (0.8.5)
+            b.append(" · ").append(j.path("take_up").path("reason").asText("").isEmpty() ? "" : j.path("take_up").path("reason").asText().replaceFirst("\\.$", "") + "; ")
+             .append("can be resumed until ").append(Jobs.daySaid(j.path("take_up").path("until").asText())).append(": ").append(j.path("take_up").path("command").asText());
         return b.toString();
     }
 

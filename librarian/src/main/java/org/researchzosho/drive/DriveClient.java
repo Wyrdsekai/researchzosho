@@ -39,6 +39,8 @@ import java.util.ArrayDeque;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.LongFunction;
 import java.util.function.Supplier;
 import java.util.function.BooleanSupplier;
 import java.util.concurrent.ConcurrentHashMap;
@@ -299,6 +301,8 @@ public final class DriveClient {
      * every page until the run stopped) still answers this way; qwen3 8B answered in 268 tokens.
      */
     static final int THINKING_ROOM = 2048;
+    /** The most a call may write when it says nothing of it; a call this client sends always says. */
+    public static final int OUTPUT_UNSAID = 4_096;
 
     /** Whether the server is the /v1/models kind (vLLM, FreeToken), asked once; the question is separate from the context window, which a setting may force. */
     boolean vllmStyle() {
@@ -311,7 +315,26 @@ public final class DriveClient {
         return serverStyle.equals("models");
     }
 
-    public int contextWindow() {
+    /**
+     * The model's context window. A job's run asks it at every turn: when the server is away for a moment the window it said last is the
+     * answer (0.8.5), and a job with none known waits for the server; anything else that finds no server fails at once, by name.
+     */
+    public int contextWindow() { return ModelWait.untilBack(baseUrl, this::reachable, this::windowNow); }
+
+    /** The window each server and model said last, by {@link #decisionKey}. */
+    private static final Map<String, Integer> KNOWN_WINDOW = new ConcurrentHashMap<>();
+
+    private int known(int n) { KNOWN_WINDOW.put(decisionKey(), n); return n; }
+
+    /**
+     * No model server answers at an address: no request can go out. An outage, which a job's run waits out ({@link ModelWait}), never an
+     * answer about the request.
+     */
+    public static final class Unreachable extends IllegalStateException {
+        public Unreachable(String message) { super(message); }
+    }
+
+    int windowNow() {
         // An explicit setting wins: the operator knows what they launched the server with, and a
         // server's self-report can be the model's maximum rather than the context it was started with.
         int forced = Config.getInt("RESEARCHZOSHO_CTX", 0);
@@ -320,15 +343,19 @@ public final class DriveClient {
         if (bedrock != null) return Bedrock.contextWindow(model, Config.getInt("RESEARCHZOSHO_BEDROCK_CONTEXT", 0));
         if (anthropic != null) return anthropic.contextWindow(model);
         if (openai != null) return openai.contextWindow(model);
+        return windowFromServer();
+    }
 
+    /** The window as the server itself says it, and the one it said last while it is away (0.8.5); a test asks it past the setting the suite pins. */
+    int windowFromServer() {
         Integer n = fromLlamaCppProps();
-        if (n != null) { serverStyle = "llama.cpp"; return n; }
+        if (n != null) { serverStyle = "llama.cpp"; return known(n); }
 
         n = fromOllamaShow();
         if (n != null) {
             serverStyle = "ollama";
             log.info("context window {} (from ollama /api/show; llama.cpp /props not served here)", n);
-            return n;
+            return known(n);
         }
 
         n = fromModelsContextLength();
@@ -336,7 +363,7 @@ public final class DriveClient {
             if (!serverStyle.equals("models")) log.info("a vLLM-style server: tool calls are asked for with tool_choice=auto, never required (required is guided JSON decoding there, which this model's XML tool calls do not survive)");
             serverStyle = "models";
             log.info("context window {} (from /v1/models context_length — FreeToken/vLLM style)", n);
-            return n;
+            return known(n);
         }
 
         // Only degrade when a server ANSWERED but does not serve these endpoints. An unreachable
@@ -349,7 +376,9 @@ public final class DriveClient {
         // Measured while verifying WSL2. Degrading is right for a DIFFERENT api; it is wrong for a
         // dead endpoint.
         if (!reachable()) {
-            throw new RuntimeException("no model server is answering at " + baseUrl
+            Integer said = KNOWN_WINDOW.get(decisionKey());
+            if (said != null) return said;   // the server said its window before and is away now: the call after this one waits for it, or fails by name
+            throw new Unreachable("no model server is answering at " + baseUrl
                     + " — check RESEARCHZOSHO_DRIVE, or start one (`researchzosho status` names the fix)");
         }
         if (hostedApi()) {
@@ -399,6 +428,9 @@ public final class DriveClient {
                 return true;
             } catch (Stopping.Requested stop) {
                 throw stop;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();   // kept for whoever waits on this thread: a stop of the service must reach it (0.8.5)
+                return false;
             } catch (Exception ignored) {
                 // try the next probe
             }
@@ -542,6 +574,12 @@ public final class DriveClient {
 
     private ObjectNode chat(ArrayNode messages, ArrayNode tools, int maxTokens, String wantToolChoice,
                             double temperature, boolean noThink) {
+        // the work of a job waits for its model when the server is away, and makes the call again when it answers (0.8.5)
+        return ModelWait.untilBack(baseUrl, this::reachable, () -> chatSent(messages, tools, maxTokens, wantToolChoice, temperature, noThink));
+    }
+
+    private ObjectNode chatSent(ArrayNode messages, ArrayNode tools, int maxTokens, String wantToolChoice,
+                                double temperature, boolean noThink) {
         // SANITIZE history before every send: llama.cpp --jinja re-parses EVERY historical tool_call's
         // `arguments` while rendering the chat template, so a single malformed one (the model emitted bad
         // JSON that the output parser let through, or compaction rewrote args into invalid JSON) makes EVERY
@@ -598,6 +636,14 @@ public final class DriveClient {
         // a hosted API refuses a tool named server.tool (another MCP server's): those names travel in a form it takes, and come back as they were
         ToolNames.Wire wire = ToolNames.of(bedrock != null || openai != null || anthropic != null || hostedApi() ? tools : null);
         ToolNames.apply(body, wire);
+        // the caps' hold is taken for each billable send below, on the request as it is sent (billed)
+        String[] was = BILLING.get();
+        BILLING.set(new String[]{baseUrl, model});   // whose a native client's send is: this client's server and model
+        try { return chatHeld(body, wire, messages, tools, maxTokens, toolChoice); }
+        finally { if (was == null) BILLING.remove(); else BILLING.set(was); }
+    }
+
+    private ObjectNode chatHeld(ObjectNode body, ToolNames.Wire wire, ArrayNode messages, ArrayNode tools, int maxTokens, String toolChoice) {
         if (bedrock != null) {
             Duration limit = limitFor(body.toString().length(), maxTokens);
             log.info("drive → bedrock {} in {}: {} msgs, max_tokens={}, tools={}, tool_choice={}, time limit {} s", model, bedrock.settings().region(), messages.size(), maxTokens, tools == null ? 0 : tools.size(), toolChoice, limit.toSeconds());
@@ -649,13 +695,14 @@ public final class DriveClient {
                     .timeout(limit)
                     .header("Content-Type", "application/json");
             if (openRouter()) rb.header("HTTP-Referer", "https://researchzosho.org").header("X-Title", "ResearchZosho");
-            HttpRequest req = rb.POST(HttpRequest.BodyPublishers.ofString(routed(payload))).build();
+            String sent = routed(payload);   // the body as it goes: what the caps' hold reads (0.8.5)
+            HttpRequest req = rb.POST(HttpRequest.BodyPublishers.ofString(sent)).build();
             // Retry a 5xx: llama.cpp (--jinja) returns HTTP 500 when the MODEL emits a malformed tool call
             // (bad JSON args — an unescaped quote/newline), and that's the model's sampling, not a real
             // server fault. At temp 0.7 a re-send re-samples and usually produces valid JSON. (A single bad
             // tool call must NOT abort the run — the loop also catches, as a backstop.)
             // A 429 is waited out for as long as retry-after says (a hosted API's rate limit), up to six times.
-            HttpResponse<String> resp = send(req, HttpResponse.BodyHandlers.ofString(), limit);
+            HttpResponse<String> resp = sendBilled(req, sent, limit);   // each send held and settled on its own, the retries below too
             for (int attempt = 2, waited = 0; (attempt <= 4 && resp.statusCode() >= 500) || (waited < 6 && limited(resp)); attempt++) {
                 String b = resp.body();
                 long ms = 300L;
@@ -664,7 +711,7 @@ public final class DriveClient {
                         b.length() > 200 ? b.substring(0, 200) : b);
                 try { Thread.sleep(ms); } catch (InterruptedException ignored) { }
                 t0 = System.nanoTime();
-                resp = send(req, HttpResponse.BodyHandlers.ofString(), limit);
+                resp = sendBilled(req, sent, limit);
             }
             if (resp.statusCode() != 200) {
                 Gated.throwIfRefused(resp.statusCode(), resp.body()); notServed(resp.statusCode(), resp.body());   // a node's gate: a cap reached, said as it is, never tried again
@@ -872,7 +919,7 @@ public final class DriveClient {
     }
 
     /** A 429: the server's rate limit, to be waited out. */
-    static boolean limited(HttpResponse<String> resp) { return resp.statusCode() == 429; }
+    static boolean limited(HttpResponse<String> resp) { return resp.statusCode() == 429 && !noCredit(429, resp.body()); }   // an account with no credit (its code says so) is not waited out
 
     /** The seconds the server asks us to wait, from its retry-after header; 0 when it names none. */
     static long retryAfterSeconds(HttpResponse<String> resp) {
@@ -989,12 +1036,236 @@ public final class DriveClient {
     private void counted(long prompt, long cached, long completion) {
         if (METERED.get()[0] > 0) return;   // the step that made it puts it on the ledger: first, or a research run's count would hold it too
         long[] acc = COUNT.get();
-        if (acc != null) { synchronized (acc) { acc[0] += prompt; acc[1] += cached; acc[2] += completion; } return; }
+        if (acc != null) {
+            synchronized (acc) {
+                acc[0] += prompt; acc[1] += cached; acc[2] += completion;
+                if (acc.length >= 6) { acc[3] += prompt; acc[4] += cached; acc[5] += completion; }   // this run's own calls, apart from those given back from kept work
+            }
+            return;
+        }
         Purse p = PURSE.get() != null ? PURSE.get() : OUTSIDE;
         if (p == null || prompt + completion == 0) return;
         try { p.add(baseUrl, model, prompt, cached, completion); }
         catch (RuntimeException e) { log.warn("the spending ledger could not take a call ({})", e.toString()); }   // a record, never a reason to lose the answer
     }
+
+    // ---- the caps' hold, one billable send at a time (0.8.5) ----
+
+    /**
+     * The caps' hold: before each billable send to a model server, on the request as it is sent, the most it may cost is put aside against
+     * every cap that applies to it; when it ends, what it cost (from the answer's usage, else worked out from what was sent and what came
+     * back) takes the hold's place, and a send that never reached the server gives it back. The library sets it; null where nothing is
+     * held here. {@link Hold#before} throws {@link Gated.Refused}, with the sentence the person reads, when the send's most would pass a cap.
+     */
+    public interface Hold {
+        /** The room for one send to {@code drive} for {@code model}, sent as {@code sent}, within its own time limit {@code limit}. */
+        Room before(String drive, String model, String sent, Duration limit);
+        /** The sentence a person reads when the provider of {@code drive} says its account has no credit left (a job's run stops after it); null to leave the error as it is. */
+        default String creditOut(String drive, String model) { return null; }
+    }
+
+    /** The answer for one send: whether it may go now, what is said when a wait for room ends, and what it cost once it was made. */
+    public interface Room {
+        /** Whether the send may go now; when not, other calls' holds leave no room for it now, and it waits and asks again. */
+        boolean now();
+        /** What a send that waited its most for room is told, having waited {@code waitedMs} (background work); and a person who waits. */
+        default String waitedSaid(long waitedMs) { return "The library's other work is using what is left under the cap just now, so this step was not made."; }
+        default String personSaid() { return waitedSaid(0); }
+        /** The send's end: its status (0 when no answer came), what came back, its type, and whether the request reached the server. */
+        void settle(int status, String received, String type, boolean reached);
+    }
+
+    /** Nothing held: a send that may go, and settles nothing. */
+    public static final Room NO_ROOM_NEEDED = new Room() { @Override public boolean now() { return true; } @Override public void settle(int status, String received, String type, boolean reached) { } };
+
+    public static volatile Hold HOLD = null;
+
+    /** Whose a native client's send is (the server and the model of the client that called it), on this thread while it calls. */
+    private static final ThreadLocal<String[]> BILLING = new ThreadLocal<>();
+
+    /** One send's answer as the hold reads it: its status, its body (or what came of it before it broke), its type. */
+    public record Sent(int status, String body, String type) { }
+
+    @FunctionalInterface public interface Send<T> { T call() throws IOException, InterruptedException; }
+
+    /** The clock the waits read and the pause they make between two asks for room; a test sets its own, so no test waits on time. */
+    public interface Clock {
+        long now();
+        /** Waits at most {@code ms}, or until a hold is given back in this process ({@code since}: the count of give-backs when it last asked). */
+        void pause(long since, long ms) throws InterruptedException;
+        /** Waits {@code ms}: a wait on a node's gate, which no give-back of this process ends. */
+        default void sleep(long ms) throws InterruptedException { Thread.sleep(ms); }
+    }
+
+    private static final AtomicLong GIVEN_BACK = new AtomicLong();
+    private static final Object BELL = new Object();
+    public static final Clock REAL_CLOCK = new Clock() {
+        @Override public long now() { return System.currentTimeMillis(); }
+        @Override public void pause(long since, long ms) throws InterruptedException { synchronized (BELL) { if (GIVEN_BACK.get() == since) BELL.wait(ms); } }
+    };
+    public static volatile Clock CLOCK = REAL_CLOCK;
+
+    /** How often a send that waits for room in a library of one's own asks its store again (for holds given back in another process: a terminal's chat). */
+    public static final long RECHECK_MS = 250;
+    /**
+     * How long a send that a node's gate told "not now" waits before it asks again, its whole request with it: a second, then two, then
+     * every five (the give-back of this process does not reach the gate's).
+     */
+    public static long gateBackOff(int asked) { return asked <= 1 ? 1_000 : asked == 2 ? 2_000 : 5_000; }
+    /** The most a background send waits for room, and the most a person who waits on the answer (a chat turn) does. */
+    public static volatile long WAIT_MOST_MS = 10 * 60_000L, PERSON_WAIT_MS = 30_000L;
+
+    /** A hold was given back or settled in this process: the sends that wait ask again now. */
+    public static void givenBack() { synchronized (BELL) { GIVEN_BACK.incrementAndGet(); BELL.notifyAll(); } }
+    public static long givenBackCount() { return GIVEN_BACK.get(); }
+
+    /** Waits until a hold is given back in this process after the count {@code since}, at most {@code ms}: whether one was. A test's clock pauses on it. */
+    public static boolean awaitGiveBack(long since, long ms) throws InterruptedException {
+        long end = System.nanoTime() + ms * 1_000_000;
+        synchronized (BELL) {
+            while (GIVEN_BACK.get() == since) {
+                long left = (end - System.nanoTime()) / 1_000_000;
+                if (left <= 0) return false;
+                BELL.wait(left);
+            }
+            return true;
+        }
+    }
+
+    /** Whether the work on this thread is a person's who waits on the answer (a chat turn): its lane. */
+    static boolean personWaits() {
+        Purse p = PURSE.get();
+        if (p != null) return Gated.WAITING.equals(p.lane());
+        Supplier<String[]> carried = Gated.CARRIED.get();
+        String[] c = carried != null ? carried.get() : Gated.CONTEXT.get();
+        return c != null && c.length > 1 && Gated.WAITING.equals(c[1]);
+    }
+
+    /**
+     * The wait for room, the caller's, the same in a library of one's own (its store said not now) and under a service (its node's gate said
+     * not now): it ends at the first of room, the send's own time limit, ten minutes ({@link #WAIT_MOST_MS}; half a minute,
+     * {@link #PERSON_WAIT_MS}, for a person who waits), a stop of the work, an interrupt (both read as stopped). Past its most it throws the
+     * sentence; otherwise it returns, to ask again.
+     */
+    static void waitForRoom(long began, Duration limit, long since, long pauseMs, boolean gate, LongFunction<String> waited, String person) {
+        boolean someone = personWaits();
+        long now = CLOCK.now(), end = began + Math.min(someone ? PERSON_WAIT_MS : WAIT_MOST_MS, limit == null ? Long.MAX_VALUE / 4 : limit.toMillis());
+        if (now >= end) throw new Gated.Refused(someone ? person : waited.apply(now - began), null, Gated.Refused.WAITED);   // what it waited, said as it was
+        Stopping.check();
+        try { long ms = Math.min(pauseMs, Math.max(1, end - now)); if (gate) CLOCK.sleep(ms); else CLOCK.pause(since, ms); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new Stopping.Requested(); }
+        Stopping.check();
+    }
+
+    /** The sentence a gate's "not now" carries for a wait that ran out, with how long this send waited put in ({@code {waited}}). */
+    static String gateWaited(String body, long waitedMs) { return gateSaid(body, "error").replace("{waited}", WAITED_FOR.apply(waitedMs)); }
+
+    /** How long a send waited, in the person's words; the library sets its own. */
+    public static volatile LongFunction<String> WAITED_FOR = ms -> Math.max(1, ms / 1000) + " seconds";
+
+    /** Whether an answer is a node's gate's own (its mark), not the provider's. */
+    static boolean fromGate(Sent s) { return s != null && s.body() != null && s.body().contains(Gated.MARK); }
+
+    /** Whether an answer is a node's gate saying not now: other calls of the use hold what is left under its cap (409, its mark, {@code wait}). */
+    static boolean gateSaysWait(Sent s) { return s != null && s.status() == 409 && s.body() != null && s.body().contains(Gated.MARK) && s.body().contains("\"wait\":true"); }
+
+    private static String gateSaid(String body, String field) {
+        try { JsonNode j = new ObjectMapper().readTree(body); String said = j.path(field).asText(""); return said.isEmpty() ? j.path("error").path("message").asText("") : said; }
+        catch (IOException e) { return ""; }
+    }
+
+    /** Whether a failed send reached the server: a connection that could not be made did not; any other failure (a time limit, a reset, a stop) may have been answered and billed. */
+    static boolean reached(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) if (t instanceof ConnectException || t instanceof UnresolvedAddressException || t instanceof UnknownHostException || t instanceof NoRouteToHostException) return false;
+        return true;
+    }
+
+    /**
+     * One billable send, held before it goes and settled after: {@code sent} is the body as it goes; {@code seen} reads the answer's status,
+     * body and type. While other calls hold what is left, the send waits and asks again ({@link #waitForRoom}); a node's gate that says not
+     * now is asked again the same way, after a second, two, then every five. The provider's answer that its account has no credit left is
+     * said as that ({@link Hold#creditOut}), never tried again. A send that fails is settled at what it may have cost when it may have
+     * reached the server, and at nothing when it never left the machine.
+     *
+     * <p>The order of every billable send, the one place it is said: (1) the caps' room, here; (2) the model's slot ({@link #takeSlot}),
+     * inside the send, so a send never sits on a slot while it waits for room; (3) the transport ({@code Stopping.send}). A send that ends
+     * before the transport has it says so ({@code Stopping.neverLeft}: a stop asked, the library's gate shut, a slot wait ended) and gives
+     * its hold back at nothing; every other failure is taken as having reached the server.
+     */
+    public static <T> T billed(String drive, String model, String sent, Duration limit, Send<T> send, Function<T, Sent> seen) throws IOException, InterruptedException {
+        long began = CLOCK.now();
+        int gateNotNow = 0;
+        while (true) {
+            Hold h = HOLD;
+            long since = GIVEN_BACK.get();
+            Room room = h == null ? NO_ROOM_NEEDED : h.before(drive, model, sent, limit);   // 1. the caps' room
+            if (!room.now()) { waitForRoom(began, limit, since, RECHECK_MS, false, room::waitedSaid, room.personSaid()); continue; }
+            T answer;
+            long unsent = Stopping.unsent();
+            Gated.askingAgain(true);   // its requests tell a node's gate that it waits when told "not now"
+            try { answer = send.call(); }   // 2. the model's slot, inside the send (takeSlot); 3. the transport (Stopping.send marks it handed over)
+            catch (IOException | InterruptedException | RuntimeException e) {
+                Sent partial = null;   // what came of it before it broke (a stream's pieces), for what it may have cost
+                try { partial = seen.apply(null); } catch (RuntimeException none) { partial = null; }
+                // a send that never left the machine (a stop asked before it went, the library's gate shut, a slot wait ended: each says so)
+                // costs nothing; any other failure may have reached the server, whatever transport it went by
+                boolean left = Stopping.unsent() == unsent;
+                room.settle(partial == null ? 0 : partial.status(), partial == null ? "" : partial.body(), partial == null ? "" : partial.type(), left && reached(e));
+                throw e;
+            } finally { Gated.askingAgain(false); }
+            Sent s = seen.apply(answer);
+            if (gateSaysWait(s)) {
+                room.settle(s.status(), "", s.type(), false);
+                gateNotNow++;
+                String body = s.body();
+                waitForRoom(began, limit, since, gateBackOff(gateNotNow), true, ms -> gateWaited(body, ms), gateSaid(body, "person"));
+                continue;
+            }
+            room.settle(s.status(), s.body(), s.type(), true);
+            if (noCredit(s.status(), s.body()) && !fromGate(s) && h != null) {   // a node's gate's own refusal (402, its mark) is its cap, said by its caller
+                String out = h.creditOut(drive, model);
+                if (out != null) throw new Gated.Refused(out, null, Gated.Refused.CREDIT);
+            }
+            return answer;
+        }
+    }
+
+    /** {@link #billed} for a native client's send (Anthropic's, OpenAI's Responses, Bedrock's): the server and model are the calling client's. */
+    public static <T> T billedHere(String url, String model, String sent, Duration limit, Send<T> send, Function<T, Sent> seen) throws IOException, InterruptedException {
+        String[] b = BILLING.get();
+        return billed(b != null ? b[0] : url, b != null ? b[1] : model, sent, limit, send, seen);
+    }
+
+    /** This client's own billable send of {@code sent} to its server: held, waited for, settled ({@link #billed}). */
+    private HttpResponse<String> sendBilled(HttpRequest req, String sent, Duration limit) throws IOException, InterruptedException {
+        return billed(baseUrl, model, sent, limit, () -> send(req, HttpResponse.BodyHandlers.ofString(), limit),
+                r -> new Sent(r.statusCode(), r.body(), r.headers().firstValue("content-type").orElse("")));
+    }
+
+    /**
+     * Whether a model server's answer says its account has no credit left (0.8.5), by its status and its code, never by loose words: HTTP 402
+     * (OpenRouter, DeepSeek, Anthropic's billing_error, Gemini's depleted prepay); OpenAI's 429 whose error code is
+     * {@code credit_balance_exhausted} or type or code {@code insufficient_quota}; OpenRouter's typed {@code payment_required}; Anthropic's
+     * own spend limit ({@code enforced_spend_limit_reached}, as its client words it). Read from the providers' pages on 2026-11-28. A 429
+     * with none of these is a rate limit, waited out as before.
+     */
+    public static boolean noCredit(int status, String body) {
+        if (status == 402) return true;
+        if (status < 400 || body == null || body.isBlank()) return false;
+        try {
+            JsonNode e = new ObjectMapper().readTree(body).path("error");
+            for (String v : List.of(e.path("code").asText(""), e.path("type").asText(""), e.path("details").path("error_code").asText("")))
+                if (Set.of("credit_balance_exhausted", "insufficient_quota", "payment_required", "billing_error", "enforced_spend_limit_reached").contains(v.toLowerCase(Locale.ROOT))) return true;
+            if (e.path("message").asText("").contains("enforced_spend_limit_reached")) return true;   // Anthropic's spend limit, where its client reads it (Anthropic.java)
+            // Anthropic's empty balance as a 400 ("Your credit balance is too low to access the Anthropic API"): from memory, not on its
+            // error page as read on 2026-11-28 (that page names 402 billing_error); its own phrase, never the loose words
+            if (status == 400 && "invalid_request_error".equals(e.path("type").asText("")) && e.path("message").asText("").toLowerCase(Locale.ROOT).contains("credit balance is too low")) return true;
+        } catch (IOException | RuntimeException notJson) { /* not an error of these shapes */ }
+        return false;
+    }
+
+    /** The count of the run this thread works for, or null: the caps' hold reads whose call this is by it. */
+    public static long[] counting() { return COUNT.get(); }
 
     /** A call a resumed job gave back from its record ({prompt, completion}): what it cost when it was made counts for the run this thread works for. */
     public static void countReplayed(long[] u) {
@@ -1120,12 +1391,17 @@ public final class DriveClient {
     public static volatile Supplier<String> GATE;
 
     private <T> HttpResponse<T> send(HttpRequest req, HttpResponse.BodyHandler<T> body, Duration limit) throws IOException, InterruptedException {
+        // a billed send to a node's gate says it waits when told "not now"; this client's requests were built before the send began
+        if (Gated.asksAgain() && Gated.billable(req.uri().toString()) && req.headers().firstValue(Gated.WAITS).isEmpty())
+            req = HttpRequest.newBuilder(req, (name, value) -> true).header(Gated.WAITS, "1").build();
         Supplier<String> gate = GATE;
         String shut = gate == null ? null : gate.get();
-        if (shut != null) throw new IOException(shut);
+        if (shut != null) { Stopping.neverLeft(); throw new IOException(shut); }   // never left the machine
         Outbound.owners(baseUrl);   // said again at each use: the owner's while it is used, and not for good once it was ever used (Outbound.OWNERS_FOR)
         boolean chat = req.uri().getPath().endsWith("/chat/completions");
-        Semaphore slot = chat ? takeSlot() : null;
+        Semaphore slot;
+        try { slot = chat ? takeSlot() : null; }
+        catch (InterruptedException | Stopping.Requested ended) { Stopping.neverLeft(); throw ended; }   // a wait for the slot that ended: never left the machine
         try { return Stopping.send(http, req, body, limit, who(), chat ? lost() : null); }
         catch (Stopping.LostRequest l) { log.warn("drive ← {}", l.getMessage()); throw l; }
         catch (HttpTimeoutException t) { log.warn("drive ← {}", t.getMessage()); throw t; }
@@ -1304,12 +1580,17 @@ public final class DriveClient {
         if (body.path("messages").isArray()) withoutTemplateMarkers((ArrayNode) body.path("messages"));
         if (bedrock != null || anthropic != null || openai != null) throw new IllegalStateException("a typed decision needs token probabilities, which " + (bedrock != null ? "Bedrock" : anthropic != null ? "Anthropic's API" : "OpenAI's API") + " does not give");
         quickEffort(body);   // a typed decision is a quick check too
+        if (!body.has("max_tokens") && !body.has("max_completion_tokens")) body.put("max_tokens", OUTPUT_UNSAID);   // every paid call says the most it may write: the caps' hold counts on it
         String payload = json.writeValueAsString(body);
         Duration limit = decisionLimitFor(payload.length(), body.path("max_tokens").asInt(0));
+        String sent = routed(payload);
         HttpRequest req = auth(Gated.request(Config.v1(baseUrl) + "/chat/completions"))
                 .timeout(limit).header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(routed(payload))).build();
-        HttpResponse<String> resp = sendWaitingWhileLoading(req, limit);
+                .POST(HttpRequest.BodyPublishers.ofString(sent)).build();
+        HttpResponse<String> resp = sendWaitingWhileLoading(req, sent, limit);
+        // what the decision cost, where every call's cost is counted (until 0.8.5 a typed decision's was counted nowhere)
+        try { JsonNode u = resp.statusCode() == 200 ? json.readTree(resp.body()).path("usage") : null; if (u != null && u.isObject()) counted(u.path("prompt_tokens").asLong(0), u.path("prompt_tokens_details").path("cached_tokens").asLong(0), written(u, false)); }
+        catch (IOException notJson) { /* an answer that is not JSON is refused below */ }
         if (resp.statusCode() != 200) {
             Gated.throwIfRefused(resp.statusCode(), resp.body()); notServed(resp.statusCode(), resp.body());   // a node's gate: a cap reached, said as it is
             String said = "HTTP " + resp.statusCode() + ": " + (resp.body().length() > 200 ? resp.body().substring(0, 200) : resp.body());
@@ -1337,6 +1618,34 @@ public final class DriveClient {
      * way, waits one limit in all, never one for each ask (round G).
      */
     public String classify(ArrayNode messages, int maxTokens, long began) {
+        String said = classifySent(messages, maxTokens, began);
+        ModelWait.Job job = ModelWait.current();
+        IOException none = CLASSIFY_UNANSWERED.get();
+        if (!said.isEmpty() || job == null || none == null || !ModelWait.isAway(none)) return said;
+        // a job's question its model was away for: asked again once the model answers (0.8.5); an answer about the request stays an answer
+        try {
+            return ModelWait.again(job, baseUrl, this::reachable, () -> {
+                CLASSIFY_UNANSWERED.remove();
+                String s = classifySent(messages, maxTokens, System.nanoTime());
+                IOException n = CLASSIFY_UNANSWERED.get();
+                if (s.isEmpty() && n != null && ModelWait.isAway(n)) throw new IllegalStateException(n.getMessage(), n);
+                return s;
+            }, new IllegalStateException(none.getMessage(), none), ModelWait::isAway, ModelWait.PACE_MS, () -> false);
+        } catch (Stopping.Requested r) {
+            throw r;
+        } catch (RuntimeException stillAway) {
+            return "";   // interrupted while it waited: unanswered, as before, and the thread's interrupt kept
+        }
+    }
+
+    private String classifySent(ArrayNode messages, int maxTokens, long began) {
+        String[] was = BILLING.get();
+        BILLING.set(new String[]{baseUrl, model});   // whose a native client's send is (each send is held as it goes)
+        try { return classifyHeld(messages, maxTokens, began); }
+        finally { if (was == null) BILLING.remove(); else BILLING.set(was); }
+    }
+
+    private String classifyHeld(ArrayNode messages, int maxTokens, long began) {
         withoutTemplateMarkers(messages);
         ObjectNode body = json.createObjectNode();
         body.put("model", model);
@@ -1396,11 +1705,12 @@ public final class DriveClient {
             // be Ollama; the kind is learnt below, after a first empty answer, never by probing a server that may not be answering at all.
             else if (serverStyle.equals("ollama")) body.put("reasoning_effort", "none");
             for (int attempt = 1; ; attempt++) {
+            String sent = routed(json.writeValueAsString(body));
             HttpRequest req = auth(Gated.request(Config.v1(baseUrl) + "/chat/completions"))
                     .timeout(limit).header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(routed(json.writeValueAsString(body)))).build();
+                    .POST(HttpRequest.BodyPublishers.ofString(sent)).build();
             long t0 = System.nanoTime();
-            HttpResponse<String> resp = sendWaitingWhileLoading(req, limit);
+            HttpResponse<String> resp = sendWaitingWhileLoading(req, sent, limit);
             try {
                 JsonNode cu = json.readTree(resp.body()).path("usage");
                 LAST_USAGE.set(cu.isObject() ? new long[]{cu.path("prompt_tokens").asLong(0), written(cu, bedrock != null)} : null);
@@ -1529,16 +1839,16 @@ public final class DriveClient {
     static volatile long[] loadingWaitsMs = {5_000, 10_000, 20_000, 30_000};
 
     /** One request, read whole; a 503 is waited out ({@link #loadingWaitsMs}) and the request sent again. A stop ends the wait. */
-    private HttpResponse<String> sendWaitingWhileLoading(HttpRequest req, Duration limit) throws IOException, InterruptedException {
+    private HttpResponse<String> sendWaitingWhileLoading(HttpRequest req, String sent, Duration limit) throws IOException, InterruptedException {
         long end = System.nanoTime() + limit.toNanos();
-        HttpResponse<String> resp = send(req, HttpResponse.BodyHandlers.ofString(), limit);
+        HttpResponse<String> resp = sendBilled(req, sent, limit);
         long[] waits = loadingWaitsMs;
         for (int i = 0; i < waits.length && resp.statusCode() == 503; i++) {
             if (System.nanoTime() + waits[i] * 1_000_000L >= end) break;
             log.warn("The model server at {} is not ready yet. It answered HTTP 503: {}. The library waits {} and asks again ({} of {}).",
                     baseUrl, serverSaid(resp.body()), waits[i] >= 2000 ? waits[i] / 1000 + " seconds" : waits[i] + " ms", i + 1, waits.length);
             Stopping.sleep(waits[i]);
-            resp = send(req, HttpResponse.BodyHandlers.ofString(), limit);
+            resp = sendBilled(req, sent, limit);
         }
         return resp;
     }
@@ -1799,10 +2109,11 @@ public final class DriveClient {
             body.put("stream", false);
             String payload = json.writeValueAsString(body);
             Duration limit = limitFor(payload.length(), maxTokens);
+            String sent = routed(payload);
             HttpRequest req = auth(Gated.request(Config.v1(baseUrl) + "/chat/completions"))
                     .timeout(limit).header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(routed(payload))).build();
-            HttpResponse<String> resp = send(req, HttpResponse.BodyHandlers.ofString(), limit);
+                    .POST(HttpRequest.BodyPublishers.ofString(sent)).build();
+            HttpResponse<String> resp = sendBilled(req, sent, limit);   // the recovery's call is held and settled as every send is
             if (resp.statusCode() != 200) {
                 log.warn("recovery re-request returned HTTP {} — cannot salvage", resp.statusCode());
                 return null;
@@ -1875,36 +2186,47 @@ public final class DriveClient {
     private ObjectNode chatStreaming(String payload, Duration limit) {
         var sink = HERE.get() != null ? HERE.get() : onDelta;
         if (sink == null) return null;
-        Semaphore slot;
-        try { slot = takeSlot(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return null; }
-        HELD.get()[0]++;
-        try { return readStream(sink, payload, limit); }
-        finally { HELD.get()[0]--; if (slot != null) slot.release(); }
+        return readStream(sink, payload, limit);   // its room first, then its slot, inside the billed send (billed says the order)
     }
 
     private ObjectNode readStream(Consumer<String> sink, String payload, Duration limit) {
         try {
-            long t0 = System.nanoTime();
-            HttpRequest req = auth(Gated.request(Config.v1(baseUrl) + "/chat/completions"))
-                    .timeout(limit)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(routed(payload))).build();
-            HttpResponse<InputStream> resp = send(req, HttpResponse.BodyHandlers.ofInputStream(), limit);
-            if (resp.statusCode() != 200) {
-                if (resp.statusCode() == 402 || resp.statusCode() == 403) Gated.throwIfRefused(resp.statusCode(), new String(resp.body().readAllBytes(), StandardCharsets.UTF_8));   // a node's gate
-                resp.body().close();
-                return null;
-            }
-            // the answer arrives in pieces: the reading ends when the run is stopped or the call's limit has passed, whatever the server does
-            Duration left = limit.minusNanos(System.nanoTime() - t0);
-            try (var guard = Stopping.guard(resp.body(), left.isNegative() || left.isZero() ? Duration.ofSeconds(1) : left);
-                 var reader = new BufferedReader(new InputStreamReader(resp.body(), StandardCharsets.UTF_8))) {
-                try { return streamed(reader, sink); }
-                catch (IOException e) { guard.rethrow(who()); throw e; }
-                finally { guard.rethrow(who()); }
-            }
-        } catch (Declined | Stopping.Requested d) {
-            throw d;   // a decline is the answer: asking again without the stream would be asking twice; a stop ends the call
+            String sent = routed(payload);
+            // the caps' hold around the whole stream: settled from what it read, its last piece's usage or, when it broke, the text so far
+            StringBuilder raw = new StringBuilder();
+            int[] status = {0};
+            return billed(baseUrl, model, sent, limit, () -> {
+              Semaphore slot;   // the model's slot for the whole stream, taken once the caps' room is held
+              try { slot = takeSlot(); } catch (InterruptedException | Stopping.Requested ended) { Stopping.neverLeft(); throw ended; }
+              HELD.get()[0]++;
+              try {
+                long t0 = System.nanoTime();
+                HttpRequest req = auth(Gated.request(Config.v1(baseUrl) + "/chat/completions"))
+                        .timeout(limit)
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(sent)).build();
+                HttpResponse<InputStream> resp = send(req, HttpResponse.BodyHandlers.ofInputStream(), limit);
+                status[0] = resp.statusCode();
+                if (resp.statusCode() != 200) {
+                    String body = new String(resp.body().readAllBytes(), StandardCharsets.UTF_8);
+                    raw.append(body);
+                    if (resp.statusCode() == 402 || resp.statusCode() == 403) Gated.throwIfRefused(resp.statusCode(), body);   // a node's gate
+                    return null;
+                }
+                // the answer arrives in pieces: the reading ends when the run is stopped or the call's limit has passed, whatever the server does
+                Duration left = limit.minusNanos(System.nanoTime() - t0);
+                try (var guard = Stopping.guard(resp.body(), left.isNegative() || left.isZero() ? Duration.ofSeconds(1) : left);
+                     var reader = new BufferedReader(new InputStreamReader(resp.body(), StandardCharsets.UTF_8)) {
+                         @Override public String readLine() throws IOException { String l = super.readLine(); if (l != null) raw.append(l).append('\n'); return l; }
+                     }) {
+                    try { return streamed(reader, sink); }
+                    catch (IOException e) { guard.rethrow(who()); throw e; }
+                    finally { guard.rethrow(who()); }
+                }
+              } finally { HELD.get()[0]--; if (slot != null) slot.release(); }
+            }, answer -> new Sent(status[0], raw.toString(), "text/event-stream"));
+        } catch (Declined | Stopping.Requested | Gated.Refused d) {
+            throw d;   // a decline is the answer: asking again without the stream would be asking twice; a stop ends the call; a cap's refusal is said
         } catch (HttpTimeoutException t) {
             log.warn("drive ← {}", t.getMessage());
             throw new RuntimeException("chat() failed against " + baseUrl, t);   // a call that ran out of time is not asked again without the stream

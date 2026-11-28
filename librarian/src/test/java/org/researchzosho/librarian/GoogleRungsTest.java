@@ -109,6 +109,55 @@ class GoogleRungsTest {
         assertTrue(SearchTally.summary().contains("1 page through Firecrawl, 1 credit"), SearchTally.summary());
     }
 
+    @Test void anEmptyAnswerOfSerperIsToldFromAFailureAndTheFreeEngineAnswersTheSearch() throws Exception {   // 0.8.5
+        server.createContext("/serper/none", x -> send(x, 200, "{\"organic\":[],\"credits\":1}"));
+        server.createContext("/searx", x -> send(x, 200, "{\"results\":[{\"url\":\"https://jobs.lever.co/gearbox/1\",\"title\":\"Gearbox - Carpenter\",\"content\":\"a posting\"}]}"));
+        setLoopback(true);
+        Config.set(WebSearchTool.SERPER_KEY, "serper-test-key"); Config.set("RESEARCHZOSHO_SEARXNG", base + "/searx"); Config.set("RESEARCHZOSHO_FALLBACK_SEARCH", "off");
+        WebSearchTool.GOOGLE.put("serper", base + "/serper/none");
+        CareerSources.search("\"Carpenter\" site:jobs.lever.co");
+        assertEquals("Serper", CareerSources.PAID_NONE.get(), "Serper answered, with nothing");
+        assertEquals("SearXNG", CareerSources.LAST_ENGINE.get(), "and the ladder went on to the free engine");
+        server.createContext("/serper/plain", x -> send(x, 200, "{\"organic\":[{\"position\":1,\"title\":\"Gearbox - Carpenter\",\"link\":\"https://jobs.lever.co/gearbox/2\"}],\"credits\":1}"));
+        WebSearchTool.GOOGLE.put("serper", base + "/serper/plain");
+        CareerSources.search("\"Carpenter\" site:jobs.lever.co (paid)");
+        assertEquals("", CareerSources.PAID_NONE.get(), "an answer with results");
+        assertEquals("Google, through Serper", CareerSources.LAST_ENGINE.get());
+        WebSearchTool.GOOGLE.put("serper", base + "/wall");
+        CareerSources.search("\"Carpenter\" site:jobs.lever.co (again)");
+        assertEquals("", CareerSources.PAID_NONE.get(), "a refusal is a failure, not an answer");
+        assertEquals("SearXNG", CareerSources.LAST_ENGINE.get());
+        server.createContext("/serpapi/none", x -> send(x, 200, "{\"search_metadata\":{\"status\":\"Success\"},\"organic_results\":[]}"));
+        Config.set(WebSearchTool.SERPER_KEY, ""); Config.set(WebSearchTool.SERPAPI_KEY, "serpapi-test-key");
+        WebSearchTool.GOOGLE.put("serpapi", base + "/serpapi/none");
+        CareerSources.search("\"Carpenter\" site:jobs.lever.co (serpapi)");
+        assertEquals("SerpApi", CareerSources.PAID_NONE.get());
+        server.createContext("/brave/none", x -> send(x, 200, "{\"web\":{\"results\":[]}}"));
+        Map<String, String> brave = new HashMap<>(WebSearchTool.BRAVE_API);
+        try {
+            Config.set(WebSearchTool.SERPAPI_KEY, ""); Config.set("RESEARCHZOSHO_BRAVE_KEY", "brave-test-key");
+            WebSearchTool.BRAVE_API.put("search", base + "/brave/none");
+            CareerSources.search("\"Carpenter\" site:jobs.lever.co (brave)");
+            assertEquals("Brave", CareerSources.PAID_NONE.get());
+        } finally { WebSearchTool.BRAVE_API.putAll(brave); Config.set("RESEARCHZOSHO_BRAVE_KEY", ""); }
+    }
+
+    @Test void aSearchSerperAnsweredWithNothingIsOneWebSearchOfTheWorkCountedAsSerpers() throws Exception {   // 0.8.5: seeker 33's summary counted it twice
+        server.createContext("/serper/none", x -> send(x, 200, "{\"organic\":[],\"credits\":1}"));
+        server.createContext("/searx", x -> send(x, 200, "{\"results\":[{\"url\":\"https://jobs.lever.co/gearbox/1\",\"title\":\"Gearbox - Carpenter\",\"content\":\"a posting\"}]}"));
+        setLoopback(true);
+        Config.set(WebSearchTool.SERPER_KEY, "serper-test-key"); Config.set("RESEARCHZOSHO_SEARXNG", base + "/searx"); Config.set("RESEARCHZOSHO_FALLBACK_SEARCH", "off");
+        WebSearchTool.GOOGLE.put("serper", base + "/serper/none");
+        SearchTally.Work w = SearchTally.begin("this test's search", 10);
+        try {
+            new WebSearchTool().execute(M.createObjectNode().put("query", "\"Carpenter\" site:jobs.lever.co").put("limit", 5));
+            new WebSearchTool().execute(M.createObjectNode().put("query", "carpenters in lyon").put("limit", 5));
+        } finally { SearchTally.end(w); }
+        assertEquals(Map.of("Serper", 2), w.calls(), "two searches, each Serper's, though SearXNG answered them after it");
+        assertEquals(2, w.paid());
+        assertEquals(2, SearchTally.thisMonth().get("SearXNG")[0], "the month's tally counts every call");
+    }
+
     @Test void withNoKeyNothingIsCountedAndTheSummarySaysSo() {
         assertTrue(SearchTally.summary().startsWith("Nothing counted this month yet"), SearchTally.summary());
     }

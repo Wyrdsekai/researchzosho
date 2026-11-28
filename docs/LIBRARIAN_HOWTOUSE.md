@@ -184,7 +184,29 @@ counted. `researchzosho spend` adds the runs up by host and by model, this month
 outside a run came to: a chat turn, the nightly work, the steps of a job around its run. It also adds everything up by use:
 the chat, the nightly work, research, translation, pictures and other work. A call is counted when it costs money, on a hosted
 service or a named model with prices; a model on your own machine with no prices leaves nothing to count. An entry with
-`--cap <dollars>` refuses a run that would start past that figure in the month, counting the chat's calls on it too, and says so.
+`--cap <dollars>` holds every call on it to that figure in the month, the chat's, the nightly work's and a command's too. Before
+a call is sent, the most it could cost is put aside against the cap: what it sends, read as tokens by the kind of each character
+(a picture by its size), and the most it may write, at the entry's prices. A call that would pass the cap is not made, and calls
+made at once see each other: one that only the others leave no room for waits until they end (ten minutes at most; a chat
+answer you are waiting for, half a minute). So the month never passes the cap, and a run stops at most one step's cost below
+it. A run that stops there keeps its work and says which cap, what was spent and what its next step could have cost; once that
+cap is raised or the month turns, `researchzosho jobs <id> --resume` (or Resume on the Runs page or the phone) goes on from where
+it stopped. A chat turn the cap stops says so in the chat. A paired phone's cap holds the same way. The month is yours: it turns
+at midnight on the last day in this computer's time zone. For an entry with a cap, `spend` and the settings page show beside
+the cap what it counts against it this month, rounded up as its sentences say it, and the phone list shows a capped phone's
+month the same way; when some of it is not in the runs listed yet (work still running, or stopped before it finished), a line
+says how much. A model with no cap is never held up or refused for the caps' sake. When the provider itself says in the middle of a run that the account has
+no credit left, the run stops the same way, keeps its work, and goes on after a top-up.
+
+When you send a research run on a model that costs money, the library says what it is expected to cost (this library's own
+average for that model once it has a few runs, else a typical run at the entry's prices), what is left this month under each
+cap that applies, and on OpenRouter what OpenRouter says is left on the key when the key has a spending limit; the nearest limit
+comes first, and when the run is expected to cost more than it leaves, the library says that the run will stop there and keep
+its work. When less is left than one step of the run can cost, it says so with both figures: the run will not start, or may
+stop at its first paid step. It is said under "sent as" in the terminal, under the Sent line on the web page, in the chat's
+question before a run (or in its line under the reply when you said to go ahead), on the run's page while it goes, and to
+programs as `cost`. What OpenRouter says of the key is said only to someone who may change the library's settings: a phone,
+or a reader who may only read, is told the rest, and the run's page keeps the sentence without it. A run on a free model says nothing of money.
 
 Prices are dollars per million tokens, sent/written/cached. On OpenRouter they need not be typed: `models add` with no
 `--prices` reads them from openrouter.ai's public model list (no key is sent), keeps them with the date, and says them;
@@ -298,7 +320,7 @@ field and says how often each is cited and where a free PDF is. Both are free; a
 Semantic Scholar makes them faster (`ncbi_key`, `s2_key`). Exa searches the web by meaning, and Tavily
 gives the passages of each page that answer the query. Both need your own key (`exa_key`, `tavily_key`),
 and the library stops at a number of searches a month for each, so it never spends more than you meant:
-714 for Exa, which keeps it under $5 at its price on 2026-11-04, and 1,000 for Tavily, its free allowance
+714 for Exa, under $5 at ten results a search at its price on 2026-11-27 (a career search's searches ask for 25 and cost $0.022 each), and 1,000 for Tavily, its free allowance
 (`exa_monthly_limit`, `tavily_monthly_limit`). At that number the place is left off until the month turns;
 the Keep page shows the month's searches beside it, and the dollars for Exa. A run uses Exa or Tavily only
 when it picks them, unless you put one first in every web search with `web_first`; a career search asks Exa a few
@@ -362,6 +384,51 @@ auto-update leaves the version you went back from, and `update now` installs it 
 0.7.2 moves into this layout at its first update. On Windows a small helper starts the service again once the
 old one has ended, and moves an install from before 0.7.2 then; what it did is written to
 `~/.researchzosho/logs/update.log`.
+
+After an update from a version before 0.8.5, the library brings its search index to the new way of keeping reports by
+itself, while it answers: the words of every report in the first seconds after it starts, then search by meaning for
+each report's question and sections, while searches, the chat and research runs go on as usual. With the search model
+on a graphics card this takes a few minutes, from the first search after the update: the library keeps the search model
+on until it is done, for at most 15 minutes after it came on for a search. With the search model on the processor alone, it is done at
+night, an hour a night: every report's question first, then the reports' own sections, newest first, then the notes the
+research runs add; for 300 reports on four cores that is about nine nights. With the nightly housekeeping off
+(`--crew-hour -1`), nothing does it by itself: `researchzosho status` says so, and how long `researchzosho refresh` takes.
+Until a report's sections have theirs, search by meaning finds the report as before. `researchzosho status` says how far
+it is, and `researchzosho refresh` does the rest at once, saying how far it is. If the search model answers at another
+address than the one the index was made with (a container given a new network, a server moved to another machine), the
+library asks it one sentence: when the vector is the one it kept, the index is kept; when it is not, nothing is mixed in,
+and `researchzosho status` says that `researchzosho rebuild` is needed. After `update back` to 0.8.4 or earlier, that version reads the index as it always did and
+never shows a section on its own; a report it writes again is brought over again by the newer version. If the older
+version rebuilds the whole index (`researchzosho rebuild`, or its monthly rebuild), the newer version makes the search by
+meaning of the reports' sections again.
+
+From 0.8.5 a search finds every form of a word: a plural and its singular ("ferries" finds "ferry"), a possessive
+("landlord's" finds "landlord"), and a word with or without its accents ("Garcia" finds "García"). After the update the
+library brings its claims, summaries and saved pages to this by itself, in one go when it starts, while it answers: about
+seven minutes for 16,000 saved pages on four processor cores, with no search model asked and every vector kept. Until an
+entry is brought over it is found as before. `researchzosho status` says how far it is and about how long is left; stopped
+in the middle, it goes on at the next start. A saved page that links to a file on a drive that is away keeps what the
+index held of it. After `update back`, the older version reads the index as it did.
+
+A claim, summary, saved page or report written in German, French, Spanish, Italian, Portuguese or Russian is found by the forms of
+its words in that language: "Seiten" finds "Seite", "journaux" finds "journal", "маяки" finds "маяка". The library decides an entry's
+language from its text. An entry that holds the word as you typed it comes before one that holds only another form of it, and the hit
+says which form it holds. The language's short words, its numbers and a few words that a stemmer would take for others ("sicher",
+safe, and "sich") are found only as written. After the update the library looks at each entry's language by itself, while it
+answers: an entry in one of those languages is written again with every vector kept, and every other entry is only marked, so a
+library in English is not written again. `researchzosho status` says how far it is.
+
+A search in one language finds a report written in another by meaning: "ヒートポンプ 寒冷地" finds the report on heat pumps in very cold
+climates written in English, and "heat pumps cold weather" the same report written in Japanese. When none of the search's words is in
+any entry in any form, the search goes by meaning alone, and its answer says so.
+
+A word that no entry holds is searched as the nearest word the library holds only when that word goes with your other words. Searched
+alone, or beside words the library does not hold, it is not changed: the answer says no entry holds it and offers the nearest word, as a
+link on the Search and Reports pages and as the command to type in the terminal.
+
+A name typed with a capital letter, of five letters or more, also finds the entries that hold it spelt another way: "Stevenson" finds
+Stephenson and "Davis" finds Davies, listed apart from what matched, under "Names that sound like “Stevenson”, given apart". A name that
+sounds alike may be another person. A name typed in small letters, or of four letters or fewer, is searched as it is typed.
 
 One update runs at a time. An update that starts while another is running, from this program or
 another one, changes nothing and says so. On Windows that holds until the new version is in place.
@@ -487,12 +554,39 @@ setup, the commands for looking things up yourself, the candidate search, the wa
 in that field.
 
 The run starts as soon as a worker is free. `researchzosho jobs` lists the runs, queued and running
-ones first. `researchzosho jobs <J-id>` shows one run: its state, how far it has got, what it is
+ones first, then the ten that finished last, each finished one with the id of its report. `--kind research` keeps the
+list to one kind of run (`translation`, `image-collection`, `career-search` and the others are kinds too), `--limit 40`
+shows more at once, and the last line gives the command for the older ones (`--after <J-id>`), so every run is
+reachable. `researchzosho jobs <J-id>` shows one run: its state, how far it has got, what it is
 waiting for, and where its write-up went. A job keeps what it gets as it goes: every search, page, model answer
 and worker's notes of a research run, every unit of a translation, every task of the nightly housekeeping. When the
 service restarts, for an update or anything else, a job that was running resumes where it was: a research run at
 the turn it was on, a translation at the unit it was on, the housekeeping at its next task. The job's line says so:
-"Resumed after a restart, at turn 14." A career search, a home search and a video search begin again. A job you asked
+"Resumed after a restart, at turn 14." A career search, a home search and a video search begin again.
+
+When the model stops answering (the computer that runs it restarted, froze or lost its network, or it is loading or
+swapping a model), a run does not fail. It keeps what it has and waits, and `researchzosho jobs`, `researchzosho status`,
+the Help and the Runs page say so: "waiting for the model since 16:38; it goes on when the model answers". It looks
+again after 5 seconds, then 10, 20 and 30, then every minute, and takes up the same step when the model answers. The
+time it waits does not count against its minutes, its deadline or its turns. A research run, a translation and a
+picture collection that have waited five minutes give their worker to other work and wait in line, first in line for
+that model, then go on from what they kept. The nightly housekeeping does not wait: it skips the tasks that need the
+model, and the backup and the rest go on. A run waits as long as you let it; `--stop` stops it. An answer that waiting
+does not change ends the run as before, with the reason: the key was refused, the account has no credit, the server
+does not know the model's name, or the request is too large for the model.
+
+A run that failed or that you stopped keeps its work for 30 days, and `researchzosho jobs <J-id> --resume` resumes it
+where it stopped, from the turns, searches, pages or units it kept: nothing it already did is done or paid for again. A
+failed run's line says why it failed, what it kept, and until when it can be resumed; the Runs page has a Resume button
+on it, and in the chat "resume that run" does the same. A run you stopped is resumed only when you name it. A career
+search, a home search and a video search keep no work of their own and begin again with the same ask; so does a run
+that failed before version 0.8.5, whose work was not kept. A run that ended done is not resumed. `researchzosho status`
+says how much work is kept this way once it passes 100 MB (a research run keeps about half a megabyte to a megabyte
+and a half). An update restarts the service at once, as a restart does: a career search, a home search or a video
+search that is running or waiting then begins again, and `researchzosho status` and `researchzosho update now` say so
+before the update is taken.
+
+A job you asked
 to stop is not resumed: when the service ends before the stop has taken effect, the job is recorded as stopped at the
 next start. `researchzosho jobs <J-id> --stop` stops a job of any kind; a queued one never starts. A run that waits for one of its named choices is answered with
 `researchzosho jobs <J-id> --choose <number or name>`; one held for the question whether to research it at all, with
@@ -875,6 +969,51 @@ works without the internet. "Show as text" under the drawing opens the text it w
 read stays as its text, with the error under it. A picture the report places is shown at reading size, with its title
 under it; a click opens the whole file in a new tab.
 
+### Finding a report again
+
+```
+researchzosho reports                          # every report, newest first: the day, the id, the question, drafts and claims
+researchzosho reports heat pumps               # the reports that hold these words, best match first, each with the passage
+researchzosho reports --since "2 weeks"        # written in the last two weeks (or --since 2026-11-01, --before 2026-11)
+researchzosho reports --subject energy--heat-pumps   # the reports whose claims carry that subject
+researchzosho get I-0009 --find gas furnace    # the passages of one report that hold the words, each under its section
+```
+
+The list shows twenty reports at a time and ends with the command for the next twenty. With words, the list holds the
+reports that hold every one of the words (a word found in more than a quarter of the library's documents, such as "also",
+is not needed), the ones whose question holds them first, each with the paragraph that holds them and the heading of its
+section; the reports that hold only some of the words come after, under a line that says so. A report the library keeps in
+another language is listed once; words found only in that translation still find it.
+
+The search index keeps each report by its question and by its sections (the headings of the report). A report is about
+the words when its question holds them, and mentions them when one of its sections holds them, read together with the
+question; the reports about them come first, then the ones that mention them, each with the passage of that section.
+Words that lie in different sections of a long report do not make it a match, and neither do words one long section holds
+far apart: the words the question does not hold must stand within about 400 words of each other, a passage you would read
+as one, and the passage shown is the paragraph where they stand together. Search by meaning reads each section in
+parts, each with the report's question in front of it. A section is never shown or counted on its own.
+
+The list decides this exactly as a search kept to reports does, by meaning too when a search model is set: a report whose
+question means what you asked is listed as about it even when it does not hold your words. A list with words asks the
+search model for one vector of the words; `researchzosho reports` without words asks it nothing. When the search model is
+starting, the list goes by words and says so, as a search does.
+
+The list's first line says how many reports are about the words (their question holds them or means them) and how many
+more mention them ("2 reports are about "kiln", 1 more mentions it"). Words in quotes are a phrase: `researchzosho reports
+'"heat pump"'` finds the reports that say "heat pump", not the ones that say "heat" and "pump" apart, and so does a search.
+A word that no entry holds, such as a misspelt "bookbindng", is searched as the nearest word the library holds, and the
+answer says which ("No entry holds "bookbindng": searched for "bookbinding" instead."). Beside other words, the nearest
+word is used only when an entry holds it together with them: a search for "hardcover book" in a library without
+"hardcover" is not turned into "handover book". A question to the shelves does the same and says so. Of three words or
+more, the reports that hold all but one of them come right after those that hold every one, marked so.
+
+On the web pages the Reports page (in "all pages", under Library) is the same list, forty at a time, with a box for
+words and two days; each report links to its page, and with words to every passage of it that holds them. A report's
+own page has a "Find in this report" box that shows those passages under their headings above the report. In the chat,
+`/reports` and `/reports <words>` give the list, and asking "show me the report on …", "which reports do I have
+about …" or "what did my reports say about …" has the Librarian look through the reports and answer with them, citing
+each report and its section. On the phone, the Read tab has the same box for words, and "More" for older reports.
+
 ### Simpler versions
 
 ```
@@ -1029,7 +1168,13 @@ it like any other line.
 ## 7. Asking what the library already has
 
 The command line reads the shelves without a model, on the library here as on one connected to elsewhere:
-`researchzosho search <words>` lists the hits with their ids, `get <id>` opens one entry, `read <address or id>` shows
+`researchzosho search <words>` lists the hits with their ids, grouped: the reports that hold every one of the words
+first, then such claims and summaries, then the saved pages, so a report is never below the pages it was written from;
+when no report or claim holds all the words, the answer starts with the saved pages. `search --reports`, `--claims` or
+`--pages` keeps to one kind, ten at a time with the command for more, and lists after the matches those that hold only
+some of the words. A report's hit shows the passage
+that holds the words and its section. `reports <words>` lists the reports alone (section 5). `get <id>` opens one entry
+(`get <id> --find <words>` shows only the passages that hold the words), `read <address or id>` shows
 a saved page as text (`read <I-…> --in ja` reads a report in Japanese, translated by the model and kept),
 `established <claim>` says whether the shelves establish a claim, `changes` lists what changed with a cursor to
 continue from, `submit "<claim>" --source <url>` files a claim of your own as a draft, and `help <words>` looks the
@@ -2663,6 +2808,7 @@ The housekeeping runs at three each morning, or when you run `researchzosho crew
 | abstracts | Rewrites the summary of any subject whose claims changed. |
 | graph | Notices when two entries look like the same person or place and writes a proposal. |
 | refresh | Updates the search index. On the first of the month it rebuilds the index. |
+| search by meaning | Makes the search by meaning of the reports' questions and sections that are still waiting, for at most an hour, newest report first. Starts the search model if it is asleep. |
 | backup | Keeps a dated copy of the library. One week of copies is kept. |
 
 On Sundays there are two more steps. One lists accepted claims that look like duplicates. The other
@@ -3050,7 +3196,7 @@ It follows two rules. It uses only the library's own tools: no commands, no read
 outside a research run. And it does not make things up. A figure or a source that none of its look-ups
 returned is marked under the reply as its guess.
 
-Inside a conversation, at the terminal and on the Chat page alike: `/new`, `/sessions`, `/resume <id>`, `/delete [<id>]`, `/runs`,
+Inside a conversation, at the terminal and on the Chat page alike: `/new`, `/sessions`, `/resume <id>`, `/delete [<id>]`, `/runs`, `/reports [words]`, `/read <id> --find <words>`,
 `/model`, `/share`, `/sources`, `/interview <name>`, `/suggest`, `/help`, and each field's own command (`/family`,
 `/career`, `/home`, `/patents`, `/video`); `/quit` leaves the terminal. On the page, `/new` and `/resume` open the
 conversation they name. Conversations are saved in `catalog/chat/` and continue where they left off.
@@ -3688,7 +3834,8 @@ researchzosho phone off                  # the address closed; the phones stay p
 The phone gets a small page with three parts and nothing else of the library: **Ask** (the chat: type, attach
 a photo from the camera or the photo library, paste a link; `/go` works as on the Chat page), **Runs** (what
 is running, and what finished since you last looked, with each report; it updates while the page is open),
-and **Read** (the reports, laid out for a phone). It does not alert you on a locked phone: the page says what
+and **Read** (the reports, newest first, thirty at a time with "More" for older ones, a box that narrows them by
+words, and each report laid out for a phone). It does not alert you on a locked phone: the page says what
 finished when you open it. The rest of the web app stays on this machine and its network.
 
 On the machine: Tailscale has to be installed and logged in (`share --tailscale` installs it, or see
@@ -3782,7 +3929,7 @@ as a translation's plan and note say. A helpers machine that stops answering sta
 ## 16. The web pages
 
 Open `http://127.0.0.1:4649/` in a browser. The header carries the rail, Chat, Past and Updates, and Keep for the
-person who keeps the library; "all pages" beside it opens every page, grouped: the library (Home, Add, Ask, Search,
+person who keeps the library; "all pages" beside it opens every page, grouped: the library (Home, Add, Ask, Search, Reports,
 Subjects, Map, Dossiers, Pictures), the work (Inbox, Open questions, Runs, Research, Sources, Suggested, Changes), what is yours
 (Chat, Help, Owned, Settings, Account) and each field's own pages. The pages are light, and dark when the computer is
 set to dark; the switch in the header, system, light or dark, is remembered by the browser, and so is the language
@@ -3797,14 +3944,15 @@ chosen in the small menu beside it, which names each language in its own words (
 | Connect | The first screen, in the chat until a model has answered once, and a page of its own: a model you own on this machine, found on the usual ports or given by its address; one you rent, by host, key and model; a test that says what answered; and a way to add things while you choose. |
 | Past | Every report as a row with one line of state, newest first: research reports being made, filed, declined or failed, dossiers, and the fields' own reports, a person's job search, a home search, a picture looked for in the videos, your shelf of books and the podcasts you follow, and a field's own reports under the field's name (books, podcasts, videos…). Chips narrow the rows by kind and by state; a box searches the titles. Above them each field's own section and the library's counts; below, the open questions. |
 | Ask | The same answer as `researchzosho ask`. |
-| Search | Search of the library. |
+| Search | Search of the library: the reports that match first, then the claims, the summaries and the saved pages, each under its heading with a link to all of that kind; the menu beside the box keeps the search to one kind. A report's hit shows the passage that holds the words, under its section. |
+| Reports | Every report, newest first, forty at a time with a link to the older ones: its day, its question, its id, the field's mode, whether it is a draft and how many claims it filed. A box narrows them by words, best match first, each with the passage that holds them; two days narrow them to a span. |
 | Entry | A claim, write-up, summary or saved document in full, with its sources, notes, review and connections. A report's page opens with one line of state (when it was filed, what the cite-check found, its claims and open questions, what waits for your review), the claims that came out of it each with one mark, ● established or ○ not yet, and "How this was made" behind a fold: who asked, the model, the time, the run's record and the cite-check. A diagram the report wrote as Mermaid text is drawn on the page, with its text one click away; a picture it placed is shown at reading size and opens whole on a click. Opened from Past, a report stands beside the chat. A report's page has "Go deeper": the questions it left open, each sent as an in-depth run with one button, and a box for your own follow-up; the run is given the report first. |
 | Subjects | The subject list, and the subjects the cataloger proposes, accepted or dropped by tick boxes. |
 | Updates | What changed on your reports since you last looked, newest first, with the count in the rail: a run that landed with the claims it left for review, a run that started, a question the library waits on, a claim that came back, was accepted, disputed or retired, who asks to be let in. "Mark all as seen" makes now the last look. |
 | Inbox | Claims waiting for a decision, grouped by the report they came from and filtered nine ways. Tick any number, then accept, retire, or dispute them with a reason. |
 | Open | The searches kept up to date, and the open questions, grouped by the report that left them and filtered eight ways: tick any number, then send them as runs, reorder, park, or drop them. |
 | Changes | What changed, newest first. |
-| Runs | What the housekeeping will do tonight; research runs, running and finished. "Pause the runner" holds every run at its next turn until "Resume"; "Stop" beside a run ends that one. |
+| Runs | What the housekeeping will do tonight; research runs, running and finished, forty at a time with "Older runs" for the rest, each finished run linked to its report. A menu keeps the page to one kind of run. "Pause the runner" holds every run at its next turn until "Resume"; "Stop" beside a run ends that one. |
 | Research | Send a question, or sharpen it first. |
 | Seeks | The same question researched several times apart, each seek with its run and report; a button merges the ones that landed into one report, another drops the group. |
 | Perspectives | Who studies a question and what each would ask; a link sends any sub-question as a run. |
@@ -4521,15 +4669,21 @@ guesses it runs on until you decide. What you decided is the base, and a search 
 for a change for this search: "without the pets field, and New Hampshire as well". In the chat, `/career search`
 and the words; with several people, the name first and a colon, `/career search Jane Doe: without the pets field`;
 at the command line, `researchzosho career search` and the words. The library reads the words against what you
-decided into the topics as they stand for that search, makes that search's own cut, and runs on it; what you
+decided into the topics as they stand for that search, makes that search's own filter, and runs on it; what you
 decided, your keep-outs and the companies of your place keep their readings. The search is recorded with its words
-and its own cut: the Searches table says what it changed, and its page judges the openings by that search's cut,
+and its own filter: the Searches table says what it changed, and its page judges the openings by that search's filter,
 so the New Hampshire openings show there as results, not as set aside. The nightly watch runs on what you decided.
 The field you decide, "anything to do with pets or animals", names the employers the search looks for: its web
 searches, the registers' sections and the lists it keeps as sources are for that field beside your role and place.
-First of all, a decided field has the library research the employers in it near your place, the way it answers any
-question, a run of about eight minutes whose report is kept on the shelves with its sources and serves again for a
-month; each organisation it names is checked by its hiring page before any opening of its is read.
+A decided field also has the library research the employers in it near your place, the way it answers any question:
+a run of its own, 5 to 15 minutes, whose report is kept on the shelves with its sources and serves again for a month.
+The search files it and does not wait for it; the runs page shows it beside the search, and the Career page says where
+it stands. When it ends, the organisations it names join your list after the search's own sources, in the room those
+leave, each checked by its hiring page before any opening of its is read: at the end of the search when that is still
+running, else by the research itself, or at the next search, and are judged against the kinds of employer you rule out
+as the search's own are. With no service running, a search in the terminal runs it there right after the openings are
+on the page. Its web searches ask the free search engine first, and at most 10
+of them are paid.
 
 The person's page opens with the search box, then their searches, newest first: when each ran, what counted as a fit, how many employers it
 looked at and could read, how many openings passed and were read, and the employers it looked at behind a click; the
@@ -4567,7 +4721,12 @@ deeper questions come after. Say "go" at any point and the search runs on what i
 
 The interview ends with two questions: what else to look for, and what you do not want. Companies you name go
 on the list the search looks at. Whatever you rule out, a company, an industry, a kind of work or a condition,
-is kept out. `career company <name>` and `career keep-out <words>` add to either at any time.
+is kept out. `career company <name>` and `career keep-out <words>` add to either at any time. A kind of employer
+you rule out ("defence", "tobacco", "gambling") is judged on the employer as well as the title: the model reads
+what the employer says of itself in its own postings, once per employer, and the library keeps the answer with its
+day. Its openings are then kept out, and the summary and the openings page say how many, at which employers, and
+why. To see one of those employers' openings after all, keep it in your list of employers. An employer whose
+postings do not say what it does is shown, and the page says that the library does not know what it does.
 
 ### The search
 
@@ -4578,6 +4737,7 @@ researchzosho career like 3f2a9c1b07 "hardware, and close to home"
 researchzosho career pass 77c0d2e9aa "another platform team"
 researchzosho career keep Formlabs   # keep or drop a company on the list
 researchzosho career cut             # what counts as a fit, and how to change it
+researchzosho career town Spain      # which of two towns of one name you mean, when the library asks
 researchzosho career watch on        # look again every night; watch now looks once, at once
 ```
 
@@ -4592,24 +4752,44 @@ the employer's own board still lists the posting. The search looks for the whole
 ("Security Engineer" and "Security Architect" for "security engineer or security architect, hands-on"), and in the language
 of your place's postings when that is another: up to three titles, each in three searches that name the commonest hiring
 systems the library reads, three in each (Ashby, Greenhouse, Lever, Workable, Workday, Recruitee, Personio and
-SmartRecruiters; Greenhouse's two hosts as one), so at most nine searches, three seconds apart, each asking for 20
-results, so that a search engine is not asked too often. With a key of yours for a search service, the search of the
-hiring sites costs nine searches at most and Exa three at most. Looking the employers up (an employer's careers
-page by its name, its website and its size) asks the library's free search engine first and pays for at most 20
+SmartRecruiters; Greenhouse's two hosts as one), with your place (when you work only remotely, "Remote" and the country
+the work must be based in, never your town), three seconds apart, each asking for 20 results, so that a search engine is
+not asked too often. The free search engine does not always keep to the sites a search names. When its answer holds no
+page of a system the search named, that system is searched again on the free engine, first without the place words, then
+by itself; a posting found that way is kept only when its own board puts it in a place you want, and the next search
+starts from the form that worked. The free engine is asked at most 27 times in all, about a minute and a half. When two
+of the nine searches in a row held only other sites' pages in every form, the search stops, and its summary says that the
+free search engine did not keep to the hiring sites. When the free engine kept to them and gave no employer, the summary adds that this
+part used the free search engine, which finds far fewer openings on the hiring sites than a search key does: serper_key
+(Serper) or brave_key (Brave). With a key of yours for a search service, the search of the hiring sites costs
+nine searches at most, one for each title and group of systems, and Exa `career_exa` at most (4 unless set): a paid answer
+is never asked again, a form asked again goes to the free engine, and when Google's ten results of a
+search left out a system it named, that system is searched without the others in a search the titles leave, still
+nine at most. Looking the employers up (an employer's careers page by its name, its website and its size) asks the library's free search engine first and pays for at most 20
 searches; with the lists of employers (at most 8) and the research of a decided field (at most 10, once a month), a
-career search pays for at most 47 web searches, and 3 more through Exa when its key is set. The other hiring systems
+career search pays for at most 47 web searches, and `career_exa` more through Exa when its key is set. The other hiring systems
 the library reads are reached through Exa and through the employers' own lists. The search of the hiring sites keeps
 a third of the list for itself and Exa a sixth (20 and 10 of 60), which the sources before them cannot take; what one
-leaves goes to the next. When a source was not asked, or the hiring sites gave nothing, the search's log and summary
-say so and why; a search of the hiring sites that no search engine answered counts as not made, never as one that
-found nothing. The summary also says why its web searches went where they went: a paid service left off at its
+leaves goes to the next. Those parts are for the employers found without an opening that fits you. An employer that
+either of them finds with an opening that fits you (a title you want, in a place you want, still on its own board) joins
+the list whatever those parts hold, and each of them makes all the searches it planned. The list can then hold more than
+`career_companies`, and the research of your field and the model's choice, which come after, get less room or none.
+When a source was not asked, or the hiring sites gave nothing, the search's log and summary say so and why; a search
+of the hiring sites that no search engine answered counts as not made, never as one that found nothing. The summary
+also says why its web searches went where they went: a paid service left off at its
 month's limit, or no key for one set. `career cut search_titles Security Engineer, Security
 Architect` sets the titles yourself. With an Exa key set (`exa_key`), the search also asks Exa, the web searched by meaning,
-for postings like the one you want on every hiring system the library reads, published in the last 30 days: one search for each title, at
-most `career_exa` of them (3 unless set, about two cents; 0 turns them off), counted against `exa_monthly_limit`. Exa is sent
+for 25 postings like the one you want on every hiring system the library reads, published in the last 30 days: one search for each title,
+and for a person who takes on site or remote, one on site and one remote for each title, the place's first; at most `career_exa` of
+them (4 unless set; 0 turns them off), counted against `exa_monthly_limit`. Each costs $0.022 at Exa's price as read on 2026-11-27
+($7 per 1,000 searches of up to ten results, and $1 per 1,000 results past ten), so a career search's searches through Exa cost at
+most about nine cents. Exa is sent
 the title and your place, nothing else, and an employer it names is checked like any other, by its own board. The nightly
-watch never asks Exa. The search's summary and the Searches table say how many of the openings that fit came from the search
-of the hiring sites and how many from Exa. Last, a few the model chooses among the employers the records
+watch never asks Exa. The search's summary and the Searches table say how many of the openings that fit are at employers the
+search of the hiring sites found and how many at employers Exa found, in this search or an earlier one; when Exa's searches
+for the month are used, the summary says so. When nothing fits, the summary says how many openings were read and what kept
+them out: their title, their place, or what you keep out. When two openings or fewer fit, it also says what counts as a
+fit, so you can see whether it keeps out titles you want. Last, a few the model chooses among the employers the records
 list in your place that the search has not put on the list, each with a sentence on why; it never names an
 employer the records did not list, so a short list is normal, and none at all when the records give nothing.
 The library reads each employer's openings from the employer's own hiring pages: the hiring systems that publish
@@ -4623,7 +4803,11 @@ searched for its careers page and the portal it leads to. The portal's openings 
 that says nothing of a hospital, a school or a lab is a namesake's and is not taken, and the employer's line says
 whose board the openings came from. The library also reads the month's Hacker News "Who is hiring" thread, and
 USAJobs when you set a key for it (free at developer.usajobs.gov; the settings `usajobs_key` and
-`usajobs_email`), when how jobs like yours are filled says those carry your trade. It never reads a job board.
+`usajobs_email`), when how jobs like yours are filled says those carry your trade. It never reads a job board: a page
+about an employer on a site that is not the employer's is a job board's when it invites employers to post jobs, is one of
+the site's pages about many employers, or carries job data that names another site's employer, and such a page is never
+taken for the employer's careers page or its website. The employer's line then says only a job board's page turned up,
+and the library looks for its own again after a month.
 Some hospitals and public bodies still keep their openings in systems the library does not read, or behind a
 wall a plain fetch cannot pass, and then the openings page says so and names each employer for you to open
 yourself. Every request names researchzosho.org, each site's robots rules are kept, and a site gets at most one
@@ -4649,19 +4833,40 @@ that a search found none it can read, for a month; a website and a size for thre
 person's search and the nightly watch read what is kept instead of searching again, and a kept board that stops answering
 is looked up again at once. These look-ups ask the library's free search engine first (`researchzosho search start` runs
 one) and a paid one only for what the free one leaves empty, at most 20 paid look-ups in one search; an employer past those
-is looked up by the next search. The search's summary ends with how many web searches it made, through which engine, how
-many were paid, and how many look-ups what the library already knew answered.
+is looked up by the next search. The search's summary ends with how many web searches it paid for, against the most it
+can pay for, and how many look-ups it left for the next search. The rest is kept with the search: on the Career page,
+the date of a search under Searches opens what it found, and its last part, "Web searches and what they cost", gives
+every web search by the engine that answered it, paid and free, what Exa's searches cost, and the look-ups made, answered
+by what the library already knew, and left. A search run by the library's service says the same on its page on the runs
+page and in `researchzosho jobs` with the run's number.
 
 What counts as a fit is what you decided: the titles of your role, words that rule a title out, places, and whether
 remote counts. A title passes when it holds every word of one of the titles the search looks for, in any order and
 with other words between, a level such as Senior aside: "Senior Security Software Engineer" and "Engineer, Cloud
 Security" for "Security Engineer", "RN - ICU" for "Registered Nurse", but not "Platform Engineer" or "Registered
-Dietitian". The model also names the other titles under which employers post the same work ("Inpatient Pharmacist" and
-"Oncology Pharmacist" for a hospital pharmacist). A title that holds one of those passes too, and the page lists it
-in a group of its own after the openings that fit, since those titles are the model's guess at your work. The
+Dietitian". A level or a kind of seat is kept out only by your own words: a level when you say you do not want it ("no
+junior roles"), a seat that runs people, such as Manager or Head of, when you say you want no one to run ("without a team
+to run"), and Senior and Staff stay open for a person who wants no team. An internship, a traineeship, an apprenticeship
+or a graduate's seat is kept out when your record shows work you have held in the field. The titles the search looks
+for carry no level you did not ask for alone: for "Senior carpenter" it looks for "Carpenter", since a posting a level
+above or below yours is the same work, and "senior roles only" keeps Senior. The seats beside an executive's ("Field",
+"Deputy", "Chief of Staff") and a founding team's other work ("Recruiter", "Customer Success") are kept out only when
+what you decided names such a seat, or you keep them out yourself. The model also names the other titles under which
+employers post the same work ("Inpatient Pharmacist" and "Oncology Pharmacist" for a hospital pharmacist). A title that
+holds one of those passes too, and the page lists it
+in a group of its own after the openings that fit, since those titles are the model's guess at your work. A title
+that has the words of one of those but is another job is a near miss, and the page says why: "Cloud Security
+Engineer" for Cloud Engineer (another speciality between the words), "Director of Data Platform & Engineering" for
+Platform Engineer (a director's seat over a department), "Software Engineer, Fleet Platform" for Platform Engineer
+(another title, with the team after it). It still counts when the word between is one of your own titles' ("Android
+Software Engineer" for Android Engineer, when you search for Mobile Software Engineer), when a later part of the title
+is the title itself ("Staff SW Engineer - .NET AI Engineer"), and when the words come in another order ("Engineer,
+Cloud Platform" for Cloud Platform Engineer). The titles you search for keep every title that has their words, and an
+employer is found by any title that passes, near misses included. The
 openings that fit, and the summary's count of them, are what the titles you search for pass. To drop one of the
 other titles, take it out on the openings page, or set them yourself with `career cut also_titles …`. Two capitals stand for one of them only
-as a title's first word ("AD, Brand Campaigns" for Art Director, not the "PE" of "Traffic Engineer, PE"). A Hacker
+as a title's first word ("AD, Brand Campaigns" for Art Director, not the "PE" of "Traffic Engineer, PE"). Initials
+are spelled only by words that stand together: "Data and Insights" does not spell AI. A Hacker
 News "Who is hiring" post that names several roles ("Software Engineer & Data Scientist") passes on a role it names,
 never on words taken from two of them. When you set the title words yourself (`career cut titles …`),
 your words decide as you set them: a title passes when it has any one of them (and, when what you decided has two
@@ -4670,8 +4875,17 @@ decided, openings of every place pass, and those in or near the place your recor
 their own on the page and in the summary; a guessed place never drops an opening. A remote opening counts when it
 is based in a country you named or in that of your place (the place you decided, else the one your record gives),
 as postings write it (its name and its codes, "Australia", "AU", "AUS"); when nothing names a country, it counts
-wherever it says it is open. Remote is read in the program's languages ("Homeoffice", "Télétravail").
-The model turns your decided topics into those words once. After that the
+wherever it says it is open. A posting that says only "Remote" is taken to be remote in its employer's country:
+the one its own words name for remote work ("you must reside in Canada"), else the one at least nine in ten of the
+employer's openings that name a country name, when five or more do. The page shows it as "Remote (hires in United
+States)". It counts for a person who works remotely from that country and is a near miss for one elsewhere. When
+nothing says where the employer hires, it is a near miss. A word you keep out also keeps out its usual short
+form ("Senior" keeps out "Sr.", "Manager" keeps out "Mgr"), and, when it is your own word, its plural and its
+possessive ("night shifts" keeps out "Night Shift RN", "LPN" keeps out "LPNs"). A title open to your role and to one
+you keep out ("RN
+or LPN" for a registered nurse who keeps out LPN) is a near miss, not dropped. Remote is read in the program's languages ("Homeoffice", "Télétravail").
+The model turns your decided topics into those words once, and again when what you decide changes; when the model
+does not answer then, the search uses the words made before, says so, and the next search tries again. After that the
 sorting is plain matching, so thousands of openings are sorted in a moment, and the same openings always sort the
 same way. A guess never drops an opening; it only puts some ahead of others, and a role beside an executive, a
 field CTO or an office of the CEO, goes after the executives. Change what counts as a fit on the openings page, or
@@ -4690,20 +4904,25 @@ size", with the button beside it, and a company with no card yet says that, with
 dossier**, the deep run with the whole brief, is never automatic: a button, or `/career dossier <name>`, for a
 company you are serious about. A card is not filed again within a month, and the nightly ones
 only when your watch is on; `career_cards 0` turns them off. The headcount for the cut is read from the card's claims; failing a card, from
-the company's own pages, its LinkedIn page as a search result shows it with the website it names, or Wikidata
-when the website it records is the same, each with its source and date. With a size decided ("not bigger than
+Wikidata when the website it records is the same, and the company's own pages, where a number counts only when the words say it is
+the whole company's ("employs 4,000 people", "a team of 40 people"), never from a number of customers or of one team; when the two
+differ more than ten times, Wikidata's is kept, and when they differ less, both, with the range between them. Failing both, its
+LinkedIn page as a search result shows it with the website it names. Each comes with its source and date. With a size decided ("not bigger than
 200"), a company known to be more than twice that is cut before anyone reads it, one that may be over goes
 after those within, and a company whose own board lists a hundred openings is cut as well.
 
 The model then reads the 40 openings nearest to what you want, at most three from one company before a fourth
 from any, and writes three lines for each: what fits, what goes against what you want, and what the opening
-does not say, a few seconds to a minute an opening depending on the model. A search takes about ten to fifteen
-minutes; the first search in a month for the field you decided also researches that field's employers, about
-eight minutes more, longer when the model is busy. The rest are sorted by how closely each matches the role and the place, as you
+does not say, a few seconds to a minute an opening depending on the model. A search takes about five to ten
+minutes; the research of the field you decided, the first search's in a month, runs beside it as a run of its own,
+5 to 15 minutes, and the search does not wait for it. The rest are sorted by how closely each matches the role and the place, as you
 decided them or, until you do, as the library guesses them: the ones that match both are listed open, by employer;
 the near misses (the role elsewhere or remote, or the place with another role), the rest, and what your decisions
 set aside, each with its reason, are closed with their counts and open with a click. A big employer's board shows
-its first few and says how many more it has. Read more has the model read the next 40.
+its first few and says how many more it has. Read more has the model read the next 40. Within a group, what fits
+you better comes first; where the library found an employer, by the field's research or the companies of your
+place, only breaks a tie, and the employers you named come first. A field that names your role ("mobile software
+engineer") is no field, and the library does not research employers for it.
 
 Like or pass on an opening, with why in your own words. Keep a company and every search looks at it; drop it
 and no search shows it or proposes it again; keep it out and it joins what you rule out. Every opening shows
@@ -4724,7 +4943,27 @@ person's page, "Look for openings", starts it, and the page links to the opening
 A place you decide as a city means the city and the towns near it, not the city's name alone: an opening in
 Villeurbanne passes for Lyon, one in Somerville for Boston. The library asks Wikidata once for the towns within 30
 km of each city you name, or the distance you give ("within 20 miles of Boston"), keeps the answer for a month, and
-the log says which towns count. A state, a country or a code is no city and adds nothing.
+the log says which towns count. A state, a country or a code is no city and adds nothing: the library tells them
+apart without the model, by the names of countries in the program's languages ("Deutschland", "España") and their
+codes, and by the names and codes of the states and provinces of the United States, Canada and Australia. A state
+or country gives its country for remote work without a look-up ("working from Texas" is the United States). Of two
+cities of one name, the one in the state or country you name is taken: Valencia beside Spain is the Spanish city.
+What counts as a fit says where the library took each city to be ("in Valencia (Valencian Community, Spain)").
+When another country has a city of the name with at least a third as many people, the library does not guess. A
+country, a region or a state in what you decided, then your record's own place, then the country you named for
+remote work, says which; when none does, the city is placed in neither country: the search still finds the
+postings that name it, adds no towns near it, and takes no country from it. The library then asks once, at the top
+of the openings page, in the search's summary and in the chat: "There is a Valencia in Venezuela and one in Spain.
+Which do you mean?" The search never stops or waits for the answer, wherever in a run the library finds out. Answer
+with the country's button on the openings page, with `career town Spain` at the terminal, or with the country's
+name in the chat. The openings already found are sorted again with it at once; the towns near it and the search's
+own words follow from the next search. The answer is kept with your places, so it is not asked again. A wrong
+answer is changed the same way: the other country's button beside the sentence that says what was taken, or
+`career town Valencia, Venezuela`.
+
+A state or country written beside a city in it ("Austin, Texas") is where the city is, not a place of its own: an
+opening in Houston is a near miss, not a fit. To count all of it, decide the place as "Austin, or anywhere in
+Texas". A place you set yourself on the openings page counts as you wrote it.
 
 ### The companies of your place
 

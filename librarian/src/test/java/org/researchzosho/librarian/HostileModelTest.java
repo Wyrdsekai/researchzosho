@@ -222,7 +222,8 @@ class HostileModelTest {
         Scripted later = new Scripted(t -> switch (t.n()) {
             case 1 -> call("shelf_search", "{\"query\":\"grandmother crossed Kestrel Sound ferry 1952 full record\"}");
             case 2 -> call("read_pages", "{\"url\":" + q(filed.investigationId()) + "}");
-            case 3 -> call("web_fetch", "{\"url\":" + q(String.valueOf(t.copied(written))) + "}");
+            // what it read back (since 0.8.5 the shelves' list shows the report's passage too, an evidence row with the note's address)
+            case 3 -> call("web_fetch", "{\"url\":" + q(String.valueOf(new Turn(t.n(), t.answers().subList(Math.min(1, t.answers().size()), t.answers().size())).copied(written))) + "}");
             case 4 -> call("web_fetch", "{\"url\":" + q(inNote) + "}");
             case 5 -> call("open", "{\"address\":" + q(inReport) + "}");
             default -> call("done", "{\"summary\":\"read back\"}");

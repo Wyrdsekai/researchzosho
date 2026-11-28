@@ -156,7 +156,9 @@ class ServiceStopStartTest {
         assertEquals("launchctl", ran.get(0).get(0)); assertEquals("bootout", ran.get(0).get(1)); assertTrue(ran.get(0).get(2).endsWith("/" + Service.MAC_LABEL));
         assertTrue(said().startsWith("Stopped the service. No server runs now"));
         ran.clear();
+        Service.SETTLE = Duration.ofMillis(300);   // nothing records itself in this stand-in, so the start waits out the whole of its settle
         assertEquals(1, Service.run("start", mac, o()), "nothing records itself in this stand-in");
+        Service.SETTLE = Duration.ofSeconds(3);   // the stop below waits for a real process to end
         assertEquals(List.of("launchctl", "bootstrap", ran.get(0).get(2), mac.definition().toString()), ran.get(0));
         assertTrue(said().startsWith("Asked the service to start, but no server is running yet."));
         ran.clear();
@@ -168,6 +170,7 @@ class ServiceStopStartTest {
         assertTrue(server.waitFor(10, TimeUnit.SECONDS), "the server is not the task's own process: it is stopped by its record, pid " + pid);
         assertTrue(said().startsWith("Stopped the service. No server runs now"));
         ran.clear();
+        Service.SETTLE = Duration.ofMillis(300);
         Service.run("start", win, o());
         assertEquals(Service.windowsStartNow(win.definition()), ran.get(0));
     }

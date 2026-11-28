@@ -1,0 +1,180 @@
+# The words of this language written as themselves only in the search index (WordForms): no folded form, no stem, so
+# each matches only itself. Besides these, the program takes the language's stop words from Lucene's own list for it.
+# Word, a tab, why. Two parts:
+# 1. The number words: the cardinals from cero to veinte, the tens, cien, ciento and mil, and the ordinals in their four endings, as the language's grammar gives them.
+#    A number is never another word's form.
+# 2. The measured list: of the 200 commonest pairs of words that the light stemmer (with folding) gives a form in common, in the
+#    50,000 commonest words of the language (OpenSubtitles 2018 frequency lists), the pairs read by hand on 2026-11-27 that are two
+#    different words, by a rule written before the count; one word of each pair. Not meant to be complete: about one pair in
+#    twenty of those read was two different words, and they do not thin out further down.
+
+cero	number
+uno	number
+una	number
+un	number
+dos	number
+tres	number
+cuatro	number
+cinco	number
+seis	number
+siete	number
+ocho	number
+nueve	number
+diez	number
+once	number
+doce	number
+trece	number
+catorce	number
+quince	number
+dieciséis	number
+diecisiete	number
+dieciocho	number
+diecinueve	number
+veinte	number
+treinta	number
+cuarenta	number
+cincuenta	number
+sesenta	number
+setenta	number
+ochenta	number
+noventa	number
+cien	number
+ciento	number
+cientos	number
+mil	number
+primer	number
+tercer	number
+primero	number
+primera	number
+primeros	number
+primeras	number
+segundo	number
+segunda	number
+segundos	number
+segundas	number
+tercero	number
+tercera	number
+terceros	number
+terceras	number
+cuarto	number
+cuarta	number
+cuartos	number
+cuartas	number
+quinto	number
+quinta	number
+quintos	number
+quintas	number
+sexto	number
+sexta	number
+sextos	number
+sextas	number
+séptimo	number
+séptima	number
+séptimos	number
+séptimas	number
+sétimo	number
+sétima	number
+sétimos	number
+sétimas	number
+octavo	number
+octava	number
+octavos	number
+octavas	number
+noveno	number
+novena	number
+novenos	number
+novenas	number
+décimo	number
+décima	number
+décimos	number
+décimas	number
+undécimo	number
+undécima	number
+undécimos	number
+undécimas	number
+duodécimo	number
+duodécima	number
+duodécimos	number
+duodécimas	number
+decimotercero	number
+decimotercera	number
+decimoterceros	number
+decimoterceras	number
+decimocuarto	number
+decimocuarta	number
+decimocuartos	number
+decimocuartas	number
+decimoquinto	number
+decimoquinta	number
+decimoquintos	number
+decimoquintas	number
+decimosexto	number
+decimosexta	number
+decimosextos	number
+decimosextas	number
+decimoséptimo	number
+decimoséptima	number
+decimoséptimos	number
+decimoséptimas	number
+decimoctavo	number
+decimoctava	number
+decimoctavos	number
+decimoctavas	number
+decimonoveno	number
+decimonovena	number
+decimonovenos	number
+decimonovenas	number
+vigésimo	number
+vigésima	number
+vigésimos	number
+vigésimas	number
+trigésimo	number
+trigésima	number
+trigésimos	number
+trigésimas	number
+cuadragésimo	number
+cuadragésima	number
+cuadragésimos	number
+cuadragésimas	number
+quincuagésimo	number
+quincuagésima	number
+quincuagésimos	number
+quincuagésimas	number
+sexagésimo	number
+sexagésima	number
+sexagésimos	number
+sexagésimas	number
+septuagésimo	number
+septuagésima	number
+septuagésimos	number
+septuagésimas	number
+octogésimo	number
+octogésima	number
+octogésimos	number
+octogésimas	number
+nonagésimo	number
+nonagésima	number
+nonagésimos	number
+nonagésimas	number
+centésimo	number
+centésima	number
+centésimos	number
+centésimas	number
+milésimo	number
+milésima	number
+milésimos	number
+milésimas	number
+
+esta	this (met está, is)
+estas	these (met estás, are)
+estos	these (met estás, are)
+este	this (met esté, be)
+éste	this one (met esté, be)
+ésta	this one (met está, is)
+sería	would be (met serio, serious)
+mas	but (met más, more)
+libre	free (met libro, book)
+suena	sounds (met sueño, dream)
+hacia	towards (met hacía, did)
+entre	between (met entra, enters)
+aun	even (met aún, still)

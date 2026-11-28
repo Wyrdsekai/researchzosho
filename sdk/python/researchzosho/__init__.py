@@ -49,13 +49,26 @@ class Librarian:
         return self._post("ask", {"question": question, "k": k})
 
     def search(self, query: str, k: int = 10, subject: Optional[str] = None,
-               cursor: Optional[str] = None) -> Dict[str, Any]:
+               cursor: Optional[str] = None, kind: Optional[str] = None) -> Dict[str, Any]:
+        """kind (0.8.5): report, claim, page or article; None for every kind, each kind's best in turn. A hit of a kind carries match."""
         args: Dict[str, Any] = {"query": query, "k": k}
         if subject:
             args["subject"] = subject
         if cursor:
             args["cursor"] = cursor
+        if kind:
+            args["kind"] = kind
         return self._post("search", args)
+
+    def reports(self, words: Optional[str] = None, since: Optional[str] = None, before: Optional[str] = None,
+                k: int = 20, cursor: Optional[str] = None) -> Dict[str, Any]:
+        """The library's reports (0.8.5), newest first; with words those that hold every one of them, and under partly those that hold
+        only some. since and before: a day (2026-11-20, 2026-11) or a time ago ("7 days"). {reports[], total, next_cursor, partly[]?}."""
+        args: Dict[str, Any] = {"k": k}
+        for name, value in (("words", words), ("since", since), ("before", before), ("cursor", cursor)):
+            if value:
+                args[name] = value
+        return self._post("reports", args)
 
     def search_all(self, query: str, subject: Optional[str] = None, page: int = 50) -> List[Dict[str, Any]]:
         """Follow next_cursor to the end."""
@@ -68,8 +81,12 @@ class Librarian:
             if not cursor:
                 return hits
 
-    def get(self, entry_id: str) -> Dict[str, Any]:
-        return self._post("get", {"id": entry_id})["entry"]
+    def get(self, entry_id: str, find: Optional[str] = None) -> Dict[str, Any]:
+        """find (0.8.5): only the passages that hold these words, each with its section (passages[], found)."""
+        args: Dict[str, Any] = {"id": entry_id}
+        if find:
+            args["find"] = find
+        return self._post("get", args)["entry"]
 
     def read(self, locator: str, max_chars: int = 20000) -> Dict[str, Any]:
         return self._post("read", {"locator": locator, "max_chars": max_chars})
@@ -146,11 +163,13 @@ class Librarian:
             body["collections"] = list(collections)[:8]
         return self._post("research", body)
 
-    def jobs(self, limit: int = 20, cursor: Optional[str] = None) -> Dict[str, Any]:
-        """A page of this patron's jobs: {active[], finished[] (newest first), next_cursor, finished_total, running, queued}."""
+    def jobs(self, limit: int = 20, cursor: Optional[str] = None, kind: Optional[str] = None) -> Dict[str, Any]:
+        """A page of this patron's jobs: {active[], finished[] (newest first), next_cursor, finished_total, running, queued}; kind (0.8.5) keeps it to one kind."""
         params: Dict[str, Any] = {"limit": limit}
         if cursor:
             params["cursor"] = cursor
+        if kind:
+            params["kind"] = kind
         return self._get("jobs", params)
 
     def job(self, job_id: str) -> Dict[str, Any]:

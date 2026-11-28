@@ -174,7 +174,7 @@ public final class Translation {
                      boolean sameModel, boolean backTranslate, String why, long[] translatorUsage, long[] checkerUsage) {
             this(translator, translatorModel, translatorName, translatorEntry, checker, checkerModel, checkerName, judgeEntry, sameModel, backTranslate, why, translatorUsage, checkerUsage, "");
         }
-        public Seats(Researcher.Drive translator, String translatorModel, Researcher.Drive checker, String checkerModel) { this(translator, translatorModel, translatorModel, null, checker, checkerModel, checkerModel, null, checker == translator, checker == translator, "", new long[3], new long[3]); }
+        public Seats(Researcher.Drive translator, String translatorModel, Researcher.Drive checker, String checkerModel) { this(translator, translatorModel, translatorModel, null, checker, checkerModel, checkerModel, null, checker == translator, checker == translator, "", new long[6], new long[6]); }
         public boolean twoModels() { return !sameModel; }
         public Seats withBack(boolean on) { return new Seats(translator, translatorModel, translatorName, translatorEntry, checker, checkerModel, checkerName, judgeEntry, sameModel, on, why, translatorUsage, checkerUsage, direction); }
         public Seats translatorNamed(ModelEntries.Entry e) { return e == null ? this : new Seats(translator, translatorModel, e.name(), e, checker, checkerModel, checkerName, judgeEntry, sameModel, backTranslate, why, translatorUsage, checkerUsage, direction); }
@@ -194,7 +194,7 @@ public final class Translation {
 
     static Seats seatsFor(String driveUrl, String model, String judge, String back) {
         Declines.Notes notes = Declines.toCrewsLog(null, "translate");
-        long[] tu = new long[3], cu = new long[3];
+        long[] tu = new long[6], cu = new long[6];   // {prompt, completion, cached} of every call, then of this run's own calls (0.8.5)
         ModelEntries.Entry tEntry = entryFor(driveUrl, model);
         Researcher.Drive translator = metered(Researcher.watched(driveUrl, model, "translator", notes), tu, tEntry != null && tEntry.hosted());
         String j = judge == null ? "" : judge.strip();
@@ -235,7 +235,8 @@ public final class Translation {
             private void begin() { DriveClient.forgetUsage(); if (own) DriveClient.meteredByCaller(true); }
             private void add() {
                 if (own) DriveClient.meteredByCaller(false);
-                long[] u = DriveClient.lastUsage(); if (u == null) return; synchronized (usage) { for (int i = 0; i < Math.min(u.length, usage.length); i++) usage[i] += u[i]; }
+                // the call made now: into the whole and, when the count keeps them apart, into this run's own (a call given back from kept work adds to the whole alone)
+                long[] u = DriveClient.lastUsage(); if (u == null) return; synchronized (usage) { for (int i = 0; i < Math.min(u.length, Math.min(3, usage.length)); i++) { usage[i] += u[i]; if (usage.length >= 6) usage[3 + i] += u[i]; } }
             }
         };
     }
@@ -2326,6 +2327,8 @@ public final class Translation {
         boolean exports = out == null && !a.path("by").asText("").equals("cli");
         String judge = a.path("judge").asText(""), modelEntry = a.path("model_entry").asText(""), back = a.path("back").asText("");
         Seats seats = null;
+        boolean ended = false;
+        String how = "failed";
         try {
             if (!DRIVE_ANSWERS.test(driveUrl)) throw new Jobs.Failure("No model is answering at " + driveUrl + ". The translation needs one. Send it again when a model is up.");
             seats = kept(SEATS.make(driveUrl, model, reads(quality) ? judge : "", back).translatorNamed(modelEntry.isEmpty() || modelEntry.equalsIgnoreCase(Auto.NAME) ? entryFor(driveUrl, model) : ModelEntries.get(modelEntry)), cp)
@@ -2334,8 +2337,8 @@ public final class Translation {
             // a hosted entry runs inside the monthly limit the library keeps for it: a run that would start past it is refused with the figure
             for (ModelEntries.Entry e : List.of(seats.translatorEntry() == null ? ModelEntries.defaultEntry() : seats.translatorEntry(), seats.judgeEntry() == null ? ModelEntries.defaultEntry() : seats.judgeEntry())) {
                 if (e == null || e.name().equals(ModelEntries.DEFAULT) || !e.hosted() || e.cap() <= 0) continue;
-                double spent = Spend.monthTotal(store, e.name());
-                if (spent >= e.cap()) throw new Jobs.Failure("The model " + e.name() + " has spent " + Spend.dollars(spent) + " this month against its cap of " + Spend.dollars(e.cap()) + ". The translation is not started. Raise the cap (researchzosho models set " + e.name() + " --cap <dollars>) or ask again with another model.");
+                long spent = Holds.spentForEntry(store, e.name());   // the cap's own figure (0.8.5)
+                if (spent >= Holds.micros(e.cap())) throw new Jobs.Failure("The model " + e.name() + " has spent " + Caps.dollarsUp(spent) + " this month against its cap of " + Spend.dollars(e.cap()) + ". The translation is not started. Raise the cap (researchzosho models set " + e.name() + " --cap <dollars>) or ask again with another model.");
             }
             ComicTranslation.Said comic = ComicTranslation.Said.of(a);
             if (exports) { Path dir = Export.exportsDir(store); Files.createDirectories(dir); String q2 = quality; out = keptPath(cp, "output", () -> { try { return outputPath(in, dir, a.path("to").asText(), plan(store, in, a.path("to").asText(), a.path("as").asText(""), q2, model, "", "", a.path("from").asText(""), comic, false).as()); } catch (IOException e) { throw new UncheckedIOException(e); } }); }
@@ -2344,7 +2347,8 @@ public final class Translation {
             Consumer<ObjectNode> told = p -> { if (p != null && p.hasNonNull("found")) { ((ObjectNode) ran.get("ran")).put("from", p.path("found").asText()); facts.accept(ran); } if (progress != null) progress.accept(p); };
             Outcome o = run(store, in, a.path("to").asText(), a.path("as").asText(""), quality, out, a.path("collection").asText(""), seats, told, stop, cp, notes == null ? NOTES_OFF : notes, job.path("job_id").asText(""), a.path("from").asText(""), comic);
             if (o.comic() != null) { ((ObjectNode) ran.get("ran")).put("second_reading", o.comic().twice().made()).put("from", o.from()).put("pages_on", o.comic().helperOn()); facts.accept(ran); }   // a comic: whether the translator read the lettering a second time and which language it was read in, as the run found them
-            ObjectNode spent = M.createObjectNode(), sp = tally(store, job.path("job_id").asText(""), seats, o.seconds());
+            ObjectNode spent = M.createObjectNode(), sp = tally(store, job.path("job_id").asText(""), seats, o.seconds(), "filed");
+            ended = true;
             spent.set("spent", sp);
             if (!sp.isEmpty()) facts.accept(spent);
             ObjectNode now = job.deepCopy(); now.setAll(ran); now.setAll(spent);   // the job as its record now holds it: who did what, and what it cost
@@ -2352,6 +2356,13 @@ public final class Translation {
         } catch (DriveClient.ErrorStatus e) { throw new Jobs.Failure(refusedByHost(e, seats)); }
         catch (UncheckedIOException e) { throw new Jobs.Failure(e.getCause().getMessage()); }
         catch (IOException e) { throw new Jobs.Failure(e.getMessage()); }
+        catch (Stopping.Requested r) { how = r instanceof Checkpoint.Capped ? Jobs.CAPPED : "stopped"; throw r; }
+        catch (Gated.Refused r) { how = Jobs.CAPPED; throw r; }
+        finally {
+            // a translation that ends without finishing (failed, stopped, stopped at a cap) writes what its hosted seats spent, as a run does
+            // (0.8.5): the spending ledger and the caps hold the same month; taken up again, its next line gives only what is new
+            if (!ended && seats != null) tally(store, job.path("job_id").asText(""), seats, 0, how);
+        }
     }
 
     /** A model's server refused the run's calls with a status every call would get: what it means, the check, and the way to send the run again. */
@@ -2369,7 +2380,14 @@ public final class Translation {
     }
 
     /** A hosted entry's calls go on the tally, at its prices, from the usage its server reported. */
-    static ObjectNode tally(LibraryStore store, String jobId, Seats seats, long seconds) {
+    static ObjectNode tally(LibraryStore store, String jobId, Seats seats, long seconds) { return tally(store, jobId, seats, seconds, "filed"); }
+
+    /**
+     * The same, with how the translation ended ({@code status}: filed, or failed, stopped, capped when it ended without finishing). The line
+     * gives the calls this run of the job made (a seat's count keeps them apart from the calls given back from its kept work, 0.8.5); what
+     * the record keeps ({@code spent}) is the whole.
+     */
+    static ObjectNode tally(LibraryStore store, String jobId, Seats seats, long seconds, String status) {
         // what each hosted seat's calls came to, as the job's record keeps it ({@code spent}): the tokens its server counted, sent and
         // written, whether the entry has prices, and the dollars only when it has: a call at prices the entry does not state cost no dollar figure
         ObjectNode out = M.createObjectNode();
@@ -2384,7 +2402,9 @@ public final class Translation {
             String seat = k == 0 ? "translator" : "reader";
             out.put(seat + "_priced", e.prices() != null); out.put(seat + "_sent", u[0]); out.put(seat + "_written", u[1]);
             if (e.prices() != null) out.put(seat + "_dollars", TranslationWho.cents(cost));
-            try { Spend.record(store, jobId, "", e, new long[]{u[0], cached, u[1]}, cost, seconds, "filed", "translate"); } catch (IOException ignored) { /* the tally is a record, not a gate */ }
+            long[] own = u.length >= 6 ? new long[]{u[3], u[5], u[4]} : new long[]{u[0], cached, u[1]};   // this run's calls: {prompt, cached, completion}
+            if (own[0] + own[2] == 0) continue;   // nothing new since its last line: a resume that only gave back kept work
+            try { Spend.record(store, jobId, "", e, own, e.cost(own[0], own[1], own[2]), seconds, status, "translate"); } catch (IOException ignored) { /* the tally is a record, not a gate */ }
         }
         return out;
     }

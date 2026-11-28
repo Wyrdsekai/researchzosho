@@ -75,6 +75,124 @@ public final class CareerPortals {
     /** Whether a feed kind is one of these portals. */
     public static boolean isPortal(String kind) { return kind != null && Set.of("phenom", "oracle", "icims", "taleo", "peopleadmin").contains(kind); }
 
+    // ---------------------------------------------------------------- a job board's page about an employer is not the employer's own
+
+    /** Words of a name that say what kind of place it is or where, and so name no one employer's website. */
+    static final Set<String> NAME_GENERIC = Set.of("the", "and", "inc", "llc", "ltd", "limited", "corp", "corporation", "company", "group", "holdings",
+            "international", "global", "services", "service", "solutions", "systems", "technologies", "technology", "tech", "consulting", "consultants",
+            "partners", "health", "healthcare", "medical", "center", "centre", "hospital", "hospitals", "clinic", "university", "college", "school",
+            "institute", "foundation", "network", "digital", "software", "studio", "studios", "games", "gaming", "labs", "capital", "care", "energy",
+            "media", "research", "engineering", "environmental", "management", "industries", "national", "american", "north", "south", "east", "west",
+            "county", "city", "state", "community", "general", "regional", "memorial", "rehabilitation", "nursing", "skilled", "agency", "careers", "jobs",
+            "data", "centers", "centres", "united", "states", "kingdom", "republic");
+    /** The countries' names in English, one word each: a country in a name ("Alous France") is where it is, not its website. */
+    static final Set<String> COUNTRY_WORDS;
+    static {
+        Set<String> c = new LinkedHashSet<>();
+        for (String code : Locale.getISOCountries()) for (String w : Locale.of("", code).getDisplayCountry(Locale.ENGLISH).toLowerCase(Locale.ROOT).split("[^a-z]+")) if (w.length() >= 4) c.add(w);
+        COUNTRY_WORDS = Set.copyOf(c);
+    }
+    /** Small words an organisation's initials leave out: the Royal Bank of Canada is rbc. */
+    static final Set<String> NAME_SMALL = Set.of("of", "and", "the", "for", "at", "de", "du", "la", "le", "et", "y", "del");
+
+    /**
+     * Whether a host carries an employer's name, so a page on it is the employer's own: its registered name is the employer's
+     * (researchzosho.org), the name whole is in it (acmewidgets), a word of the name that is no kind or place word is in its registered
+     * name (cecinc for Civil & Environmental Consultants is not, stoneenvironmental for Stone Environmental is), or the registered name is or
+     * begins with the initials of three or more of the name's words (lcgh.net, osu.edu, jll.com, rbc.com, wvumedicine.org).
+     */
+    public static boolean carriesName(String host, String company) {
+        String h = host == null ? "" : host.toLowerCase(Locale.ROOT).strip();
+        if (h.startsWith("www.")) h = h.substring(4);
+        if (h.isEmpty() || company == null || company.isBlank()) return false;
+        if (SourceClass.Own.of(List.of(company), "organization").owns("https://" + h + "/")) return true;
+        String hk = CareerSources.key(h), k = CareerSources.key(company), b = CareerSources.bare(company);
+        if ((k.length() >= 4 && hk.contains(k)) || (b.length() >= 4 && hk.contains(b))) return true;
+        String label = SourceClass.registrable(h);
+        if (label.isEmpty()) return false;
+        List<String> words = new ArrayList<>();
+        for (String w : company.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+")) if (!w.isEmpty()) words.add(w);
+        String named = CareerSources.key(h.substring(0, h.lastIndexOf('.')));   // the host without its last part: a research centre on its university's host
+        for (String w : words) if (w.length() >= 4 && !NAME_GENERIC.contains(w) && !COUNTRY_WORDS.contains(w) && w.chars().allMatch(c -> c < 128) && named.contains(w)) return true;
+        List<String> initials = new ArrayList<>();
+        for (String w : words) if (!NAME_SMALL.contains(w)) initials.add(w.substring(0, 1));
+        for (int i = 0; i < initials.size(); i++) for (int n = 3; i + n <= initials.size(); n++) {
+            String run = String.join("", initials.subList(i, i + n));
+            if (label.equals(run) || (label.startsWith(run) && label.length() > run.length())) return true;
+        }
+        return false;
+    }
+
+    /** What a job board says to the employers who post on it and the people who look, which an employer's own careers page does not. */
+    static final Pattern BOARD_WORDS = Pattern.compile("(?i)\\b(post (?:a|your) jobs?|post jobs|for employers|employer account|employers? sign[ -]?in|employers? log[ -]?in|for job ?seekers|claim this (?:profile|company|page)|claim your company)\\b");
+    /** The part of a site's address that holds its page about one employer: /company/acme, /companies/acme, /co/415/acme, /employer/acme. */
+    static final Pattern EMPLOYER_PAGE = Pattern.compile("(?i)/(company|companies|co|c|employer|employers|organisation|organisations|organization|organizations|listings)/([^/?#]+)");
+    /** The fewest different employers' boards a page links for it to be a list of many employers' openings (chosen 2026-11-27). */
+    static final int BOARDS_OF_MANY = 3;
+
+    /**
+     * Whether a page found for an employer, on a host that does not carry its name, is a job board's page about it rather than a careers page
+     * of its own (2026-11-27): the measurements of 2026-11-26/27 took a job board's page about a nursing home for the home's own careers page,
+     * twenty of its job pages for the home's openings, and a remote-jobs board for an employer's website. A job board is told by what its
+     * page holds, never by a list of hosts: words it says to employers (post a job, for employers, claim this profile); its address is its
+     * page about one employer (/company/…, /companies/…) and the page links that employer's board elsewhere or other employers' pages beside
+     * it; its job data names an employer the site is not; or it links the boards of {@value #BOARDS_OF_MANY} or more employers. A careers
+     * page on a parent organisation's site names the parent in its job data (SCA Health's careers site for its surgery centres) and shows
+     * none of these. Returns the mark in a few words, or "" when the page shows none.
+     */
+    public static String jobBoard(String url, String html, String company) {
+        String page = html == null ? "" : html, host = CareerSize.site(url);
+        String words = CareerSources.unescape(page.replaceAll("(?is)<(script|style|noscript)[^>]*>.*?</\\1>", " ").replaceAll("<[^>]+>", " ")).replaceAll("\\s+", " ");   // each tag a space: one link's words never run into the next's
+        Matcher w = BOARD_WORDS.matcher(words);
+        if (w.find()) return "it says \"" + w.group(1).toLowerCase(Locale.ROOT) + "\"";
+        List<Feed> boards = CareerSources.boardsIn(page, "");
+        Set<String> employers = new LinkedHashSet<>();
+        for (Feed f : boards) employers.add(f.kind() + ":" + CareerSources.key(f.kind().equals("workday") ? f.token().split("/")[0] : f.token().split("[./]")[0]));
+        if (employers.size() >= BOARDS_OF_MANY) return "it links the boards of " + employers.size() + " employers";
+        String path;
+        try { path = URI.create(url).getRawPath(); } catch (Exception e) { path = ""; }
+        Matcher p = EMPLOYER_PAGE.matcher(path == null ? "" : path);
+        if (p.find()) {
+            String kind = p.group(1).toLowerCase(Locale.ROOT), mine = p.group(2).toLowerCase(Locale.ROOT);
+            if (!boards.isEmpty()) return "it is the site's page about one employer, and links that employer's board";
+            Matcher others = Pattern.compile("(?i)href\\s*=\\s*[\"'](?:https?://(?:www\\.)?" + Pattern.quote(host) + ")?(?:/[^\"'?#\\s]*?)?/" + Pattern.quote(kind) + "/([^/?#\"']+)").matcher(page);
+            while (others.find()) if (!others.group(1).equalsIgnoreCase(mine)) return "it is the site's page about one employer, beside its pages about others";
+        }
+        Set<String> orgs = new LinkedHashSet<>();
+        for (String[] org : hiringOrganizations(page)) {
+            orgs.add(org[0]);
+            String own = CareerSize.site(org[1]), ownPath;
+            try { ownPath = org[1].isEmpty() ? "" : URI.create(org[1].strip()).getRawPath(); } catch (Exception e) { ownPath = ""; }
+            boolean itsSite = !own.isEmpty() && CareerSize.domain(own).equals(CareerSize.domain(host)) && !EMPLOYER_PAGE.matcher(ownPath == null ? "" : ownPath).find();   // an institution's job data gives its own site ("sameAs": "https://university.example"); a job board's, its page about the employer
+            if (!carriesName(host, org[0]) && !itsSite) return "its job data names " + org[0] + ", whose site it is not";
+        }
+        if (orgs.size() >= 2) return "its job data names " + orgs.size() + " employers";
+        return "";
+    }
+
+    /** The employers a page's JobPosting data names (schema.org hiringOrganization): each its name and the address it gives as its own, "" when none. */
+    static List<String[]> hiringOrganizations(String html) {
+        List<String[]> out = new ArrayList<>();
+        Matcher m = Pattern.compile("(?is)<script[^>]+application/ld\\+json[^>]*>(.*?)</script>").matcher(html == null ? "" : html);
+        while (m.find()) {
+            try { postingsIn(M.readTree(m.group(1).strip()), out); } catch (Exception ignored) { }
+        }
+        return out;
+    }
+
+    private static void postingsIn(JsonNode n, List<String[]> out) {
+        if (n == null) return;
+        if (n.isArray()) { for (JsonNode x : n) postingsIn(x, out); return; }
+        if (!n.isObject()) return;
+        if (n.has("@graph")) postingsIn(n.get("@graph"), out);
+        if (!n.path("@type").asText("").equalsIgnoreCase("JobPosting")) return;
+        JsonNode o = n.path("hiringOrganization");
+        String name = (o.isTextual() ? o.asText("") : o.path("name").asText("")).strip();
+        JsonNode same = o.path("sameAs").isArray() ? o.path("sameAs").path(0) : o.path("sameAs");
+        String own = same.isTextual() ? same.asText("") : o.path("url").asText("");
+        if (!name.isEmpty()) out.add(new String[]{name, own.strip()});
+    }
+
     /** The portal's openings for the words, in the existing shape; null when the portal does not answer. */
     public static Found read(Feed f, String company, List<String> words) {
         try {
@@ -375,13 +493,14 @@ public final class CareerPortals {
             if (near.isEmpty() && !f.openings().isEmpty() && !t.isEmpty()) {
                 if (anyTownNamed(f.openings())) return new Found(company, null, List.of(), org + "'s board (" + f.feed().system() + ", " + f.openings().size() + " openings) lists none in " + String.join(", ", t) + ", so the search does not take it as this employer's");
                 near.addAll(f.openings());   // the board names its campuses and buildings, never a town: nothing to cut by, so the openings stand with the note
-                campuses = " Its board names campuses, not towns, so the openings are not cut to " + String.join(", ", t) + ".";
+                campuses = " Its board names campuses, not towns, so the openings are not narrowed to " + String.join(", ", t) + ".";
             }
             String where = t.isEmpty() || !campuses.isEmpty() ? "" : " in " + String.join(", ", t);
             Feed via = new Feed(f.feed().kind(), f.feed().token(), f.feed().how() + "; found through " + org + ", the organisation it belongs to");
             boolean ownPage = f.feed().kind().equals("jobposting") || f.feed().kind().equals("links");
             return new Found(company, via, near, "Its openings come from " + org + "'s " + (ownPage ? "careers page" : f.feed().system() + " board") + ", " + near.size() + where + "." + campuses + (f.note().isEmpty() ? "" : " " + f.note()));
         }
+        if (CareerSources.unsettled(own)) return own;   // its own look-up could not be made in full ("later", or no engine answered): that stands, never "no hiring page turned up" (2026-11-27)
         String note = "no hiring page turned up for it or for the organisation it belongs to" + (namesakes.isEmpty() ? "" : "; " + String.join(" and ", namesakes) + (namesakes.size() == 1 ? " says" : " say") + " nothing of a place of its kind, so it is not taken as this employer's");
         return new Found(company, null, List.of(), note);
     }

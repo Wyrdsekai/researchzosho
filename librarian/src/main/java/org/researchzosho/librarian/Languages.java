@@ -3,6 +3,7 @@ package org.researchzosho.librarian;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -18,7 +19,8 @@ import java.util.regex.Pattern;
  * Armenian, Georgian and the scripts of India are each one language here. Among the languages that share a script the words decide: the
  * function words each language uses most (articles, prepositions, conjunctions, pronouns, the verb to be), and the letters only it has
  * (ß, ñ, ł, ř, ő, ğ, ơ; і and ї in Ukrainian, ђ and ћ in Serbian, پ and گ in Persian). Each word scores for the languages that list it,
- * shared words less than a language's own; each letter likewise. The answer carries the runner-up and the margin between them, and is
+ * shared words less than a language's own; each letter likewise. Among the languages written in Cyrillic a text that holds a letter outside a
+ * language's alphabet is not in that language ({@link #CYRILLIC_ALPHABETS}): a Russian text with ы is not Bulgarian, however few its words. The answer carries the runner-up and the margin between them, and is
  * {@link Guess#clear() clear} only when the margin and the words behind it are enough (measured: docs/DESIGN_TRANSLATION.md, part 5), so a
  * caller can say what it took the language to be when it is not sure, and refuse nothing on a guess.
  */
@@ -73,6 +75,18 @@ final class Languages {
         cyrillic("bg", "и в на да се е не за от че с по са който които която това като но той тя бил беше към след при или също още години година", "ъ");
         cyrillic("sr", "и у је да се на за од са не што као из по али који која које био била то су до или када још само након између године", "ђћџљњј");
     }
+
+    /**
+     * The alphabets of the languages written in Cyrillic that the program tells apart, as each language's own alphabet has them (Russian 33
+     * letters, Ukrainian 33, Bulgarian 30 and ѝ, Serbian 30): a text holding a Cyrillic letter outside one of them is not in that language
+     * (2026-11-27). Russian has ё ы э and Bulgarian none of them; Ukrainian ґ є і ї and Russian none; Serbian ђ ј љ њ ћ џ and none of й щ ъ ы
+     * ь э ю я. Not applied to the Latin alphabets: a borrowed name (Muñoz, Łódź, Ørsted) is ordinary in a text of any of them.
+     */
+    static final Map<String, String> CYRILLIC_ALPHABETS = Map.of(
+            "ru", "абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+            "uk", "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя",
+            "bg", "абвгдежзийклмнопрстуфхцчшщъьюяѝ",
+            "sr", "абвгдђежзијклљмнњопрстћуфхцчџш");
 
     private static void latin(String code, String words, String letters) { LATIN_WORDS.put(code, Set.of(words.split(" "))); LATIN_LETTERS.put(code, letters); }
     private static void cyrillic(String code, String words, String letters) { CYRILLIC_WORDS.put(code, Set.of(words.split(" "))); CYRILLIC_LETTERS.put(code, letters); }
@@ -152,6 +166,22 @@ final class Languages {
      * by how many of them list it, each of a language's own letters a quarter of that; the best two compared.
      */
     static Guess byWords(String t, Map<String, Set<String>> words, Map<String, String> letters) {
+        return byWords(t, words, letters, words == CYRILLIC_WORDS ? CYRILLIC_ALPHABETS : Map.of());
+    }
+
+    /**
+     * The same; a language of {@code alphabets} is left out when the text holds a letter of its script that its alphabet does not have, unless
+     * that leaves none (a text that quotes two of them).
+     */
+    static Guess byWords(String t, Map<String, Set<String>> words, Map<String, String> letters, Map<String, String> alphabets) {
+        Set<String> out = new HashSet<>();
+        if (!alphabets.isEmpty()) {
+            Set<Integer> held = new HashSet<>();
+            String low = t.toLowerCase(Locale.ROOT);
+            for (int i = 0; i < low.length(); ) { int c = low.codePointAt(i); i += Character.charCount(c); if (Character.isLetter(c) && Character.UnicodeScript.of(c) == Character.UnicodeScript.CYRILLIC) held.add(c); }
+            for (var e : alphabets.entrySet()) for (int c : held) if (e.getValue().indexOf(c) < 0) { out.add(e.getKey()); break; }
+            if (out.containsAll(words.keySet())) out.clear();
+        }
         Map<String, Integer> shared = new HashMap<>();
         for (Set<String> ws : words.values()) for (String w : ws) shared.merge(w, 1, Integer::sum);
         Map<Integer, Integer> letterShared = new HashMap<>();
@@ -174,6 +204,7 @@ final class Languages {
             if (k == null) continue;
             for (var e : letters.entrySet()) if (e.getValue().indexOf(c) >= 0) score.merge(e.getKey(), 0.25 / k, Double::sum);
         }
+        score.keySet().removeAll(out);
         List<Map.Entry<String, Double>> ranked = new ArrayList<>(score.entrySet());
         ranked.sort((a, b) -> Double.compare(b.getValue(), a.getValue()));
         double best = ranked.get(0).getValue(), next = ranked.size() > 1 ? ranked.get(1).getValue() : 0;

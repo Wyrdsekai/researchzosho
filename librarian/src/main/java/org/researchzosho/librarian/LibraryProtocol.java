@@ -177,7 +177,14 @@ public final class LibraryProtocol {
             }
             default -> {
                 LibrarianIndex index = new LibrarianIndex(store);
-                for (var h : index.searchStrict(question, k, null, null)) {   // floored: absence is an answer
+                LibrarianIndex.Respelled respelled;
+                List<LibrarianIndex.Hit> found;
+                try (LibrarianIndex.OneReader one = index.oneReader()) {   // one reader of the index for the question (0.8.5)
+                    respelled = index.respell(question, true);   // a word no entry holds: the nearest one some entry does, said in the answer
+                    found = index.searchStrict(respelled.query(), k, null, null);
+                }
+                instead(r, respelled);
+                for (var h : found) {   // floored: absence is an answer
                     ObjectNode e = entry(h.id(), h.kind(), true);
                     if (e == null) continue;
                     if ("retired".equals(e.path("state").asText())) continue;
@@ -215,7 +222,67 @@ public final class LibraryProtocol {
         return r;
     }
 
-    /** library_search: hits with a cursor. */
+    /**
+     * The kinds a search may be kept to (0.8.5), in the words a person or a program uses for them, as the index's kinds: a saved page is
+     * the page and its parts. Null for none (every kind).
+     */
+    static Set<String> searchKinds(String kind) {
+        String k = kind == null ? "" : kind.strip().toLowerCase(Locale.ROOT);
+        return switch (k) {
+            case "", "all", "any" -> null;
+            case "report", "reports", "investigation", "investigations" -> Set.of("investigation");
+            case "claim", "claims", "finding", "findings" -> Set.of("finding");
+            case "page", "pages", "saved page", "saved pages", "raw", "document", "documents" -> Set.of("raw", "chunk");
+            case "article", "articles" -> Set.of("article");
+            default -> throw ProtocolError.invalidArgs("kind is report, claim, page or article (or left out, for every kind). \"" + kind.strip() + "\" is none of them.");
+        };
+    }
+
+    /** The kinds a search without one is grouped by, in their order: the reports, the claims, the shelf articles, the saved pages. */
+    static final Set<String> PAGES = Set.of("raw", "chunk");
+    static final List<Set<String>> GROUPS = List.of(Set.of("investigation"), Set.of("finding"), Set.of("article"), PAGES);
+
+    /** The kinds whose hits are matches or not: the reports, the claims and the summaries (a saved page is ranked, never matched). */
+    static final Set<String> MATCHED = Set.of("investigation", "finding", "article");
+
+    /** The index library_search and library_reports go through: the library's, with its search model; a test gives one with a stand-in (0.8.5). */
+    Function<LibraryStore, LibrarianIndex> indexes = LibrarianIndex::new;
+
+    /** How many hits of a kind are looked at to find the ones that hold every word, whatever page of them is asked for. */
+    static final int POOL = 200;
+
+    /**
+     * A search kept to a kind (0.8.5). Saved pages in the search's own order. Reports, claims and summaries: those that match first, each in
+     * the search's order, put into {@code how} as {@code words} (the text holds every telling word, {@link LibrarianIndex#holdingEvery}) or
+     * {@code meaning} (search by meaning puts it clearly near, {@link LibrarianIndex#nearByMeaning}); then those that match only partly.
+     */
+    List<LibrarianIndex.Hit> kept(LibrarianIndex index, String query, int want, String subject, Set<String> kinds, Map<String, String> how) throws IOException {
+        return kept(index, query, want, subject, kinds, how, new HashMap<>());
+    }
+
+    /** The same; {@code where} gets each match's place (0.8.5): a report's question (about the words) or one of its sections (it mentions them). */
+    List<LibrarianIndex.Hit> kept(LibrarianIndex index, String query, int want, String subject, Set<String> kinds, Map<String, String> how, Map<String, LibrarianIndex.Match> where) throws IOException {
+        return kept(index, query, want, subject, kinds, how, where, new HashSet<>());
+    }
+
+    /** The same; {@code allButOne} gets the hits that hold all but one of three words or more (0.8.5), listed after the matches and before the rest. */
+    List<LibrarianIndex.Hit> kept(LibrarianIndex index, String query, int want, String subject, Set<String> kinds, Map<String, String> how, Map<String, LibrarianIndex.Match> where, Set<String> allButOne) throws IOException {
+        if (PAGES.containsAll(kinds)) return index.searchKinds(query, want, subject, kinds, false);
+        LibrarianIndex.Found found = index.found(query, Math.max(POOL, want), subject, kinds);   // as the list of reports finds them
+        List<LibrarianIndex.Hit> hits = found.hits();
+        for (var m : found.matches().entrySet()) { how.put(m.getKey(), m.getValue().how()); where.put(m.getKey(), m.getValue()); }
+        allButOne.addAll(found.allButOne());
+        List<LibrarianIndex.Hit> out = new ArrayList<>();
+        for (LibrarianIndex.Hit h : hits) if (how.containsKey(h.id())) out.add(h);
+        for (LibrarianIndex.Hit h : hits) if (!how.containsKey(h.id()) && allButOne.contains(h.id())) out.add(h);
+        for (LibrarianIndex.Hit h : hits) if (!how.containsKey(h.id()) && !allButOne.contains(h.id())) out.add(h);
+        return out;
+    }
+
+    /**
+     * library_search: hits with a cursor. {@code kind} (0.8.5) keeps it to reports, claims, saved pages or shelf articles; without one each
+     * kind's best comes in turn, a report first ({@link #grouped}). A report's hit carries the passage that matched and its section.
+     */
     public ObjectNode search(JsonNode args) throws IOException {
         Patrons.Patron patron = Patrons.Patron.from(args);
         Patrons.check(store, patron, Patrons.Level.read);
@@ -223,11 +290,24 @@ public final class LibraryProtocol {
         int k = args.path("k").asInt(args.path("limit").asInt(10));
         int offset = cursor(args);
         String subject = args.hasNonNull("subject") ? args.get("subject").asText() : null;
-        LibrarianIndex index = new LibrarianIndex(store);
-        List<LibrarianIndex.Hit> all = index.search(query, offset + k + 1, subject);
+        Set<String> kinds = searchKinds(args.path("kind").asText(""));
+        LibrarianIndex index = indexes.apply(store);
+        Map<String, String> how = new HashMap<>();   // the hits of a kind that must match: by its words, by meaning; the rest match only partly
+        Map<String, LibrarianIndex.Match> where = new HashMap<>();   // a report's match: its question (about the words) or one of its sections (it mentions them)
+        Set<String> allButOne = new HashSet<>();   // the hits that hold all but one of three words or more: after the matches, before the rest
+        LibrarianIndex.Respelled respelled;
+        List<LibrarianIndex.Hit> all;
+        try (LibrarianIndex.OneReader one = index.oneReader()) {   // one reader of the index for the whole search (0.8.5)
+            respelled = index.respell(query);   // a word no entry holds: the nearest one some entry does, said in the answer
+            String words = respelled.query();
+            all = kinds != null ? kept(index, words, offset + k + 1, subject, kinds, how, where, allButOne) : grouped(index, words, offset + k + 1, subject, how, where, allButOne);
+        }
+        String used = respelled.query();
         ObjectNode r = envelope();
+        instead(r, respelled);
         // its embeddings server, stopped while unused, starts in the background: this search went by words, and says so
         if (index.byWordsSaid() != null) r.put("note", index.byWordsSaid());
+        if (kinds != null) r.put("kind", args.path("kind").asText("").strip().toLowerCase(Locale.ROOT));
         ArrayNode hits = r.putArray("hits");
         int end = Math.min(all.size(), offset + k);
         for (int i = offset; i < end; i++) {
@@ -236,17 +316,307 @@ public final class LibraryProtocol {
             o.put("id", h.id());
             o.put("kind", h.kind());
             o.put("title", h.title());
-            o.put("snippet", h.snippet() == null ? "" : h.snippet());
+            String snippet = h.snippet() == null ? "" : h.snippet();
+            if ("investigation".equals(h.kind())) {   // a report: the passage that holds the words, and the section it is in, so the report opens there
+                Investigation inv = store.investigation(h.id());
+                LibrarianIndex.Match m = where.get(h.id());
+                if (m != null && "section".equals(m.in()) && !m.passage().isEmpty()) { snippet = m.passage(); o.put("section", m.section()); }   // the section that holds the words, from the index
+                else if (!h.section().isEmpty() && !h.snippet().isEmpty()) { snippet = h.snippet(); o.put("section", h.section()); }   // the section that matched best, from the index
+                else {   // a report in an older form, until the index is brought to this one: the passage found in its text
+                    List<Passages.Passage> ps = inv == null ? List.of() : Passages.best(inv.body(), used, 1);
+                    if (!ps.isEmpty()) { snippet = ps.get(0).text(); o.put("section", ps.get(0).section()); }
+                }
+                if (m != null && !"text".equals(m.in())) o.put("matched_in", m.in());   // question: the report is about the words; section: it mentions them there
+                o.put("cite", cite(h.id(), o.path("section").asText("")));   // how the chat cites what it takes from this hit: the id and the section
+                if (inv != null) o.put("day", String.valueOf(ReportList.day(inv)));
+            }
+            o.put("snippet", snippet);
+            wordForms(o, h.kind(), h.id(), h.title() + "\n" + snippet, used);   // a word held only in another form: which (0.8.5)
             o.put("score", h.score());
             o.put("state", h.state());
+            if (MATCHED.contains(h.kind())) o.put("match", how.getOrDefault(h.id(), "partly"));   // a report, a claim, a summary: by its words, by meaning, or partly
+            if (MATCHED.contains(h.kind()) && !how.containsKey(h.id()) && allButOne.contains(h.id())) o.put("holds", ALL_BUT_ONE);
             ArrayNode subs = o.putArray("subjects");
             for (String s : subjectsOf(h.id(), h.kind())) subs.add(s);
         }
         if (all.size() > offset + k) r.put("next_cursor", Integer.toString(offset + k));
         else r.putNull("next_cursor");
+        if (offset == 0) {   // names that sound like a name of the search, apart from the hits (0.8.5)
+            Set<String> shown = new HashSet<>();
+            for (var h : all) shown.add(h.id());
+            List<LibrarianIndex.SoundsLike> sounds = index.soundsLike(used, shown, kinds, subject);
+            if (!sounds.isEmpty()) {
+                ArrayNode sl = r.putArray("sounds_like");
+                StringBuilder said = new StringBuilder();
+                for (var s : sounds) {
+                    String one = Pages.t("Names that sound like “{0}”, given apart: {1}.", s.asked(), String.join(", ", s.names()));
+                    ObjectNode o = sl.addObject().put("asked", s.asked()).put("said", one);
+                    ArrayNode names = o.putArray("names");
+                    s.names().forEach(names::add);
+                    ArrayNode es = o.putArray("entries");
+                    for (var h : s.entries()) es.addObject().put("id", h.id()).put("kind", h.kind()).put("title", h.title());
+                    said.append(said.isEmpty() ? "" : " ").append(one);
+                }
+                r.put("sounds_like_said", said.toString());
+            }
+        }
         Heat.used(store, ids(hits));
         store.circulate("search", patron.label() + " :: " + Acquisitions.compress(query, 120));
         return r;
+    }
+
+    /**
+     * The search's words that what a hit shows holds only in another form, each with the form it holds ({@code word_forms}: asked, held; 0.8.5):
+     * a page that says "Seite" found for "Seiten". A claim is read as a whole, its title and its text; anything else by its title and what the
+     * answer shows of it, whose passage holds the form.
+     */
+    private void wordForms(ObjectNode o, String kind, String id, String shown, String words) {
+        String text = shown;
+        if ("finding".equals(kind)) {
+            try { Finding f = store.finding(id); if (f != null) text = f.title() + "\n" + f.body(); } catch (IOException | RuntimeException unreadable) { /* what is shown */ }
+        }
+        Map<String, String> held = LibrarianIndex.heldAs(Passages.terms(words), text);
+        if (held.isEmpty()) return;
+        ArrayNode a = o.putArray("word_forms");
+        for (var e : held.entrySet()) a.addObject().put("asked", e.getKey()).put("held", e.getValue());
+    }
+
+    /**
+     * library_reports (0.8.5): the library's reports, newest first, each with its day, its id, the question as asked, the field's mode it
+     * ran in, whether it is a draft and how many claims it filed. {@code words} narrows them to the reports whose text holds the words (then
+     * best match first), each with the passage that holds them and its section, and whether the words are in its question; {@code since}
+     * and {@code before} by the day it was written; {@code subject} by its claims' subject. Paged with {@code k} and {@code cursor}, so the
+     * oldest report is reachable. A report the library keeps in other languages is listed once, with the languages.
+     */
+    public ObjectNode reports(JsonNode args) throws IOException {
+        Patrons.Patron patron = Patrons.Patron.from(args);
+        Patrons.check(store, patron, Patrons.Level.read);
+        String words = args.path("words").asText(args.path("query").asText("")).strip();
+        LocalDate today = LocalDate.now();
+        LocalDate since = ReportList.parseDay(args.path("since").asText(""), "since", today), before = ReportList.parseDay(args.path("before").asText(""), "before", today);
+        String subject = args.path("subject").asText("").strip();
+        int k = Math.min(200, Math.max(1, args.path("k").asInt(args.path("limit").asInt(20))));
+        int offset = cursor(args);
+        LibrarianIndex index = indexes.apply(store).reranker(Reranker.none());   // matched as the search matches; ordered without the reranker
+        String asked = words;
+        LibrarianIndex.Respelled respelled;
+        List<ReportList.Row> all;
+        try (LibrarianIndex.OneReader one = index.oneReader()) {   // one reader of the index for the whole list (0.8.5)
+            respelled = words.isEmpty() ? new LibrarianIndex.Respelled(words, List.of()) : index.respell(words);   // as the search does
+            all = ReportList.list(store, new ReportList.Narrow(respelled.query(), since, before, subject), index);
+        }
+        words = respelled.query();
+        List<ReportList.Row> rows = new ArrayList<>(), partly = new ArrayList<>();   // the reports that match (by words or by meaning), and those that hold only some of the words
+        for (ReportList.Row row : all) (row.holdsEvery() ? rows : partly).add(row);
+        ObjectNode r = envelope();
+        if (index.byWordsSaid() != null) r.put("note", index.byWordsSaid());   // its search model, stopped while unused, is starting: the list went by words, and says so
+        instead(r, respelled);
+        if (!words.isEmpty()) r.put("words", asked);
+        if (since != null) r.put("since", since.toString());
+        if (before != null) r.put("before", before.toString());
+        if (!subject.isEmpty()) r.put("subject", subject);
+        r.put("total", rows.size());
+        if (!words.isEmpty()) {   // of them, the reports about the words (their question) and those that mention them (a section, the text, a translation)
+            int about = 0; for (ReportList.Row row : rows) if (row.inQuestion()) about++;
+            r.put("about_total", about);
+            r.put("mentions_total", rows.size() - about);
+        }
+        ArrayNode list = r.putArray("reports");
+        Map<String, Set<String>> fields = Fields.runs(store);
+        int end = Math.min(rows.size(), offset + k);
+        for (int i = offset; i < end; i++) list.add(reportRow(rows.get(i), fields, words));
+        r.put("next_cursor", end < rows.size() ? Integer.toString(end) : null);
+        if (!words.isEmpty()) {   // the same page apart (0.8.5): the reports about the words, then those that only mention them, each under its name
+            boolean anyAbout = false;
+            for (int i = offset; i < end; i++) if (aboutRow(rows.get(i))) anyAbout = true;
+            ArrayNode aboutRows = r.putArray("about"), mentionRows = r.putArray("mentions");
+            for (int i = offset; i < end; i++) {
+                ObjectNode row = (ObjectNode) list.get(i - offset);
+                if (aboutRow(rows.get(i))) aboutRows.add(row.deepCopy());
+                else if (anyAbout) mentionRows.addObject().put("id", row.path("id").asText()).put("cite", row.path("cite").asText());   // beside reports about the words: which they are, and where they say it
+                else mentionRows.add(row.deepCopy());
+            }
+        }
+        if (!words.isEmpty() && offset == 0) {   // with the first page: the reports that hold only some of the words, apart, the best of them
+            r.put("partly_total", partly.size());
+            ArrayNode p = r.putArray("partly");
+            for (int i = 0; i < Math.min(PARTLY, partly.size()); i++) p.add(reportRow(partly.get(i), fields, words));
+        }
+        store.circulate("reports", patron.label() + " :: " + (words.isEmpty() ? "(all)" : Acquisitions.compress(words, 120)));
+        return r;
+    }
+
+    /** Whether a row of the list is a report ABOUT the words: its question holds them, or is near them by meaning (the index's in_question). */
+    static boolean aboutRow(ReportList.Row row) { return row.inQuestion(); }
+
+    /** What a hit or a row that holds all but one of three words or more says in {@code holds} (0.8.5). */
+    static final String ALL_BUT_ONE = "all but one";
+
+    /**
+     * What a search did with words no entry holds, in the answer (0.8.5): the words it put in their place, {@code instead[]} {asked, used,
+     * by: "other words"} and the sentence that says so, only where an entry holds the word used together with the search's other words; and
+     * the words it only offers, {@code offered[]} {asked, offered} and {@code offered_said}, where nothing checks the nearest word (the word
+     * searched alone, or beside no other word some entry holds): the search goes on with the words as typed. Neither: searched as typed.
+     */
+    static void instead(ObjectNode r, LibrarianIndex.Respelled respelled) {
+        if (!respelled.instead().isEmpty()) {
+            ArrayNode a = r.putArray("instead");
+            for (String[] pair : respelled.instead()) a.addObject().put("asked", pair[0]).put("used", pair[1]).put("by", "other words");
+            r.put("instead_said", insteadSaid(respelled.instead()));
+        }
+        if (!respelled.offered().isEmpty()) {
+            ArrayNode o = r.putArray("offered");
+            for (String[] pair : respelled.offered()) o.addObject().put("asked", pair[0]).put("offered", pair[1]);
+            r.put("offered_said", offeredSaid(respelled.offered()));
+        }
+    }
+
+    /** "No entry holds “bookbindng”: searched for “bookbinding” instead, which goes with your other words.", one sentence a word. */
+    static String insteadSaid(List<String[]> instead) {
+        StringBuilder b = new StringBuilder();
+        for (String[] pair : instead) b.append(b.isEmpty() ? "" : " ").append(Pages.t("No entry holds “{0}”: searched for “{1}” instead, which goes with your other words.", pair[0], pair[1]));
+        return b.toString();
+    }
+
+    /** "No entry holds “medieval”. Did you mean “medical”?", one sentence a word (0.8.5). */
+    static String offeredSaid(List<String[]> offered) {
+        StringBuilder b = new StringBuilder();
+        for (String[] pair : offered) b.append(b.isEmpty() ? "" : " ").append(Pages.t("No entry holds “{0}”. Did you mean “{1}”?", pair[0], pair[1]));
+        return b.toString();
+    }
+
+    /** The search with each word offered put in place of the word asked (0.8.5): what a link or a command of the offer searches. */
+    static String withOffered(String typed, JsonNode offered) {
+        String s = typed == null ? "" : typed;
+        for (JsonNode o : offered) s = s.replace(o.path("asked").asText(), o.path("offered").asText());
+        return s;
+    }
+
+    /** A name of a search with its sentence and the entries, id to its kind and title, that hold names sounding like it ({@link #soundsLike}). */
+    record Sounds(String said, Map<String, String[]> entries) { }
+
+    /**
+     * The names that sound like a search's names (0.8.5) from its answers (one, or one for each kind in turn): for each name asked, its
+     * sentence from the first answer that has it and the entries of every answer, each once, at most {@link LibrarianIndex#SOUNDS_ENTRIES}.
+     */
+    static List<Sounds> soundsLike(List<JsonNode> answers) {
+        Map<String, Sounds> by = new LinkedHashMap<>();
+        for (JsonNode r : answers) for (JsonNode s : r.path("sounds_like")) {
+            Sounds one = by.computeIfAbsent(s.path("asked").asText(), a -> new Sounds(s.path("said").asText(""), new LinkedHashMap<>()));
+            for (JsonNode e : s.path("entries"))
+                if (one.entries().size() < LibrarianIndex.SOUNDS_ENTRIES) one.entries().putIfAbsent(e.path("id").asText(), new String[]{e.path("kind").asText(), e.path("title").asText()});
+        }
+        return new ArrayList<>(by.values());
+    }
+
+    /** How many of the reports that hold only some of the words library_reports gives beside the first page. */
+    static final int PARTLY = 10;
+
+    /** One report on the list, as library_reports gives it. */
+    private ObjectNode reportRow(ReportList.Row row, Map<String, Set<String>> fields, String words) {
+        Investigation inv = row.report();
+        ObjectNode o = M.createObjectNode();
+        o.put("id", inv.id());
+        LocalDate d = ReportList.day(inv);
+        o.put("day", d == null ? "" : d.toString());
+        o.put("recorded_at", inv.recordedAt());
+        o.put("title", inv.title());
+        o.put("state", inv.state().name());
+        o.put("draft", inv.state() == Finding.State.draft);
+        o.put("claims", inv.findings().size());
+        Set<String> f = fields.getOrDefault(inv.id(), Set.of());
+        if (!f.isEmpty()) o.put("field", String.join(", ", f));
+        String written = Translate.writtenIn(inv);
+        if (!written.isEmpty()) o.put("written_in", written);
+        List<String> kept = ReportList.keptIn(store, inv.id());
+        if (!kept.isEmpty()) { ArrayNode a = o.putArray("kept_in"); kept.forEach(a::add); }
+        if (!words.isEmpty()) {
+            o.put("in_question", row.inQuestion());
+            if (!row.passage().isEmpty()) { o.put("section", row.section()); o.put("passage", row.passage()); }   // the section that holds the words, from the index
+            else {   // the question holds them (the passage that holds them best besides), or a report in an older form: found in its text
+                List<Passages.Passage> ps = Passages.best(inv.body(), words, 1);
+                if (!ps.isEmpty()) { o.put("section", ps.get(0).section()); o.put("passage", ps.get(0).text()); }
+            }
+            o.put("cite", cite(inv.id(), o.path("section").asText("")));   // how the chat cites the passage: the report's id and its section
+            wordForms(o, "investigation", inv.id(), inv.title() + "\n" + o.path("passage").asText(""), words);
+            if (row.byTranslation()) o.put("matched_in", "translation");
+            else if (!row.matchedIn().isEmpty()) o.put("matched_in", row.matchedIn());   // question: about the words; section: mentions them there
+            o.put("match", !row.holdsEvery() ? "partly" : row.where() != null ? row.where().how() : "words");   // as library_search marks a report: by its words, by meaning, or partly
+            if (!row.holdsEvery() && row.allButOne()) o.put("holds", ALL_BUT_ONE);
+        }
+        return o;
+    }
+
+    /** How a search without a kind orders its hits: as one ranking of every kind; grouped by kind, the reports first; or each kind's best in turn. */
+    enum Order { MIXED, GROUPED, INTERLEAVED }
+
+    /**
+     * The order of a search without a kind, as a program or a model gets it: each kind's best in turn. Measured on 2026-11-27 (24 searches
+     * of a library of 8 reports and 93 saved pages, each search about one report): the one ranking of every kind put that report first in 8,
+     * in the first three in 15; grouped and in turn both put it first in 24; of the claims and pages the one ranking gave in its first ten,
+     * grouped kept 69 of 215 and in turn 121. A person's views (the terminal's search, the Search page) ask kind by kind and show the groups.
+     * A bench sets the others to compare.
+     */
+    static volatile Order ORDER = Order.INTERLEAVED;
+
+    /**
+     * A search without a kind, the first {@code want} hits (0.8.5): first the reports, claims and summaries that match (hold every telling
+     * word of the query, or are clearly near it by meaning), each kind's best in turn; then everything else in the order one ranking of
+     * every kind gives it, as before 0.8.5, saved pages and the entries that match only partly among them: nothing a program asked for is
+     * left out, only the order changes. {@code how} gets how each match matched. A report is one long text and a saved page many short
+     * parts, so in one ranking of every kind the report sank below the pages it was written from: the search by words weighs a word found
+     * in a short part above the same word in a long text, the page's parts each take a place in the ranking before they are folded into one
+     * hit, and the kinds' weights move a report by a few places at most (measured on 2026-11-27; docs/public/LIBRARY_PROTOCOL.md,
+     * library_search).
+     */
+    List<LibrarianIndex.Hit> grouped(LibrarianIndex index, String query, int want, String subject, Map<String, String> how) throws IOException {
+        return grouped(index, query, want, subject, how, new HashMap<>());
+    }
+
+    /** The same; {@code where} gets each match's place, as {@link #kept} gives it. */
+    List<LibrarianIndex.Hit> grouped(LibrarianIndex index, String query, int want, String subject, Map<String, String> how, Map<String, LibrarianIndex.Match> where) throws IOException {
+        return grouped(index, query, want, subject, how, where, new HashSet<>());
+    }
+
+    /** The same; {@code allButOne} gets the hits that hold all but one of three words or more: each kind's in turn after the matches, before the rest. */
+    List<LibrarianIndex.Hit> grouped(LibrarianIndex index, String query, int want, String subject, Map<String, String> how, Map<String, LibrarianIndex.Match> where, Set<String> allButOne) throws IOException {
+        if (ORDER == Order.MIXED) return index.search(query, want, subject);
+        List<List<LibrarianIndex.Hit>> lists = new ArrayList<>(), next = new ArrayList<>();
+        for (Set<String> g : GROUPS) {   // each kind's matches, then those that hold all but one; the saved pages are ranked with the rest below
+            if (g == PAGES) continue;
+            Map<String, String> h = new HashMap<>();
+            Set<String> nearly = new HashSet<>();
+            List<LibrarianIndex.Hit> l = kept(index, query, want, subject, g, h, where, nearly);
+            int tier = 0; while (h.size() + tier < l.size() && nearly.contains(l.get(h.size() + tier).id())) tier++;
+            lists.add(new ArrayList<>(l.subList(0, h.size())));
+            next.add(new ArrayList<>(l.subList(h.size(), h.size() + tier)));
+            how.putAll(h);
+            allButOne.addAll(nearly);
+        }
+        List<LibrarianIndex.Hit> out = new ArrayList<>();
+        for (var tierLists : List.of(lists, next)) {
+            if (ORDER == Order.GROUPED) { for (var l : tierLists) out.addAll(l); continue; }
+            for (int rank = 0; out.size() < want; rank++) {   // each kind's best in turn
+                boolean any = false;
+                for (var l : tierLists) if (rank < l.size()) { out.add(l.get(rank)); any = true; }
+                if (!any) break;
+            }
+        }
+        Set<String> placed = new HashSet<>();
+        for (LibrarianIndex.Hit h : out) placed.add(h.id());
+        for (LibrarianIndex.Hit h : index.search(query, want + placed.size(), subject)) if (placed.add(h.id())) out.add(h);   // the rest, as one ranking gives it
+        return out.size() > want ? new ArrayList<>(out.subList(0, want)) : out;
+    }
+
+    /** The most passages a find inside one entry returns. */
+    static final int FIND_MAX = 20;
+
+    /**
+     * How what is taken from an entry is cited (0.8.5): its id in brackets, and the heading of the section it comes from, as the chat's
+     * answers write it ([I-0031-…, section "Causes"]). Given beside every passage of a report, so a model copies it as it is.
+     */
+    static String cite(String id, String section) {
+        return section == null || section.isBlank() ? "[" + id + "]" : "[" + id + ", section \"" + section.strip() + "\"]";
     }
 
     /** library_get: one entry in full, or {@code not_found}. */
@@ -302,6 +672,23 @@ public final class LibraryProtocol {
                     + String.join(", ", sectionHeadings(body)) + (sectionHeadings(body).isEmpty() ? "(none: the body has no headings)" : "") + ". \"answer\" is the report without the sections the research run added.");
             body = cut;
             e.put("section", section);
+            e.put("cite", cite(id, section));
+        }
+        String find = args.path("find").asText("").strip();
+        if (!find.isEmpty()) {   // words found inside the entry (0.8.5): the passages that hold them, in the order of the text, each with its section
+            List<Passages.Passage> ps = Passages.inOrder(body, find, FIND_MAX);
+            ArrayNode found = e.putArray("passages");
+            StringBuilder shown = new StringBuilder();
+            String last = null;
+            for (Passages.Passage pa : ps) {
+                found.addObject().put("section", pa.section()).put("text", pa.text()).put("cite", cite(id, pa.section()));
+                if (!pa.section().equals(last)) shown.append(pa.section().isEmpty() ? "" : "## " + pa.section() + "\n\n");
+                shown.append(pa.text()).append("\n\n");
+                last = pa.section();
+            }
+            e.put("find", find);
+            e.put("found", ps.size());
+            body = shown.toString().strip();
         }
         e.put("chars", body.length());
         if (offset > 0 || max > 0) {
@@ -2433,7 +2820,8 @@ public final class LibraryProtocol {
      * search as one of the library's runs, op=more (seeker) more readings; op=openings (seeker, show) what it found, in words and as
      * rows; op=react (seeker, id, reaction like|pass|"" to take it back, why); op=company_state (seeker, name, state kept|dropped|"");
      * op=cut (seeker; with any of titles, titles_also, titles_not, areas, places, remote, remote_where, prefer_titles, prefer_places, search_titles, also_titles it sets them, with
-     * again=true the library makes it again); op=watch (seeker, on) the nightly watch on or off, or, without on, whether it is; op=resettle (seeker) reads every answer again for what it settles; op=companies (seeker, show) the companies of the place from the public records, each read against the wants; op=react with company (and reaction, why) reacts to one of them. {@code how}: the command the person types, for the hints in the text ("researchzosho
+     * again=true the library makes it again); op=town (seeker, country, town?) says which of two towns of one name the person means, when the
+     * filter asks, and with town changes an answer the person gave to the other one (0.8.5); op=watch (seeker, on) the nightly watch on or off, or, without on, whether it is; op=resettle (seeker) reads every answer again for what it settles; op=companies (seeker, show) the companies of the place from the public records, each read against the wants; op=react with company (and reaction, why) reacts to one of them. {@code how}: the command the person types, for the hints in the text ("researchzosho
      * career" if none).
      */
     /**
@@ -2691,8 +3079,17 @@ public final class LibraryProtocol {
                 if (args.path("again").asBoolean(false)) { Patrons.check(store, patron, Patrons.Level.write); c = CareerCut.make(store, s); said = ""; }
                 else if (!f.isEmpty()) { Patrons.check(store, patron, Patrons.Level.write); try { CareerCut.Setting set = CareerCut.setting(store, s, f); c = set.cut(); said = set.said(); } catch (IllegalArgumentException x) { throw ProtocolError.invalidArgs(x.getMessage()); } }
                 else { Patrons.check(store, patron, Patrons.Level.read); c = CareerCut.kept(store, s); said = CareerCut.hides(c); }
-                r.put("seeker", s.name()).put("summary", c == null ? "There is no cut yet: the first search makes it from what you decided." : "The cut: " + CareerCut.summary(c) + "." + (said.isEmpty() ? "" : " " + said));
+                c = CareerCut.withRemoteHome(store, s, c);   // as the openings are judged: remote work with no place named for it is in the person's own country (0.8.5)
+                r.put("seeker", s.name()).put("summary", c == null ? "There is no cut yet: the first search makes it from what you decided." : "The cut: " + CareerCut.summary(c) + "."
+                        + (CareerCut.townAsked(c, how).isEmpty() ? "" : " " + CareerCut.townAsked(c, how)) + (said.isEmpty() ? "" : " " + said)
+                        + (CareerCut.remoteAssumed(c, how).isEmpty() ? "" : " " + CareerCut.remoteAssumed(c, how)));
                 if (c != null) r.put("by", c.by()).put("at", c.at());
+            }
+            case "town" -> {   // which of two towns of one name the person means, asked where a search's result is read (0.8.5)
+                Patrons.check(store, patron, Patrons.Level.write);
+                Career.Seeker s = seekerOf(args);
+                try { r.put("seeker", s.name()).put("summary", CareerCut.answerTown(store, s, args.path("town").asText(""), reqStr(args, "country"), how)); }
+                catch (IllegalArgumentException x) { throw ProtocolError.invalidArgs(x.getMessage()); }
             }
             case "want" -> {
                 Patrons.check(store, patron, Patrons.Level.write);
@@ -3500,10 +3897,19 @@ public final class LibraryProtocol {
                 return r;
             }
         }
+        // what it may cost, told before it starts (0.8.5): what it is expected to cost, what is left under each cap that applies, and what
+        // happens if that is more; nothing for a model that costs nothing. Under an account service the service's own sentence (use_said).
+        // the provider's word on the key is the owner's alone: in this answer, never on the job, a phone or another reader's page
+        boolean owner = Holds.ownerAsks(store, patron, !a.path(PhoneRules.FROM_PHONE).asText("").isEmpty());
+        ObjectNode before = Holds.beforeRun(store, entryName, quick, a.path(PhoneRules.FROM_PHONE).asText(""), owner);
+        ObjectNode cost = owner ? before : Holds.forReaders(before);
+        if (before != null) { a.put("cost_said", before.path("kept").asText()); if (before.path("more_than_left").asBoolean(false)) a.put("cost_over", true); }
         String id = offer != null ? jobs.submitOffered("research", who, a, offer, offeredUntil) : jobs.submit("research", who, a);
         store.circulate("research-job", id + " by " + patron.writer() + " :: " + Acquisitions.compress(question, 120));
         ObjectNode r = envelope();
         r.put("job_id", id);
+        if (cost == null) { ObjectNode filedJob = jobs.get(id); if (filedJob != null && !filedJob.path("use_said").asText("").isEmpty()) cost = M.createObjectNode().put("said", filedJob.path("use_said").asText()); }
+        if (cost != null) r.set("cost", cost);
         r.put("state", offer != null ? Jobs.OFFERED : "queued");
         if (offer != null && offer.asksChoice()) { ArrayNode oc = r.putArray("offered_choices"); offer.choices().forEach(oc::add); r.put("offered_question", offer.question()); }
         if (quick) r.put("quick", true);
@@ -3723,7 +4129,25 @@ public final class LibraryProtocol {
             jobs.resumeCapped(id);
             r.put("job_id", id); r.put("state", jobs.get(id).path("state").asText());
             return r;
+        }
+        if (op.equals("take_up")) {   // a run that failed or was stopped (0.8.5): taken up again where it stopped, from the work it kept; one a cap stopped, as resume does
+            Patrons.check(store, patron, Patrons.Level.write);
+            if (id.isEmpty()) throw ProtocolError.invalidArgs("take_up needs job_id: the run to take up again.");
+            ObjectNode one = jobs.get(id);
+            if (one == null || !Jobs.visibleTo(patron, one)) throw ProtocolError.notFound("No run has the id " + id + ".");
+            if (Jobs.CAPPED.equals(one.path("state").asText())) { jobs.resumeCapped(id); r.put("job_id", id); r.put("state", jobs.get(id).path("state").asText()); return r; }
+            Jobs.TakenUp t = jobs.resume(id, patron.did().isEmpty() || patron.did().equals("person") ? "the person" : patron.did());
+            if (t == null) throw ProtocolError.notFound("No run has the id " + id + ".");
+            if (!"queued".equals(t.state()) || "queued".equals(t.from()))
+                throw ProtocolError.invalidArgs("done".equals(t.state()) ? "Run " + id + " ended done: it is not taken up again. Ask again for a new run."
+                        : "Run " + id + " is " + t.state() + ": there is nothing to take up again.");
+            r.put("job_id", id); r.put("state", t.state()); r.put("taken_up_from", t.from());
+            r.put("goes_on_from", t.said()); r.put("begins_again", t.again());
+            r.put("said", Jobs.takenUpSaid(id, t));
+            return r;
         }   // any other resume is the runner's, as it always was
+        String ended = cappedJob == null ? "" : cappedJob.path("state").asText("");
+        if (op.equals("resume") && ("failed".equals(ended) || "stopped".equals(ended))) r.put("said", "Run " + id + " ended " + ended + ": op=take_up resumes it where it stopped. op=resume lets the runner go, as it did.");   // the old op, named for a run that ended (0.8.5)
         if (op.equals("pause") || op.equals("resume")) {   // the runner: queued runs wait, a running one holds at its next turn
             Patrons.check(store, patron, Patrons.Level.write);
             // under an account service the runner is every member's: its keeper alone pauses it (round F, S13)
@@ -3788,8 +4212,10 @@ public final class LibraryProtocol {
         }
         int limit = Math.min(200, Math.max(1, args.path("limit").asInt(20)));
         String cursor = args.hasNonNull("cursor") && !args.get("cursor").asText().isBlank() ? args.get("cursor").asText() : null;
+        String kind = args.path("kind").asText("").strip();   // one kind of run (0.8.5): research, translation, career-search…
+        if (!kind.isEmpty()) r.put("kind", kind);
         ArrayNode active = r.putArray("active");
-        if (cursor == null) for (ObjectNode j : jobs.active()) if (Jobs.visibleTo(patron, j)) active.add(Jobs.view(j));
+        if (cursor == null) for (ObjectNode j : jobs.active()) if (Jobs.visibleTo(patron, j) && (kind.isEmpty() || kind.equals(j.path("kind").asText()))) active.add(Jobs.view(j));
         ArrayNode finished = r.putArray("finished");
         String last = null;
         // page through finished ones, skipping those the patron may not see, until the page is full
@@ -3799,7 +4225,7 @@ public final class LibraryProtocol {
             if (page.isEmpty()) break;
             for (ObjectNode j : page) {
                 last = j.path("job_id").asText();
-                if (!Jobs.visibleTo(patron, j)) continue;
+                if (!Jobs.visibleTo(patron, j) || !kind.isEmpty() && !kind.equals(j.path("kind").asText())) continue;
                 finished.add(Jobs.view(j));
                 if (finished.size() >= limit) break;
             }
@@ -3843,6 +4269,33 @@ public final class LibraryProtocol {
         if (rest != null && (rest.asleep() || rest.failed())) r.put("search_by_meaning_since", Instant.ofEpochMilli(rest.at()).toString());
         if (rest != null && rest.asleep() && meaning.state().equals(SearchByMeaning.ASLEEP)) r.put("search_by_meaning_idle_minutes", rest.minutes());
         if (rest != null && rest.failed() && meaning.state().equals("not answering")) r.put("search_by_meaning_why", rest.why());
+        // the search index's reports (0.8.5): by question and section, how many still of an older form, how many wait for their sections' vectors
+        IndexUpkeep.Standing ix = IndexUpkeep.standing(store);
+        if (ix != null) {
+            ObjectNode o = r.putObject("index");
+            o.put("reports", ix.shape().reports());
+            o.put("by_question_and_section", ix.shape().reports() - ix.shape().oldForm());
+            o.put("claims_summaries_and_pages", ix.shape().others());   // and of them, found by every form of their words (0.8.5); minutes_left_words while that is under way here
+            o.put("by_every_word_form", ix.shape().othersDone());
+            if (ix.shape().othersOld() > 0 && ix.wordMinutes() > 0) o.put("minutes_left_words", ix.wordMinutes());
+            if (ix.shape().languagesOld() > 0) {   // the entries looked at for the language they are written in, while that is under way (0.8.5)
+                o.put("looked_at_for_language", ix.shape().languagesDone());
+                o.put("of_for_language", ix.shape().languages());
+                if (ix.shape().othersOld() == 0 && ix.wordMinutes() > 0) o.put("minutes_left_language", ix.wordMinutes());
+            }
+            if (ix.model()) {
+                o.put("sections_by_meaning", ix.withMeaning());
+                o.put("waiting_for_meaning", ix.shape().reportsWaiting());
+                o.put("questions_waiting_for_meaning", ix.shape().questionsWaiting());
+                if (ix.shape().vectorsWait()) {   // how the rest follow, as it really stands: being made now, when the model is next on, not measured yet, at night, by refresh, or blocked and why
+                    o.put("rest_follow", ix.follow());
+                    if (ix.minutes() > 0) o.put("minutes_left", ix.minutes());
+                    if (!ix.why().isEmpty()) o.put("why", ix.why());
+                    o.put("nights", ix.nights());
+                }
+            }
+            if (ix.tells()) o.put("note", ix.sentence(Chrome.now()));
+        }
         return r;
     }
 

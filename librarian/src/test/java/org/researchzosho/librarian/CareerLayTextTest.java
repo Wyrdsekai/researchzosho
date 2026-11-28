@@ -11,7 +11,9 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -59,5 +61,28 @@ class CareerLayTextTest {
         assertTrue(page.contains("The library found employers for you but could read the openings of none of them: their hiring pages are built in the browser or kept by a hiring system the library does not read yet. The list below names each employer; open its own page for its openings"), page);
         assertTrue(page.contains("<h3>Their openings could not be read</h3>") && page.contains("Northgate Medical Center"), page);
         assertTrue(page.contains("<h2>What counts as a fit</h2>") && !page.contains("<h2>The cut</h2>"), page);
+    }
+
+    @Test void whenTheFilterLetsAlmostNothingThroughThePageSaysSoInPlainWords(@TempDir Path tmp) throws Exception {
+        // the openings page said "The cut let 0 of the 250 openings read through", a word the person was never told (0.8.5)
+        LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
+        Career.Seeker s = CareerInterviewTest.seeker(store, tmp);
+        CareerCut.NEAR = (city, within, km) -> { throw new IllegalStateException("no place is set, so no town is looked up"); };
+        try {
+            CareerCut.set(store, s, Map.of("titles", "Designer", "titles_not", "UX, UI, Product"));
+            ObjectNode board = M.createObjectNode().put("name", "Gearbox").put("by", "library").put("from", "sources").put("state", "").put("openings", 250).put("first_listed", LocalDate.now().toString());
+            board.putObject("feed").put("kind", "greenhouse").put("token", "gearbox").put("system", "Greenhouse");
+            board.put("openings", 300);   // its board's own count: a posting once for each of its places (0.8.5)
+            CareerFind.saveCompanies(store, s, List.of(board));
+            Map<String, ObjectNode> all = new LinkedHashMap<>();
+            for (int i = 0; i < 250; i++) all.put("g" + i, M.createObjectNode().put("id", "g" + i).put("company", "Gearbox").put("listed", "Gearbox").put("title", "Account Manager " + i).put("location", "Remote").put("url", "https://example.org/g" + i));
+            CareerFind.saveOpenings(store, s, all, CareerFind.mentionsBasis(List.of()));
+            String page = CareerOpeningsPage.body(store, s, true);
+            assertTrue(page.contains("The filter let 0 of the 250 openings read through: titles with Designer; titles without UX, UI or Product. If that keeps out titles you want, change it below."), page);
+            String said = CareerFind.summary(CareerFind.view(store, s), 1, 0, 0, 0);
+            assertTrue(said.contains("Of the 250 openings read, 250 have titles other than the ones you want."), "the summary counts the openings read as the page does: the ones the filter judged, " + said);
+            String words = page.replaceAll("<[^>]*>", " ");
+            assertFalse(words.matches("(?is).*\\bcuts?\\b.*"), "no word the person was never told: " + words);
+        } finally { CareerCut.NEAR = CareerCut::nearFromWikidata; }
     }
 }

@@ -107,32 +107,35 @@ class AccountSurfacesTest {
 
     @Test
     void aRunItsCapStopsWaitsWithItsWorkKeptAndResumesWhenTheCapIsRaised(@TempDir Path tmp) throws Exception {
-        start(tmp, 250);
+        start(tmp, 100);   // each call held a tenth of a second, so a call is in flight when the run crosses its cap
         Path root = tmp.resolve("accounts");
         AccountService.Made bo = AccountService.newAccount(store, root, "Bo Example", "", false, "the test");
         String key = store.mintKey(bo.account().id(), bo.library().id(), "write", "the test").secret(), acct = bo.account().id();
-        store.setCap(acct, Caps.MONTH_DOLLARS, 100_000);   // $0.10: the run spends that in a few dozen calls
+        store.setCap(acct, Caps.MONTH_DOLLARS, 30_000);   // $0.03: the run spends that in about a dozen calls
         JsonNode filed = json(key, "/v1/research", "{\"question\":\"When was the lighthouse of the harbour first lit, and by whom?\"}");
         String job = filed.path("job_id").asText();
         assertTrue(!job.isEmpty(), filed.toString());
         until("the cap stopped the run", 240_000, () -> { try { return Jobs.CAPPED.equals(json(key, "/v1/job", "{\"job_id\":\"" + job + "\"}").path("job").path("state").asText()); } catch (Exception e) { return false; } });
         JsonNode capped = json(key, "/v1/job", "{\"job_id\":\"" + job + "\"}").path("job");
-        long callsAtCap = model.calls.get(), spentAtCap = operatorMicros(acct);
-        System.out.println("[cap] stopped after " + callsAtCap + " calls, $" + spentAtCap / 1e6 + " spent of $0.10 (the gate's hard ceiling is $0.35); it says: " + capped.path("waiting").asText() + " / " + capped.path("resumed").asText());
-        assertTrue(spentAtCap >= 100_000 && spentAtCap < 350_000, "stopped at its cap, past it by at most the call in flight: " + spentAtCap);
+        long callsAtCap = model.calls.get(), spentAtCap = operatorMicros(acct), next = Math.round(capped.path("next_step_dollars").asDouble(-1) * 1_000_000);
+        System.out.println("[cap] stopped after " + callsAtCap + " calls, $" + spentAtCap / 1e6 + " spent of $0.03, its next step at most $" + next / 1e6 + "; it says: " + capped.path("waiting").asText() + " / " + capped.path("resumed").asText());
+        assertTrue(spentAtCap <= 30_000, "never past its cap (0.8.5: each call's most is put aside first): " + spentAtCap);
+        assertTrue(next > 0 && spentAtCap + next > 30_000, "and stopped no more than one call's most below it: " + spentAtCap + " + " + next);
         assertTrue(capped.path("resumed").asText().startsWith("Stopped by its cap"), capped.toString());
-        Thread.sleep(2_000);
+        Thread.sleep(1_000);   // ten of its calls' time: a run that went on would have asked again
         assertEquals(callsAtCap, model.calls.get(), "nothing more is asked while it waits");
 
-        // resumed while the cap holds: the service's sentence, in the API and over MCP; the run waits as it was
+        // resumed while the cap holds: the service's sentence, in the API and over MCP; the run waits as it was. It stopped below its cap, so the
+        // sentence says that its next step has no room under it (0.8.5): what that step could cost, and what is left
+        String noRoom = Pages.t(Uses.NO_ROOM, Caps.dollarsUp(next), Caps.dollarsDown(30_000 - spentAtCap));
         HttpResponse<String> again = post(key, "/v1/job", "{\"op\":\"resume\",\"job_id\":\"" + job + "\"}", "application/json");
         assertEquals(429, again.statusCode(), again.body());
-        assertEquals(CapsSpending.monthUsed(100_000), M.readTree(again.body()).path("error").path("message").asText());
-        assertTrue(tool(key, "library_job", "{\"op\":\"resume\",\"job_id\":\"" + job + "\"}").toString().contains(CapsSpending.monthUsed(100_000)));
+        assertEquals(noRoom, M.readTree(again.body()).path("error").path("message").asText());
+        assertTrue(tool(key, "library_job", "{\"op\":\"resume\",\"job_id\":\"" + job + "\"}").toString().contains(noRoom));
         String runs = c.send(HttpRequest.newBuilder(URI.create(svc.url() + "/jobs")).header("Authorization", "Bearer " + key).GET().build(), HttpResponse.BodyHandlers.ofString()).body();
         assertTrue(runs.contains("name=\"op\" value=\"resume\"><input type=\"hidden\" name=\"job_id\" value=\"" + job + "\""), "the runs page offers its resume");
         String onPage = post(key, "/jobs", "op=resume&job_id=" + job, "application/x-www-form-urlencoded").body();
-        assertTrue(onPage.contains(Pages.esc(CapsSpending.monthUsed(100_000))), "and its button is told the same sentence");
+        assertTrue(onPage.contains(Pages.esc(noRoom)), "and its button is told the same sentence");
         assertEquals(Jobs.CAPPED, json(key, "/v1/job", "{\"job_id\":\"" + job + "\"}").path("job").path("state").asText());
 
         // the cap raised: it resumes where it stopped, and finishes (each call answered at once now: the delay was there for the cap's

@@ -133,7 +133,15 @@ final class AccountSchema {
                     "CREATE TABLE unpriced (origin TEXT NOT NULL, model TEXT NOT NULL, first_at BIGINT NOT NULL, PRIMARY KEY (origin, model))")),
             // 0.8.0 review, round F: a statement a library was given is good once for a change it asks the service to make for its person (S8)
             new Step(14, List.of(
-                    "CREATE TABLE spent_statements (hash TEXT PRIMARY KEY, until BIGINT NOT NULL)")));
+                    "CREATE TABLE spent_statements (hash TEXT PRIMARY KEY, until BIGINT NOT NULL)")),
+            // 0.8.5, the caps' hold: in a library of one's own the same table keeps what its calls put aside and what they cost, the month's
+            // seed from the ledger, the process that holds each row, and the model entry and the phone it counts against (Holds)
+            new Step(15, List.of(
+                    // who holds a reservation (machine, name, boot, process, start) and when its call's own time limit ends: a live holder's
+                    // reservation is never freed by its age (0.8.5); a library of one's own counts in a store of its own (CapsStore)
+                    "ALTER TABLE reserved ADD COLUMN holder TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE reserved ADD COLUMN until BIGINT NOT NULL DEFAULT 0",
+                    "CREATE INDEX reserved_use ON reserved (use_id)")));
 
     /** Applies every step not yet applied; how many it applied. */
     static int apply(Connection c) throws SQLException {

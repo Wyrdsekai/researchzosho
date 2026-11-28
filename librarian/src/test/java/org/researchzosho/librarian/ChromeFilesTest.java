@@ -113,7 +113,7 @@ class ChromeFilesTest {
             Map.entry("MapPage", new Unread(2, "a name's kind (KINDS) and a claim's state, from the lists beside the calls; /map is among ChromeTest's pages")),
             Map.entry("McpPage", new Unread(2, "a preset MCP server's title: the made list, for every preset")),
             Map.entry("ModelEntries", new Unread(2, "what a model sees (its seesText) and the word for where a key comes from")),
-            Map.entry("Pages", new Unread(46, "its t, n and tc delegates hand on their callers' keys; the rest are words of the library's data and tables (a claim's kind and confidence, a run's state and kind, a tier, a reaction, a field's offer and choice, a level of access), on the pages ChromeTest renders")),
+            Map.entry("Pages", new Unread(48, "its t, n and tc delegates hand on their callers' keys; the rest are words of the library's data and tables (a claim's kind and confidence, a run's state and kind, a tier, a reaction, a field's offer and choice, a level of access), on the pages ChromeTest renders")),
             Map.entry("PatentsProfile", new Unread(1, "a patents page's title, handed on from its caller's literal")),
             Map.entry("PdfReading", new Unread(2, "why a page was not read, from its own table (MANY)")),
             Map.entry("PhonePage", new Unread(2, "its own t delegate; a report's state word, a claim's state as the pages show it (a word of the library's data)")),

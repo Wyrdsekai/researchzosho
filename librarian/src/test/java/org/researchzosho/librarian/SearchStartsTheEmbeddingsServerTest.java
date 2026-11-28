@@ -163,7 +163,7 @@ class SearchStartsTheEmbeddingsServerTest {
         LibraryProtocol p = new LibraryProtocol(store);
         ObjectNode up = search(p);
         assertEquals(List.of("F-0001-a"), ids(up.path("hits")), "the instrument works: the question shares no word with the claim, and is found by meaning");
-        assertFalse(up.has("note"), up.toString());
+        assertEquals(Pages.t("Searched by meaning alone: no entry holds these words in any form."), up.path("note").asText(), "by meaning, and since 0.8.5 it says why: " + up);
         // the idle rule stopped it; its next start loads until the test lets it through
         c.running = false; c.held = true;
         List<CompletableFuture<ObjectNode>> asked = new ArrayList<>();
@@ -188,12 +188,13 @@ class SearchStartsTheEmbeddingsServerTest {
         assertTrue(printed.toString(StandardCharsets.UTF_8).startsWith(BY_WORDS + System.lineSeparator()), "the command line says it first: " + printed.toString(StandardCharsets.UTF_8));
         assertEquals(inspects, count("docker inspect"), "a start under way: no docker call from a search: " + ran);
         assertEquals(1, c.starts.get());
-        // it answers: the next search is by meaning again, and says nothing of it
+        // it answers: the next search is by meaning again, and says nothing of the start; since 0.8.5 it says it went by meaning alone, no entry
+        // holding the question's words
         c.held = false;
         until(() -> !ModelsAwake.starting(c.at()), "the start ends once the server answers");
         ObjectNode after = search(p);
         assertEquals(List.of("F-0001-a"), ids(after.path("hits")), after.toString());
-        assertFalse(after.has("note"), after.toString());
+        assertEquals(Pages.t("Searched by meaning alone: no entry holds these words in any form."), after.path("note").asText(), after.toString());
         ObjectNode askedAfter = p.ask(M.createObjectNode().put("question", QUESTION).put("k", 5).put("peers", "none"));
         assertEquals(List.of("F-0001-a"), ids(askedAfter.path("entries")), askedAfter.toString());
         assertEquals(1, c.starts.get(), ran.toString());

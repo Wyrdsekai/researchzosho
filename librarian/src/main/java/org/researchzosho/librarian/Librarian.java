@@ -1,6 +1,7 @@
 package org.researchzosho.librarian;
 
 import org.researchzosho.tools.Outbound;
+import org.researchzosho.drive.ModelWait;
 import org.researchzosho.drive.Gated;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -54,7 +55,18 @@ import org.researchzosho.drive.Declined;
 public class Librarian {
     static final ObjectMapper M = new ObjectMapper();
     /** The tools the Librarian may use in a conversation: the library's, and nothing that touches files or the shell. */
-    static final List<String> TOOLS = List.of("library_ask", "library_search", "library_get", "library_research", "library_job", "library_translate", "library_images",
+    /**
+     * What a conversation's turn says when its model's server is away (0.8.5): a turn is not a job and does not wait, so it says so at once, in
+     * plain words, and the look the first screen and the Help keep is made again, so that they say what the turn found. "" when {@code e}
+     * is no outage: the turn says what went wrong as before.
+     */
+    static String awayReply(Throwable e) {
+        if (!ModelWait.isAway(e)) return "";
+        Pages.DRIVE_UP.forget();
+        return Chrome.now().t("The model at {0} is not answering now, so this message has no answer. Send it again when the model answers.", Pages.DRIVE_NOW.get());
+    }
+
+    static final List<String> TOOLS = List.of("library_ask", "library_search", "library_reports", "library_get", "library_research", "library_job", "library_translate", "library_images",
             "library_inbox", "library_frontier", "library_map", "library_changes", "library_submit", "library_sharpen", "library_status", "library_help", "library_add", "library_absorb", "library_survey", "library_items",
             "library_check", "library_reading", "library_questions", "library_bookmarks", "library_meeting", "library_bridges", "library_holdings", "library_db", "library_settings", "library_sources", "library_models", "library_owned", "library_my_shelf", "library_share", "library_seeks",
             "library_explain", "library_perspectives", "library_established", "library_serials", "library_export");
@@ -1134,6 +1146,9 @@ public class Librarian {
                 + "page names exactly as it gives them, and say which version is answering. Where its documentation does not cover something, say so, and give the "
                 + "address it gives for questions.\n"
                 + "Look things up before answering, and read only what the answer needs: library_ask for a question (it returns the relevant entries whole), library_search for a term, library_get to open one entry, library_map around a name, library_inbox for what waits, library_frontier for open questions, library_changes for what is new. A few look-ups a turn, then answer; a list that says N of M shown is a list of M. "
+                + "When an answer offers a word (offered_said: no entry holds the word asked, and the library offers the nearest it holds), you may search the offered word; then say so: \"no entry holds X; I searched Y, which the library offered\".\n"
+                + "When an answer gives sounds_like (names spelt another way that sound like a name asked, and the entries that hold them), give them apart from what matched, as names that sound like the one asked; whether one is the same person is for the person to judge.\n"
+                + "The person's own reports, the write-ups of their research runs, come from library_reports: \"the report on X\", \"which reports do I have about X\" and \"the report from last week on X\" are library_reports with words=X (with since for a time). When about_total is more than 0, the reports it gives are the reports about X, and the person asked for those: the answer is the list of them, one line each with its day, its question and its id, and that list is the whole answer (mentions holds apart, by id and cite, the reports that only mention X). When about_total is 0, the reports it gives mention X inside one of their sections; they are the answer then, named as reports that mention X (and when it gives none, the ones under partly, as holding only some of the words). When one report is about X, open it with library_get, section=answer. When a search says it looked for another word instead of one asked, say which word it used. \"What did my reports say about X\" is library_reports with words=X too: answer from the passages it returns, and give each point with the cite the tool puts beside its passage, as it is (the report's id and its section, like [I-0031-…, section \"Causes\"]); library_get with that section, or with find, reads more of one and gives the cite of each passage too. "
                 + "To read material in — a file, a folder, a drive, a url the person names — use library_add. For a folder, run mode=survey first and put the numbers to the person: keep (the text is copied onto the shelves) or link (read in place, nothing copied). If they already said which, do that. Then \"research X from those\" is library_research with sources=shelves and the collection. "
                 + "A conversation the person had with another assistant — a file, a url, or text they paste — is absorbed with library_absorb: say what was shelved, which of their questions joined the open questions, and list the claims to check; then offer two things, verify=true (one run that checks the claims) and a research run on the thread's main question. "
                 + "A code repository, a paper, a website or product page, or an issue tracker — a folder or file on this machine, or a url — goes through library_survey: op=survey first, then tell the person what it is in one or two sentences and list the numbered directions exactly as returned; ask which to run, or take their own words with op=do. Runs cost the model about half an hour each; say so. op=pick with the numbers they chose.\n"
@@ -1154,12 +1169,28 @@ public class Librarian {
      * (measured 2026-09-14: 29,575 characters). The arguments keep their schema and the first sentence of
      * their description; the patron field is left out, the chat fills it in.
      */
+    /**
+     * The list of reports as the chat's model reads it (0.8.5). With words and a report about them, its reports are the reports about the
+     * words, those that only mention them are under mentions as their ids and cites, and the reports that hold only some of the words are
+     * their count; with none about them, the list is as a program gets it. Asked "which reports do I have about X", the model listed the
+     * reports about X and then, from the same list, the reports that only mention X (in 7 of 13 answers where both were there), where the
+     * person asked for the first alone. A program's answer keeps every field.
+     */
+    static ObjectNode forTheChat(ObjectNode r) {
+        if (!r.has("about")) return r;
+        if (r.path("about").size() > 0) { r.set("reports", r.get("about")); r.remove("partly"); }
+        else r.remove("mentions");
+        r.remove("about");
+        return r;
+    }
+
     static final Map<String, String> CHAT_DESCRIPTIONS = Map.ofEntries(
             Map.entry("library_ask", "Put a question to the shelves; returns the entries that answer it, whole, and holds_nothing when there are none."),
-            Map.entry("library_search", "Search the shelves for a term; returns hits with id, title and snippet. Open one with library_get."),
-            Map.entry("library_get", "Open one entry by its full id (F-…, I-…, A-…, a raw file); a section or a slice when it is long. in=<language> reads a report in that language, translated by the model and kept."),
+            Map.entry("library_search", "Search the shelves for a term; returns hits with id, title and snippet: the reports and claims that hold every word (match words) or are near by meaning first, then the rest, saved pages among them. kind=report keeps it to the person's reports, each hit with the passage that holds the words and its section. Open one with library_get."),
+            Map.entry("library_reports", "The person's own reports, the write-ups of their research runs: newest first, or with words the reports about them (their question holds the words or means them; about_total counts them), the ones that only mention them inside one section apart under mentions by id and cite (mentions_total), and, when none is about them, the reports that mention them; each with its section, its passage and the cite to give it by; under partly, apart, reports that hold only some of the words. since and before (a day, or 7 days, 2 weeks) keep a span of days. Gives each report's day, id and question; library_get opens one, at a section."),
+            Map.entry("library_get", "Open one entry by its full id (F-…, I-…, A-…, a raw file); a section or a slice when it is long. find=<words> gives the passages of the entry that hold the words, each with its section. in=<language> reads a report in that language, translated by the model and kept."),
             Map.entry("library_research", "File a research run on a question. It takes a while; sources=shelves keeps it to what is held, collections narrows it. max_minutes or max_turns caps it when the person gives a time or a count of steps, paid=false keeps it to the free search places, and model names one of the library's models for it. choices (two to eight names) with choice_question holds the run until the person picks one: the library asks them under your reply, so ask nothing yourself."),
-            Map.entry("library_job", "How a research run is going, by job id; op=stop ends it; op=choose with choice answers a run that waits for one of its named choices; op=limit with minutes sets the time limit of a picture collection that runs, when the person gives one after it started."),
+            Map.entry("library_job", "How a research run is going, by job id; op=stop ends it; op=take_up with its job_id resumes a run that failed or was stopped, where it stopped, when the person asks to resume it (say the answer's said to the person); op=choose with choice answers a run that waits for one of its named choices; op=limit with minutes sets the time limit of a picture collection that runs, when the person gives one after it started."),
             Map.entry("library_inbox", "What waits for the person: drafts to accept, dispute or retire; op=list, or a decision with ids."),
             Map.entry("library_frontier", "The open questions: list them, add one, move one next or later, park, drop."),
             Map.entry("library_map", "The graph around a name: what connects to it, with the claims behind each edge."),
@@ -1718,7 +1749,7 @@ public class Librarian {
         boolean collected = name.equals("library_images") && a.path("op").asText("").equalsIgnoreCase("collect");
         if (STARTS_RUNS.contains(name) || name.equals("library_translate") || collected) { Matcher jm = JOB_ID.matcher(r); while (jm.find()) session.watch(jm.group(1)); }   // followed, as after a yes
         boolean closes = phrase.matches("(?s).*[.?!]\"$");
-        doneUnasked.add((closes ? t("Done without asking, as you said: {0}", phrase) : t("Done without asking, as you said: {0}.", phrase)) + " " + (phone ? phoneUndo(name, a, r, before) : GoAhead.undo(name, a, r, before)));
+        doneUnasked.add((closes ? t("Done without asking, as you said: {0}", phrase) : t("Done without asking, as you said: {0}.", phrase)) + " " + (phone ? phoneUndo(name, a, r, before) : GoAhead.undo(name, a, r, before)) + costFiled(r));
         doneUnaskedCalls.add(actSaid(name, a));
         return r;
     }
@@ -1847,13 +1878,33 @@ public class Librarian {
         String question = (closes ? t("The model asks to {0} Do it? (yes, no, or tell me more)", phrase) : t("The model asks to {0}. Do it? (yes, no, or tell me more)", phrase))
                 + (readThisTurn.isEmpty() ? "" : " " + t("The model asks this after reading {0}.", String.join(", ", readThisTurn)))   // in the library's voice: a careless yes is less likely
                 + (phrase.contains(said) || collect ? "" : " " + t("Exactly: {0}", said))   // the call itself beside the plain words: what the yes does is this, every argument of it (round F, S14); a collection's form says every rule in plain words (0.8.0)
-                + (goWhySaid(why).isEmpty() ? "" : " " + goWhySaid(why));   // the person said to go ahead: why this is asked all the same
+                + (goWhySaid(why).isEmpty() ? "" : " " + goWhySaid(why))   // the person said to go ahead: why this is asked all the same
+                + (name.equals("library_research") ? costBefore(a) : "");   // what the run may cost and what its caps leave, in the same question (0.8.5)
         // the same act asked twice in one turn (two finds that keep, read into one form from the person's words) is one question, asked once
         if (actsThisTurn.contains(question)) return "NOT DONE YET: the same request is already put to the person under your reply: " + said + ". Say in one sentence that it waits for their answer.";
         session.offerChoice(ACT + Base64.getUrlEncoder().withoutPadding().encodeToString(M.writeValueAsBytes(call)), question, List.of("yes", "no"));
         actsThisTurn.add(question);
         return "NOT DONE YET: the library asks the person under your reply and does it only on their yes: " + said
                 + ". Say in one sentence that it waits for their answer, and ask nothing about it yourself; what they add, you will hear.";
+    }
+
+    /**
+     * What a research run the model asks for may cost, said in the library's question before it (0.8.5): what it is expected to cost on
+     * the model it would run on, what is left under each cap that applies (its model's, the phone's this chat comes from), and when that is
+     * more than is left, that it stops at the cap and keeps its work. Nothing for a model that costs nothing; " " and the sentence otherwise.
+     */
+    private String costBefore(JsonNode a) {
+        String named = a.path("model").asText("").strip();
+        if (named.isEmpty() && Auto.isDefault()) named = Auto.NAME;
+        boolean owner = Holds.ownerAsks(store, patron, phone);   // the provider's word on the key is the owner's alone
+        ObjectNode c = Holds.beforeRun(store, named, a.path("quick").asBoolean(false), phone ? PhoneRules.phoneId(patron) : "", owner);
+        return c == null ? "" : " " + c.path(owner ? "said" : "kept").asText();
+    }
+
+    /** The same for a run filed without the question: the filing's own sentence, from its answer; nothing when it has none. */
+    static String costFiled(String result) {
+        try { String said = M.readTree(result).path("cost").path("said").asText(""); return said.isEmpty() ? "" : " " + said; }
+        catch (IOException | RuntimeException notJson) { return ""; }
     }
 
     /** Whether the act a yes did was declined, wholly or in part, by a model a tool asked: written on the turn's line. */
@@ -1951,6 +2002,7 @@ public class Librarian {
             JsonNode r = switch (name) {
                 case "library_ask" -> protocol.ask(args);
                 case "library_search" -> protocol.search(args);
+                case "library_reports" -> forTheChat(protocol.reports(args));
                 case "library_get" -> protocol.get(args);
                 case "library_research" -> research(args, asked);
                 case "library_job" -> protocol.job(args);

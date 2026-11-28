@@ -164,11 +164,34 @@ public final class McpServer {
                         patronProp())));
         tools.add(tool("library_search",
                 "Search The Librarian's catalog (hybrid BM25 + dense, CJK-aware). Returns hits {id, kind, title, "
-                + "snippet, score, state, subjects[]} and next_cursor; use library_get for one entry in full.",
+                + "snippet, score, state, subjects[]} and next_cursor; use library_get for one entry in full. "
+                + "kind keeps the search to reports, claims, saved pages or shelf articles. Without it the reports, claims and shelf articles that "
+                + "match (hold every one of the words, or search by meaning puts them clearly near) come first, each kind's best in turn, then "
+                + "every other hit in the order of one ranking of every kind: nothing is left out. With kind=report, claim or article the ones "
+                + "that match come first and the rest after. A report's, claim's or article's hit carries match (words, meaning or partly). "
+                + "A report's hit carries the passage "
+                + "that holds the words as its snippet, with section (the heading it is under, for library_get section) and day.",
                 schema(new String[]{"query"},
                         prop("query", "string", "Search terms (any language)."),
                         prop("k", "integer", "Optional page size (default 10)."),
                         prop("subject", "string", "Optional: restrict to entries carrying this subject slug."),
+                        enumProp("kind", "Optional: report (the write-ups of research runs), claim, page (saved pages) or article; left out, every kind: the matches first, then the rest.", "report", "claim", "page", "article"),
+                        prop("cursor", "string", "Optional: next_cursor from the previous page."),
+                        patronProp())));
+        tools.add(tool("library_reports",
+                "The person's reports: the write-ups of the library's research runs, newest first, each {id, day, title (the question as "
+                + "asked), state, draft, claims (how many it filed), field?, written_in, kept_in[]?}, with total and next_cursor. words "
+                + "keeps the reports that match them: first those ABOUT the words (matched_in question: the report's question holds every "
+                + "telling word, or is near them by meaning), then those that mention them (matched_in section: one section holds them "
+                + "together, or is near them by meaning), each with match (words or meaning), the section, its passage and cite ([id, section \"…\"]); about_total and "
+                + "mentions_total count each; about[] and mentions[] give the same page apart (beside rows about the words a mention is {id, cite}); partly[] (with partly_total) gives apart the best ten that hold only some of the words. since and before "
+                + "keep a span of days; subject keeps the reports whose claims carry it. Open one with library_get, at the section given.",
+                schema(new String[]{},
+                        prop("words", "string", "Optional: words the reports hold (any language); the list is then best match first."),
+                        prop("since", "string", "Optional: the first day, 2026-11-20 or 2026-11, or a time ago: 7 days, 2 weeks, 3 months."),
+                        prop("before", "string", "Optional: the day the list ends before, in the same forms."),
+                        prop("subject", "string", "Optional: a subject slug its claims carry."),
+                        prop("k", "integer", "Optional page size (default 20, at most 200)."),
                         prop("cursor", "string", "Optional: next_cursor from the previous page."),
                         patronProp())));
         tools.add(tool("library_get",
@@ -184,6 +207,7 @@ public final class McpServer {
                         prop("offset", "integer", "Optional: start of the body window, in characters."),
                         prop("max_chars", "integer", "Optional: at most this many characters of the body; chars and truncated say what was left."),
                         prop("in", "string", "Optional: a language (ja, English…); a report comes translated into it by the library's model, kept until the report changes, with written_in and read_in."),
+                        prop("find", "string", "Optional: words to find inside the entry; returns passages[] {section, text} in the order of the text, found (how many), and the body as those passages under their headings."),
                         patronProp())));
         tools.add(tool("library_read",
                 "The captured raw text behind a source locator — the verbatim path: read the evidence, not only "
@@ -959,10 +983,10 @@ public final class McpServer {
                 + "op=evidence the facts kept; op=reading the model's reading of the working life (write); op=shape (words) how seats are filled for them; op=wants what they want, drafted again; op=questions the interview, "
                 + "op=answers with answers (a number to its answer) and op=resettle; op=company and op=keep_out with words (drop=true takes it back); op=search files the search run and op=more reads more; "
                 + "op=openings (show) and op=companies (show) what was found; op=react with id or company, reaction (like, pass, or blank) and why; op=company_state with name and state (kept, dropped, or blank); "
-                + "op=watch (on) the standing search; op=cut (titles, titles_also, titles_not, places, remote, remote_where, prefer_titles, prefer_places, again) the cut; op=want with dimension, state and want; op=board with employer is library_board. "
+                + "op=watch (on) the standing search; op=cut (titles, titles_also, titles_not, places, remote, remote_where, prefer_titles, prefer_places, again) the cut; op=town with country (and town) says which of two towns of one name the person means, when the cut asks, and with town changes an answer given to the other one; op=want with dimension, state and want; op=board with employer is library_board. "
                 + "Read access for list, evidence, questions, openings, companies, cut and watch without changes, and board; write for the rest.",
                 schema(new String[]{},
-                        enumProp("op", "list | provide | evidence | reading | shape | wants | questions | answers | resettle | company | keep_out | search | more | openings | react | companies | company_state | watch | cut | want | board (default read).", "list", "provide", "evidence", "reading", "shape", "wants", "questions", "answers", "resettle", "company", "keep_out", "search", "more", "openings", "react", "companies", "company_state", "watch", "cut", "want", "board"),
+                        enumProp("op", "list | provide | evidence | reading | shape | wants | questions | answers | resettle | company | keep_out | search | more | openings | react | companies | company_state | watch | cut | town | want | board (default read).", "list", "provide", "evidence", "reading", "shape", "wants", "questions", "answers", "resettle", "company", "keep_out", "search", "more", "openings", "react", "companies", "company_state", "watch", "cut", "town", "want", "board"),
                         prop("seeker", "string", "The person, by name; left out when the library keeps one."),
                         prop("what", "string", "With provide: the resume or file (a path, for the keeper), or the words."),
                         prop("name", "string", "With provide: the person's name; with company_state: the company's."),
@@ -978,6 +1002,8 @@ public final class McpServer {
                         prop("state", "string", "With company_state: kept, dropped, or blank; with want: decided, guess or open."),
                         prop("on", "boolean", "With watch: the standing search on or off."),
                         prop("again", "boolean", "With cut: make the cut again from what is kept."),
+                        prop("country", "string", "With town: the country of the town meant, one of the two the cut asks between."),
+                        prop("town", "string", "With town, optional: the town asked about, when the cut asks about more than one."),
                         prop("dimension", "string", "With want: the topic."),
                         prop("want", "string", "With want: what is wanted for the topic."),
                         prop("employer", "string", "With board: the employer's or institution's name."),
@@ -992,16 +1018,20 @@ public final class McpServer {
                 + "poll_after is how many seconds to wait before asking for it again), or "
                 + "your jobs (active[], finished[], paused) when job_id is omitted. op=stop {job_id} stops one run: queued, it never starts; running, it ends within seconds. "
                 + "op=pause holds the runner (queued runs wait, a running one holds at its next turn); op=resume lets it go (write access). "
+                + "op=take_up {job_id} resumes a run that failed, was stopped or was stopped at its cap, where it stopped, from the work it kept for 30 days (op=resume keeps its meaning: it lets the runner go); "
+                + "the answer's said is the sentence for the person; a run that ended done is not taken up again (write access). A run whose model's server is away waits for it "
+                + "instead of failing: its waiting_for_model says since when, in its said. "
                 + "op=choose {job_id, choice} answers a run held for one of its named choices, by number or by name; op=allow and op=decline answer for the person on a run the service held for their yes about help: "
                 + "a program sends any of the three only after it asked the person (write access). "
                 + "op=limit {job_id, minutes} sets the time limit of a picture collection that is queued or running, counted from its start (write access).",
                 schema(new String[]{},
-                        enumProp("op", "read (default) | stop | pause | resume | choose | allow | decline | limit.", "read", "stop", "pause", "resume", "choose", "allow", "decline", "limit"),
+                        enumProp("op", "read (default) | stop | pause | resume | take_up | choose | allow | decline | limit.", "read", "stop", "pause", "resume", "take_up", "choose", "allow", "decline", "limit"),
                         prop("job_id", "string", "The job to read, stop or answer for, e.g. J-0007."),
                         prop("choice", "string", "With choose: the choice, by its number or its name as offered."),
                         prop("minutes", "integer", "With limit: the most the picture collection may take, in minutes from its start."),
                         prop("limit", "integer", "Without a job id: how many finished runs a page holds (default 20)."),
                         prop("cursor", "string", "Without a job id: next_cursor from the previous page."),
+                        prop("kind", "string", "Without a job id, optional: only runs of this kind (research, translation, collection, career-search…)."),
                         patronProp())));
         tools.add(tool("library_crews",
                 "THE HOUSEKEEPING: op=plan (default) says what its next run will do, from the same files and plan it uses — the kept searches due, the open questions the explorer takes and in what bundles, the counts, "
@@ -1092,6 +1122,7 @@ public final class McpServer {
         return library(p -> switch (name) {
             case "library_ask" -> p.ask(args);
             case "library_search" -> p.search(args);
+            case "library_reports" -> p.reports(args);
             case "library_get" -> p.get(args);
             case "library_read" -> p.read(args);
             case "library_established" -> p.established(args);

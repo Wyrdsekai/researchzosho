@@ -37,6 +37,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -550,8 +551,10 @@ public final class CareerRegisters {
                 if (mine.isEmpty()) continue;
                 if (rules != null && rules.refused(r.address())) { notes.add(r.name() + " is on your refused list, so it is not read"); covered.addAll(mine); continue; }
                 List<Employer> got;
+                MAP_LATE.remove();
                 try { got = r.read(place, mine, occupation, Math.max(1, max - employers.size())); }
                 catch (IOException | RuntimeException e) { notes.add(r.name() + " did not answer (" + e.getMessage() + ")"); continue; }
+                finally { if (Boolean.TRUE.equals(MAP_LATE.get())) { MAP_LATE.remove(); try { CareerFind.said(store, s, MAP_LATE_SAID); } catch (IOException ignored) { } } }   // the search went on without the map: its summary says so (0.8.5)
                 covered.addAll(mine);
                 Sources.Source src;
                 try { src = Sources.read(store, r.address(), "register", "employers", "career", place, occupation, "the registers the library knows", got.size()); }
@@ -634,16 +637,42 @@ public final class CareerRegisters {
     /** Why the last Overpass call gave nothing, for the log: "HTTP 504 from overpass-api.de", "no answer within 240 s from kumi.systems". */
     static final ThreadLocal<String> OVERPASS_WHY = new ThreadLocal<>();
 
+    /**
+     * The most a read of the map waits for its servers, every kind and every server together: a minute (0.8.5). A search waited nine
+     * minutes on them in the measurement of 2026-11-27, 240 s for each server in turn; the read goes on without the answer and says so.
+     */
+    static final long MAP_WAIT_MS = 60_000;
+    /** The most one server is given, within the minute. */
+    static final long OVERPASS_CALL_MS = 240_000;
+    /** The clock the minute is counted by; a test puts its own here. */
+    static volatile LongSupplier MAP_CLOCK = System::currentTimeMillis;
+    /** When this thread's read of the map must end, by {@link #MAP_CLOCK}; null outside a read, which then waits as before. */
+    static final ThreadLocal<Long> MAP_UNTIL = new ThreadLocal<>();
+    /** What the next call to the map's servers is given, in milliseconds. */
+    static final ThreadLocal<Long> OVERPASS_WITHIN = new ThreadLocal<>();
+    /** Set when this thread's read of the map stopped at the minute, for the search to say so once. */
+    static final ThreadLocal<Boolean> MAP_LATE = new ThreadLocal<>();
+
+    /** What the search's summary says when the map's servers did not answer within the minute. */
+    static final String MAP_LATE_SAID = "OpenStreetMap did not answer within a minute, so this search went on without the employers it lists for your place; the next search asks it again.";
+
+    /** The time a call to the map's servers is given: what is left of the read's minute, {@value #OVERPASS_CALL_MS} ms at most. */
+    static long overpassWithin() { Long w = OVERPASS_WITHIN.get(); return w == null ? OVERPASS_CALL_MS : Math.min(OVERPASS_CALL_MS, Math.max(1, w)); }
+
+    /** What is left of this thread's read of the map, in milliseconds; {@link Long#MAX_VALUE} outside a read. */
+    static long mapLeft() { Long u = MAP_UNTIL.get(); return u == null ? Long.MAX_VALUE : u - MAP_CLOCK.getAsLong(); }
+
     static String overpassPost(String url, String query) {
         String host = CareerSources.host(url);
+        long within = overpassWithin();
         try {
             // the official Overpass servers answer 406 to a browser-like user agent ("Mozilla/5.0 (compatible; …)", measured 2026-10-31) and 200 to a plain program's name
-            HttpRequest r = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(240)).header("User-Agent", OVERPASS_UA).header("Accept", "application/json")
+            HttpRequest r = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofMillis(within)).header("User-Agent", OVERPASS_UA).header("Accept", "application/json")
                     .header("Content-Type", "text/plain; charset=utf-8").POST(HttpRequest.BodyPublishers.ofString(query, StandardCharsets.UTF_8)).build();
             HttpResponse<String> resp = Outbound.client(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).version(HttpClient.Version.HTTP_1_1).build()).send(r, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (resp.statusCode() != 200) { why("HTTP " + resp.statusCode() + " from " + host); return null; }
             return resp.body();
-        } catch (HttpTimeoutException e) { why("no answer within 240 s from " + host); return null;
+        } catch (HttpTimeoutException e) { why("no answer within " + Math.max(1, within / 1000) + " s from " + host); return null;
         } catch (Exception e) { why(e.getClass().getSimpleName() + " from " + host); return null; }
     }
 
@@ -665,11 +694,17 @@ public final class CareerRegisters {
         @Override public boolean lastResort() { return true; }
         @Override public String note() { return note; }
         @Override public List<Employer> read(String place, List<String> kinds, String occupation, int max) throws IOException {
+            boolean outer = MAP_UNTIL.get() == null;
+            if (outer) MAP_UNTIL.set(MAP_CLOCK.getAsLong() + MAP_WAIT_MS);   // the minute this read waits for the map in all (0.8.5)
+            try { return readWithin(place, kinds, max); } finally { if (outer) MAP_UNTIL.remove(); }
+        }
+
+        private List<Employer> readWithin(String place, List<String> kinds, int max) throws IOException {
             note = "";
             String[] area = areaOf(place);   // {the area id or "", the lat, the lon, the name the map gives}
             if (area == null) throw new IOException("the map does not know the place " + place);
             List<Employer> out = new ArrayList<>();
-            List<String> totals = new ArrayList<>();
+            List<String> totals = new ArrayList<>(), late = new ArrayList<>();
             for (String kind : kinds) {
                 if (out.size() >= max) break;
                 List<String> filters = MAP_TAGS.get(kind);
@@ -681,6 +716,7 @@ public final class CareerRegisters {
                 q.append(");out tags ").append(MAP_PAGE + 1).append(';');
                 OVERPASS_WHY.remove();
                 String body = cachedQuery("osm-" + CareerSources.id(area[0] + "|" + area[1] + "|" + area[2] + "|" + kind) + ".json", q.toString());
+                if (body == null && mapLeft() <= 0) { late.add(kind); continue; }   // the minute is over: go on without the map's answer (a kind kept from before still answers from the month's copy)
                 if (body == null) throw new IOException("the map did not answer for " + kind + " in " + place + (OVERPASS_WHY.get() == null ? "" : ": " + OVERPASS_WHY.get()));
                 JsonNode elements = M.readTree(body).path("elements");
                 List<JsonNode> named = new ArrayList<>(), rest = new ArrayList<>();
@@ -706,6 +742,13 @@ public final class CareerRegisters {
                     out.add(new Employer(nm, town.isEmpty() ? area[3] : town, what, size, url));
                 }
                 totals.add((out.size() - before) + " of " + (seen > MAP_PAGE ? "more than " + MAP_PAGE : String.valueOf(seen)) + " named " + plural(kind) + " on the map");
+            }
+            if (!late.isEmpty()) {
+                MAP_LATE.set(true);
+                List<String> named = new ArrayList<>(); for (String k : late) named.add(plural(k));
+                String said = "the map's servers did not answer within a minute for " + String.join(" and ", named);
+                if (out.isEmpty()) throw new IOException(said);
+                totals.add(said);
             }
             note = String.join("; ", totals);
             return out;
@@ -755,7 +798,10 @@ public final class CareerRegisters {
 
         static String shortName(JsonNode r) { String n = r.path("name").asText(""); return n.isEmpty() ? r.path("display_name").asText("").split(",")[0].strip() : n; }
 
-        /** A query's answer kept a month: the main server, then the mirror, each tried twice, a second between calls. */
+        /** The pause before the official pair is asked once more, when every server turned the query away at once. */
+        static final long ROUND_PAUSE_MS = 8000;
+
+        /** A query's answer kept a month: the main server, then the mirror, each tried twice, a second between calls; within the read's minute (0.8.5). */
         static String cachedQuery(String name, String query) {
             try {
                 LibraryStore st = STORE.get();
@@ -766,11 +812,14 @@ public final class CareerRegisters {
                 synchronized (MAP_LOCK) {   // the two official instances, then two mirrors, once each: a server at capacity answers 502 or 504 at once, a busy one takes a minute or two; the official pair once more after a pause when every server turned the query away at once
                     List<String> servers = List.of(BASE.get("overpass"), BASE.get("overpass_2"), BASE.get("overpass_mirror"), BASE.get("overpass_mirror_2"), BASE.get("overpass"), BASE.get("overpass_2"));
                     for (int i = 0; i < servers.size() && body == null; i++) {
-                        if (i == 4) { String w = OVERPASS_WHY.get(); if (w == null || !w.contains("HTTP 5")) break; try { Thread.sleep(8000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return null; } }
+                        if (i == 4) { String w = OVERPASS_WHY.get(); if (w == null || !w.contains("HTTP 5") || mapLeft() <= ROUND_PAUSE_MS + OVERPASS_GAP_MS) break; try { Thread.sleep(ROUND_PAUSE_MS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return null; } }
                         long wait = OVERPASS_GAP_MS - (System.currentTimeMillis() - lastOverpass);
                         if (wait > 0) try { Thread.sleep(wait); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return null; }
+                        long left = mapLeft();
+                        if (left <= 0) { why("no time left of the minute the map is given"); break; }   // the read's minute is over: no further server is asked (0.8.5)
                         lastOverpass = System.currentTimeMillis();
-                        body = OVERPASS.apply(servers.get(i), query);
+                        OVERPASS_WITHIN.set(left);
+                        try { body = OVERPASS.apply(servers.get(i), query); } finally { OVERPASS_WITHIN.remove(); }
                         if (body != null && !body.strip().startsWith("{")) { why("not JSON from " + CareerSources.host(servers.get(i))); body = null; }
                     }
                 }

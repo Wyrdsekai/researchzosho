@@ -13,6 +13,9 @@ import org.researchzosho.librarian.CareerFind.View;
 import org.researchzosho.librarian.CareerSources.Hit;
 import org.researchzosho.librarian.profiles.CareerProfile;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
@@ -58,6 +61,7 @@ class CareerFindTest {
             if (p.startsWith("Turn what a person wants")) return """
                     {"role_titles": ["VP", "Head of", "Director"], "ownership_titles": [], "titles_not": ["Intern"], "places": ["Boston", "MA"], "remote": "fine",
                      "remote_where": ["US", "United States"], "prefer_titles": ["Hardware"], "prefer_places": ["Boston"]}""";
+            if (p.startsWith("From the library's research answer below")) return "[{\"name\": \"Gearworks\", \"website\": \"https://gearworks.example\", \"where\": \"Boston, MA\", \"why\": \"makes hardware\"}]";   // a decided field's research, read for its employers
             if (p.startsWith("A person is looking for work. Propose")) return proposeOnlyFormlabs ? "[{\"company\": \"Formlabs\", \"why\": \"It makes hardware, which you lean towards.\"}]" : """
                     [{"company": "Formlabs", "why": "It makes hardware, which you lean towards."}, {"company": "DraftKings", "why": "A large Boston employer."},
                      {"company": "Acme", "why": "Remote-first engineering."}, {"company": "Whoop", "why": "Named again by the model."}]""";
@@ -154,7 +158,7 @@ class CareerFindTest {
 
         // the cut: only what was decided cuts; the guess orders
         View v = CareerFind.view(store, s);
-        assertEquals("titles with VP, Head of or Director; titles without Intern; in Boston or MA; remote counts when based in US or United States; first in the order: titles with Hardware and places in Boston", CareerCut.summary(v.cut()));
+        assertEquals("titles with VP, Head of or Director; titles without Intern; in Boston or MA; remote counts when open to people in United States; first in the order: titles with Hardware and places in Boston", CareerCut.summary(v.cut()));
         assertEquals(List.of("VP of Hardware", "VP of Engineering", "Head of Platform", "Director of Engineering"), v.passing().stream().map(r -> r.opening().title()).toList(),
                 "the intern, the sales manager and the remote role based in EMEA are cut; the post that mentions gambling passes, last; the hardware role the guess leans to comes first");
         Row betco = v.passing().get(3);
@@ -167,10 +171,14 @@ class CareerFindTest {
         assertEquals("the size of the team.", v.passing().get(1).reading().path("unknown").asText());
         String reading = prompts.stream().filter(p -> p.contains("Write a short reading") && p.contains("Title: VP of Engineering")).findFirst().orElseThrow();
         assertTrue(reading.contains(Fence.open("OPENING")) && reading.contains("Lead hardware engineering.") && reading.contains("- domain: a guess: hardware"), reading);
-        assertEquals("The search looked at 4 employers and could read the openings of 3 of them, and 1 posts in Hacker News's Who is hiring. 4 openings fit what you decided, at 4 employers. 1 of them came from searching the hiring sites for the titles you want. The library read 4 openings nearest to what you want. The public records give 5 employers of your place; the model read 0 of them against what you want this time."
-                + " Web searches this time: none; a career search pays for at most 47.", summary);
+        assertEquals("The search looked at 4 employers and could read the openings of 3 of them, and 1 posts in Hacker News's Who is hiring. 4 openings fit what you decided, at 4 employers. 1 of them is at an employer found by searching the hiring sites for the titles you want, in this search or an earlier one. The library read 4 openings nearest to what you want. The public records give 5 employers of your place; the model read 0 of them against what you want this time."
+                + " This search paid for no web search; the detail is on the Career page, under Searches.", summary);
         assertTrue(said.contains("Reading the companies' openings, 4 of 4 done") && said.contains("Reading the openings nearest to what you want, 4 of 4 read"), said.toString());
         assertTrue(Files.list(CareerFind.dir(store, s).resolve("runs")).count() == 1, "a record of the search is kept");
+        JsonNode record = M.readTree(Files.list(CareerFind.dir(store, s).resolve("runs")).findFirst().orElseThrow().toFile());
+        assertEquals("{\"searches\":0,\"paid_searches\":0,\"paid_most\":37,\"paid\":{},\"free\":{},\"dollars\":{},\"lookups\":{\"searches\":0,\"paid\":0,\"paid_most\":20,\"known\":0,\"left\":0}}",
+                record.path("web_searches").toString(), "the record keeps what the search spent on web searches (0.8.5)");
+        assertFalse(record.has("job"), "a search run in the terminal names no run");
         assertTrue(Files.readString(s.dir(store).resolve("log.jsonl")).contains("Globex is where you work now, so the search leaves it out."), "the employer of the role that runs to now is left out, and the log says so");
         String page = CareerPage.body(store, s, true);   // and the person's page lists it: when, what it looked at and could read, what passed and was read, the cut it used
         int searches = page.indexOf("<details class=\"sec\" id=\"searches\"><summary><h2>Searches</h2></summary>");
@@ -179,6 +187,7 @@ class CareerFindTest {
         assertTrue(page.contains("&amp;run=" + stem + "\">"), "the date opens that search's results");
         String past = CareerOpeningsPage.body(store, s, true, stem);
         assertTrue(past.contains("<h2>The search of ") && past.contains("<b>4 openings passed</b> what counted as a fit then (1 at an employer found by searching the hiring sites); the library read 4. Of those, 4 still pass what you decided now. ") && past.contains("What counted as a fit then: ") && past.contains("VP of Engineering"), past);
+        assertTrue(past.endsWith("<h2>Web searches and what they cost</h2><p class=\"k\">The search made no web search. It could pay for 37 at most.</p>"), "the search's report ends with its account: " + past.substring(Math.max(0, past.length() - 400)));
         assertTrue(CareerOpeningsPage.body(store, s, true, "no-such-run").contains("There is no record of a search called no-such-run."));
 
         // what the person wants changes: the library's cut says it is out of date, and is made again without a new search
@@ -247,7 +256,75 @@ class CareerFindTest {
         asked.clear();
         String again = CareerFind.run(store, s, x -> { }, () -> false);
         assertEquals(List.of(), asked.stream().filter(lookups::contains).toList(), "the second asks none of them again: " + asked);
-        assertTrue(again.endsWith("Looking up the employers took no search: what the library already knew of the employers answered " + again.replaceAll("(?s).*answered (\\d+) look-ups\\.$", "$1") + " look-ups."), again);
+        assertFalse(again.contains("Looking up the employers") || again.contains("look-up"), "the look-ups' account is the search's report, not its summary: " + again);
+        Path newest = Files.list(CareerFind.dir(store, s).resolve("runs")).max(Path::compareTo).orElseThrow();
+        JsonNode l = M.readTree(newest.toFile()).path("web_searches").path("lookups");
+        assertTrue(l.path("searches").asInt(-1) == 0 && l.path("known").asInt() >= 3, "the second search's record: no look-up searched, what the library knew answered them: " + l);
+        String past = CareerOpeningsPage.body(store, s, true, newest.getFileName().toString().replaceFirst("\\.json$", ""));
+        assertTrue(past.contains("Looking up the employers (their careers pages, websites and sizes) took no search: what the library already knew of the employers answered " + l.path("known").asInt() + " look-ups."), past);
+    }
+
+    @Test void aSearchRunAsARunShowsWhatItSpentOnTheRunsPageAndInTheJobsCommand(@TempDir Path tmp) throws Exception {
+        LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
+        Career.Seeker s = seeker(store, tmp);
+        Jobs jobs = new Jobs(store, (job, drive) -> CareerFind.runJob(store, job, x -> { }, () -> false), List.of(""), 1);   // as the library's service runs it
+        String id = jobs.submit("career-search", "person", M.createObjectNode().put("seeker", s.slug()));
+        jobs.start();
+        try { long t0 = System.currentTimeMillis(); while (!"done".equals(jobs.get(id).path("state").asText()) && System.currentTimeMillis() - t0 < 30_000) Thread.sleep(25); }
+        finally { jobs.stop(); }
+        assertEquals("done", jobs.get(id).path("state").asText(), jobs.get(id).toString());
+        String page = Pages.job(store, new LibraryProtocol(store), Librarian.person(), id, Map.of());
+        assertTrue(page.contains("This search paid for no web search; the detail is on the Career page, under Searches.</p></div><h2>Web searches and what they cost</h2><p class=\"k\">The search made no web search. It could pay for 37 at most.</p>"), page);
+        PrintStream was = System.out;
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        System.setOut(new PrintStream(b, true, StandardCharsets.UTF_8));
+        try { LibrarianCli.jobs(store, new String[]{"researchzosho", "jobs", id}); } finally { System.setOut(was); }
+        assertTrue(b.toString(StandardCharsets.UTF_8).contains("\n  web searches and what they cost: The search made no web search. It could pay for 37 at most.\n"), b.toString(StandardCharsets.UTF_8));
+        assertEquals(id, CareerFind.runOfJob(store, jobs.get(id)).path("job").asText(), "the search's record names the run it was");
+        assertNull(CareerFind.runOfJob(store, M.createObjectNode().put("job_id", "J-9999").put("kind", "career-search").set("args", M.createObjectNode().put("seeker", s.slug()))), "a run no record names");
+    }
+
+    @Test void aDecidedFieldsResearchRunsAsAJobOfItsOwnAndTheSearchDoesNotWaitForIt(@TempDir Path tmp) throws Exception {
+        LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
+        Career.Seeker s = seeker(store, tmp);
+        Career.setWant(store, s, "domain", "decided", "hardware");
+        List<String> researched = new CopyOnWriteArrayList<>();
+        CareerEmployers.RESEARCH = (st, ask, title, steps, stop) -> { researched.add(title); return "Gearworks (gearworks.example), in Boston, makes hardware [1]."; };
+        searches.put("Gearworks careers jobs", List.of(new Hit("Gearworks - Jobs", "https://boards.greenhouse.io/gearworks")));
+        pages.put("https://boards-api.greenhouse.io/v1/boards/gearworks/jobs?content=true", """
+                {"jobs": [{"title": "VP of Hardware Engineering", "location": {"name": "Boston, MA"}, "absolute_url": "https://gearworks.example/jobs/1", "first_published": "%sT09:00:00Z", "content": ""}]}""".formatted(RECENT));
+        try {
+            String summary = CareerFind.run(store, s, x -> { }, () -> false);
+            assertEquals(List.of(), researched, "the search did not wait for the research: it is not made inside the search");
+            List<ObjectNode> fieldJobs = new Jobs(store, j -> "").active().stream().filter(j -> j.path("kind").asText().equals(CareerEmployers.JOB_KIND)).toList();
+            assertEquals(1, fieldJobs.size(), "filed as a job of its own");
+            ObjectNode job = fieldJobs.get(0);
+            String id = job.path("job_id").asText();
+            assertEquals("queued", job.path("state").asText()); assertEquals(s.slug(), job.path("args").path("seeker").asText()); assertEquals("hardware", job.path("args").path("field").asText());
+            assertTrue(summary.contains("The research of the employers in the field of hardware") && summary.contains(" waits for its turn among the library's runs (" + id + "), 5 to 15 minutes once it starts: the search did not wait for it, and its employers join your list when it ends."), summary);
+            assertTrue(CareerFind.companies(store, s).stream().noneMatch(c -> c.path("from").asText().equals("research")));
+            // the person sees it: on the runs page by its own name, on the Career page beside the search, and it is no search, so another can start
+            assertEquals("Researching the employers in the field of hardware for " + s.name(), Pages.runName(store, job));
+            assertTrue(CareerOpeningsPage.fieldRunning(store, s).contains("waits to start as a run of its own (" + id + "), 5 to 15 minutes once it starts; the openings below need not wait for it, and its employers join your list when it ends."), CareerOpeningsPage.fieldRunning(store, s));
+            assertEquals("", CareerOpeningsPage.running(store, s));
+            assertFalse(CareerFind.file(store, s, "person", "career-search").startsWith("A search for"), "a search can be filed beside it");
+            // it runs, here, as a terminal runs it when no service does; its employers join the list and their openings are read
+            for (ObjectNode j : new Jobs(store, x -> "").active()) if (j.path("kind").asText().equals("career-search")) new Jobs(store, x -> "").stop(j.path("job_id").asText(), "test");
+            String said = CareerEmployers.runHere(store, id, x -> { });
+            assertEquals(1, researched.size());
+            assertTrue(said.startsWith("The research of the employers in the field of hardware named 1 employer: 1 joined your list; its board could be read, with ") && said.endsWith(" on your page with the rest."), said);
+            assertEquals("done", new Jobs(store, j -> "").get(id).path("state").asText());
+            JsonNode gearworks = CareerFind.companies(store, s).stream().filter(c -> c.path("name").asText().equals("Gearworks")).findFirst().orElseThrow();
+            assertEquals("research", gearworks.path("from").asText()); assertEquals("Greenhouse", gearworks.path("feed").path("system").asText());
+            assertTrue(CareerFind.view(store, s).passing().stream().anyMatch(r -> r.opening().title().equals("VP of Hardware Engineering")), "its opening is on the page with the rest");
+            // the next search takes its employers from the month's answer, last of the library's own sources, and files nothing
+            researched.clear();
+            CareerFind.run(store, s, x -> { }, () -> false);
+            assertEquals(List.of(), researched);
+            assertTrue(new Jobs(store, j -> "").active().stream().noneMatch(j -> j.path("kind").asText().equals(CareerEmployers.JOB_KIND)));
+            List<String> names = CareerFind.companies(store, s).stream().filter(CareerFind::lookedAt).map(c -> c.path("name").asText()).toList();
+            assertTrue(names.indexOf("Gearworks") > names.indexOf("Live Co") && names.indexOf("Whoop") == 0, "after the person's own and the search by site's: " + names);
+        } finally { CareerEmployers.RESEARCH = CareerEmployers::research; }
     }
 
     @Test void thePageTheChatTheProtocolAndTheRunsShowAndChangeIt(@TempDir Path tmp) throws Exception {
@@ -256,7 +333,7 @@ class CareerFindTest {
         String page0 = CareerOpeningsPage.body(store, s, true);
         assertTrue(page0.contains("There has been no search yet.") && page0.contains(">Search now</button>"), page0);
         String filed = CareerFind.file(store, s, "person", "career-search");
-        assertTrue(filed.startsWith("The search looks at up to 60 employers") && filed.contains("It is filed as "), filed);
+        assertTrue(filed.startsWith("The search looks at about 60 employers") && filed.contains("It is filed as "), filed);
         assertTrue(CareerFind.file(store, s, "person", "career-search").startsWith("A search for "), "one search at a time for one person");
         assertTrue(CareerOpeningsPage.body(store, s, true).contains("A search is waiting to start."));
         Jobs jobs = new Jobs(store, j -> { throw new IllegalStateException("filed only"); });
@@ -265,25 +342,25 @@ class CareerFindTest {
         List<ObjectNode> progress = new ArrayList<>();
         String done = CareerFind.runJob(store, job, progress::add, () -> false);
         assertTrue(done.startsWith("The search looked at 4 employers"), done);
-        assertTrue(progress.stream().anyMatch(p -> p.path("phase").asText().equals("Making the cut from what you want")));
+        assertTrue(progress.stream().anyMatch(p -> p.path("phase").asText().equals("Making the filter from what you want")));
 
         String page = CareerOpeningsPage.body(store, s, true);
         assertTrue(page.contains("<b>4 openings fit</b>") && page.contains("<h2>Read by the library</h2>") && page.contains("<b>Fits:</b> VP of Engineering is the kind of role you decided on."), page);
         assertTrue(page.contains("posted " + RECENT) && page.contains("from Greenhouse") && page.contains("from Hacker News's Who is hiring, October 2026"), page);
         assertTrue(page.contains("<b>mentions gambling, which you keep out</b>") && page.contains("<h3>Their openings could not be read</h3>") && page.contains("The search found no careers page for it"), page);
         assertTrue(page.contains("name=\"reaction\" value=\"like\"") && page.contains("<summary>Change what counts as a fit</summary>"), "the forms, for one who may write");
-        assertTrue(page.contains("<b>The card is running (J-"), "the search filed cards for the companies whose openings pass, and each opening says so: " + page);
-        assertEquals("No card yet", CareerCompany.needs(M.createObjectNode().put("name", "Nobody Co")));
-        String noCard = CareerOpeningsPage.card(CareerFind.view(store, s).passing().get(0), s, Map.of(), Map.of(CareerSearch.key(CareerFind.view(store, s).passing().get(0).opening().company()), M.createObjectNode().put("name", "X")), true);
+        assertTrue(page.contains("<b>The card waits to start (J-") && !page.contains("is running (J-"), "the search filed cards for the companies whose openings pass, and each opening says so: filed, waiting, never running (0.8.5): " + page);
+        assertEquals("No card yet", CareerCompany.needs(store, M.createObjectNode().put("name", "Nobody Co")));
+        String noCard = CareerOpeningsPage.card(store, CareerFind.view(store, s).passing().get(0), s, Map.of(), Map.of(CareerSearch.key(CareerFind.view(store, s).passing().get(0).opening().company()), M.createObjectNode().put("name", "X")), true);
         assertTrue(noCard.contains("<b>No card yet.</b>") && noCard.contains(">Build its card</button>") && noCard.contains(">Full dossier</button>"), "a company with no card says so, with both buttons: " + noCard);
         ObjectNode formlabsRec = CareerFind.companies(store, s).stream().filter(c -> c.path("name").asText().equals("Formlabs")).findFirst().orElseThrow();
         formlabsRec.put("shelves", true).put("stage", "series B").put("stage_by", "a board");
         ((ObjectNode) formlabsRec.get("card")).put("built", "2026-10-29");   // the card landed, with no size in it
-        assertEquals("Needs a full run to get its size", CareerCompany.needs(formlabsRec));
+        assertEquals("Needs a full run to get its size", CareerCompany.needs(store, formlabsRec));
         formlabsRec.putObject("people").put("low", 300).put("high", 300).put("source", "its company card, own publication").put("at", "2026-10-29");
-        assertEquals("", CareerCompany.needs(formlabsRec), "size and stage known: nothing to ask for");
+        assertEquals("", CareerCompany.needs(store, formlabsRec), "size and stage known: nothing to ask for");
         formlabsRec.putObject("card").put("job_id", "J-9").put("filed", "2026-10-29").put("full", true).put("built", "");
-        assertEquals("The full dossier is running (J-9)", CareerCompany.needs(formlabsRec));
+        assertEquals("The full dossier is filed (J-9)", CareerCompany.needs(store, formlabsRec), "no record of the run: where it stands is not said");
         CareerFind.saveCompanies(store, s, CareerFind.companies(store, s));
         String reader = CareerOpeningsPage.body(store, s, false);
         assertFalse(reader.contains("name=\"reaction\"") || reader.contains("Change what counts as a fit") || reader.contains(">Search again<"), "a reader sees the openings, not the forms");
@@ -297,7 +374,7 @@ class CareerFindTest {
         assertEquals("hardware, and close to home", CareerFind.reactions(store, s).path(vp).path("why").asText());
         assertTrue(cp.chatReply(store, Patrons.Patron.PERSON, "terminal", "/career keep Formlabs").startsWith("Formlabs is kept"));
         assertTrue(cp.chatReply(store, Patrons.Patron.PERSON, "terminal", "/career cut").startsWith("The cut: titles with VP, Head of or Director;"));
-        assertEquals("The cut, as you set it: titles with VP, Head of or Director; in Boston, Cambridge or MA; remote counts when based in US or United States; first in the order: titles with Hardware and places in Boston.",
+        assertEquals("The cut, as you set it: titles with VP, Head of or Director; in Boston, Cambridge or MA; remote counts when open to people in United States; first in the order: titles with Hardware and places in Boston.",
                 cp.chatReply(store, Patrons.Patron.PERSON, "terminal", "/career cut places Boston, Cambridge, MA").replace("titles without Intern; ", ""));
         cp.page(store, Patrons.Patron.PERSON, "/career/openings", "POST", Map.of(), Map.of("op", "keep-out", "seeker", s.slug(), "name", "Acme"));
         assertTrue(CareerSearch.keepOut(store, s).contains("Acme"));

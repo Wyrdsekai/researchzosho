@@ -36,10 +36,12 @@ class FamilyAskingTest {
     static final String BOOK = "In 1932 森田健二 was adopted by 森田勇 as 婿養子.\nIn 1940 髙橋正二 was adopted by 髙橋源三郎 as 婿養子.\n";
 
     private String home;
-    private final long pause = FamilyAsking.PAUSE_MS;
+    private final long pause = FamilyAsking.PAUSE_MS, second = FamilyAsking.SECOND_MS;
 
     @BeforeEach void reader() {
         FamilyAsking.PAUSE_MS = 0;   // nobody here types an answer after a question's time ran out: the pause that keeps one from the next question is not waited
+        // a second of the setting lasts half a second here: the questions' times still run out as the setting says, beside reading that goes on
+        FamilyAsking.SECOND_MS = 500;
         GenealogyProfile.useReader(prompt -> "{\"people\": [], \"facts\": ["
                 + "{\"subject\": \"森田健二\", \"relation\": \"adopted-by\", \"object\": \"森田勇\", \"date\": \"1932\", \"quote\": \"In 1932 森田健二 was adopted by 森田勇 as 婿養子.\"},"
                 + "{\"subject\": \"髙橋正二\", \"relation\": \"adopted-by\", \"object\": \"髙橋源三郎\", \"date\": \"1940\", \"quote\": \"In 1940 髙橋正二 was adopted by 髙橋源三郎 as 婿養子.\"}]}");
@@ -48,6 +50,7 @@ class FamilyAskingTest {
 
     @AfterEach void restore() {
         FamilyAsking.PAUSE_MS = pause;
+        FamilyAsking.SECOND_MS = second;
         GenealogyProfile.useReader(null);
         Interaction.OVERRIDE = null;
         Interaction.INPUT = null;
@@ -143,7 +146,7 @@ class FamilyAskingTest {
         assertTrue(out.contains("WHAT HAPPENS NEXT"), "the read finished: " + out);
         assertEquals(2, FamilyNameQuestions.open(store).size());
         assertFalse(Files.exists(FamilyNameQuestions.askedFile(store)), "nothing was answered or put off");
-        assertTrue(took >= 2_000 && took < 30_000, "one wait per question: " + took + " ms");
+        assertTrue(took >= 2 * FamilyAsking.SECOND_MS && took < 30_000, "one wait per question: " + took + " ms");
     }
 
     @Test
@@ -198,7 +201,8 @@ class FamilyAskingTest {
         Interaction.INPUT = silent();
         long start = System.nanoTime();
         assertTrue(FamilyAsking.lineWithin(1).timedOut());
-        assertTrue((System.nanoTime() - start) / 1_000_000 >= 900, "it waited the time");
+        assertTrue((System.nanoTime() - start) / 1_000_000 >= FamilyAsking.SECOND_MS * 9 / 10, "it waited the time");
+        assertEquals(1_000, second, "outside a test a second of the setting is a second");
     }
 
     // ── beside the reading: a folder of three files ───────────────────────────────────────────────────────────────────
@@ -292,7 +296,7 @@ class FamilyAskingTest {
                 events.add("3-hart read while the question waits: " + !shown.get().contains("No answer came within"));
                 // a long file: its reading goes on past the question's wait
                 long t = System.nanoTime();
-                try { Thread.sleep((secs + 1) * 1000L); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+                try { Thread.sleep((secs + 1) * FamilyAsking.SECOND_MS); } catch (InterruptedException e) { throw new IllegalStateException(e); }
                 modelMs[0] += (System.nanoTime() - t) / 1_000_000;
                 events.add("3-hart done after the wait ran out: " + shown.get().contains("No answer came within"));
                 return NOTHING;
@@ -321,8 +325,8 @@ class FamilyAskingTest {
         assertEquals(1, FamilyNameQuestions.open(store).size());
         // two waits and the reading of the long files overlap: the read takes less than the waits (each with its pause after the time
         // runs out, so a late answer is not taken for the next question: none here) and the reading one after the other
-        long pauses = 2L * Math.min(FamilyAsking.PAUSE_MS, secs * 1000L);
-        assertTrue(took < 2L * secs * 1000 + pauses + modelMs[0], "took " + took + " ms; two waits of " + secs + " s, " + pauses + " ms of pauses and " + modelMs[0] + " ms of reading");
+        long pauses = 2L * Math.min(FamilyAsking.PAUSE_MS, secs * FamilyAsking.SECOND_MS);
+        assertTrue(took < 2L * secs * FamilyAsking.SECOND_MS + pauses + modelMs[0], "took " + took + " ms; two waits of " + secs * FamilyAsking.SECOND_MS + " ms, " + pauses + " ms of pauses and " + modelMs[0] + " ms of reading");
     }
 
     // (b) an answer typed while the reading goes on is filed at once, and the question is gone

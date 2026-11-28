@@ -100,6 +100,7 @@ final class ChatCommands {
         b.append("- ").append(t("/new, a fresh conversation; /sessions, the earlier ones; /resume and an id, to continue one")).append("\n");
         b.append("- ").append(t("/delete, to delete this conversation, or /delete and an id for another of yours: it says first what goes, and the same with --yes deletes it")).append("\n");
         b.append("- ").append(t("/runs, the research runs this conversation follows")).append("\n");
+        b.append("- ").append(t("/reports, every report, newest first; /reports and words, the reports that hold them, each with the passage that matches; --since and a day (2026-11-20, or 7 days) keeps the newer ones")).append("\n");
         b.append("- ").append(t("/go and a request, to have what the model starts or saves for it done without the library's question; \"just go\", \"execute now\" or \"no confirmation needed\" as the first or the last sentence of a message does the same, for that message only")).append("\n");
         b.append("- ").append(t("/model, to see the models this chat can talk to; /model and a name switches to one")).append("\n");
         b.append("- ").append(t("/interview and a name, to have the library ask you what it does not know about someone")).append("\n");
@@ -107,7 +108,7 @@ final class ChatCommands {
         b.append("- ").append(t("\"translate this file into Japanese\" with a file attached, or naming a document on the shelves; \"checked\" in the words for the checked tier; \"using deepseek\" or \"translated by kimi\" names the translator and \"checked by kimi\" or \"have kimi k3 do a thorough check\" the reader, by an entry's name or its model; \"checked by the strongest other model\" lets the library choose; without a word the chat's /model translates; \"with the notes at the end\" numbers what the checks still doubt and lists it at the end of the document, \"no notes\" keeps it to the note beside the translation; \"render Acme Corp as アクメ社 in Japanese\" for the glossary")).append("\n");
         b.append("- ").append(t("/sources, the places the library mines; /sources add, remove, restore or show one")).append("\n");
         b.append("- ").append(t("/share, the library reached from outside your home: status, off, --tailscale, --tailnet, --cloudflare")).append("\n");
-        b.append("- ").append(t("/explain <id or a term> [--beginner|--familiar|--written]; /perspectives <question>; /established <claim>; /read <id or address> [--in <language>]")).append("\n");
+        b.append("- ").append(t("/explain <id or a term> [--beginner|--familiar|--written]; /perspectives <question>; /established <claim>; /read <id or address> [--in <language>] [--find <words>]")).append("\n");
         b.append("- ").append(t("/subjects [proposed | accept <n…> | drop <n…>]; /serials [add|remove|park|unpark|every]; /export <id or subject> [--pdf|--docx|--md]; /remove <id> [--yes]")).append("\n");
         b.append("- ").append(t("/story <subject>; /forecasts [<subject>]; /forecast <P-…> happened|did-not|void; /dna; /prefs; /react like|dislike|seen|own <title>")).append("\n");
         b.append("- ").append(t("for the keeper: /mcp, /readers, /invite <name>, /keys, /crews tonight|now, /tonight, /spend, /update")).append("\n");
@@ -227,6 +228,50 @@ final class ChatCommands {
         String v = words.get(at + 1); words.remove(at + 1); words.remove(at); return v;
     }
 
+    /**
+     * {@code /reports [words] [--since <day>] [--before <day>] [--more <n>]} (0.8.5): the library's reports, newest first, or with words the
+     * ones that hold them, best match first, each with the passage under its section; the command for more of them when there are more.
+     */
+    static String reports(LibraryProtocol p, Patrons.Patron patron, List<String> words) throws IOException {
+        ObjectNode a = args(patron);
+        String since = flag(words, "--since"), before = flag(words, "--before"), more = flag(words, "--more");
+        if (since != null) a.put("since", since);
+        if (before != null) a.put("before", before);
+        if (more != null) a.put("cursor", more);
+        String w = String.join(" ", words).strip();
+        if (!w.isEmpty()) a.put("words", w);
+        a.put("k", 15);
+        ObjectNode r = p.reports(a);
+        int total = r.path("total").asInt(), partly = r.path("partly_total").asInt(0);
+        String note = r.path("note").asText("");   // went by words this time: search by meaning is starting
+        if (total == 0 && partly == 0) return (note.isEmpty() ? "" : note + "\n") + (w.isEmpty() && since == null && before == null ? t("No reports yet. Say “find out” and a question, and the research run writes one.") : t("No report holds these words or falls on those days."));
+        StringBuilder b = new StringBuilder(total == 0 ? t("No report holds every one of these words.") : w.isEmpty() ? Chrome.now().n(total, "1 report, newest first.", "{0} reports, newest first.")
+                : ReportsPage.aboutAndMentions(r.path("about_total").asInt(total), r.path("mentions_total").asInt(0), w));
+        if (!r.path("offered_said").asText("").isEmpty()) b.insert(0, r.path("offered_said").asText() + "\n");   // a word only offered (0.8.5)
+        if (!r.path("instead_said").asText("").isEmpty()) b.insert(0, r.path("instead_said").asText() + "\n");   // a word no entry holds: the one it searched for instead
+        if (!note.isEmpty()) b.insert(0, note + "\n");
+        for (JsonNode o : r.path("reports")) b.append(reportLine(o));
+        if (partly > 0) {   // the reports that hold only some of the words, apart, under a line that says so
+            b.append("\n").append(t("These hold only some of the words:"));
+            int n = 0; for (JsonNode o : r.path("partly")) { if (n++ >= 5) break; b.append(reportLine(o)); }
+        }
+        if (r.hasNonNull("next_cursor")) b.append("\n").append(t("More: {0}", "/reports" + (w.isEmpty() ? "" : " " + w) + (since == null ? "" : " --since " + since) + (before == null ? "" : " --before " + before) + " --more " + r.path("next_cursor").asText()));
+        b.append("\n").append(t("/read and an id opens a report; /read, the id, --find and words shows the passages of it that hold them."));
+        return b.toString();
+    }
+
+    /** One report as a line of /reports: its day, id, question, mode, state and claims; with words the passage under its section. */
+    private static String reportLine(JsonNode o) {
+        StringBuilder b = new StringBuilder();
+        b.append("\n- ").append(o.path("day").asText()).append(" · [").append(o.path("id").asText()).append("] ").append(Acquisitions.compress(o.path("title").asText(), 100));
+        if (o.hasNonNull("field")) b.append(" · ").append(t("{0} mode", o.path("field").asText()));
+        if (o.path("draft").asBoolean(false)) b.append(" · ").append(t("draft"));
+        b.append(" · ").append(Chrome.now().n(o.path("claims").asInt(), "1 claim", "{0} claims"));
+        if ("all but one".equals(o.path("holds").asText())) b.append(" · ").append(t("holds all but one of the words"));
+        if (o.hasNonNull("passage")) b.append("\n  ").append(o.path("section").asText("").isEmpty() ? "" : o.path("section").asText() + ": ").append(o.path("passage").asText());
+        return b.toString();
+    }
+
     /** The reply to one of these commands, or null when {@code first} is none of them. */
     static String more(LibraryStore store, Patrons.Patron patron, String first, String rest) throws IOException {
         LibraryProtocol p = new LibraryProtocol(store);
@@ -264,9 +309,28 @@ final class ChatCommands {
                     for (String k : List.of("accepted", "disputes", "unreviewed")) for (JsonNode e : r.path(k)) b.append("\n- [").append(e.path("id").asText()).append("] ").append(e.path("title").asText("")).append(" (").append(t(k.equals("disputes") ? "disputed" : k.equals("unreviewed") ? "draft" : "accepted")).append(")");
                     return b.toString();
                 }
+                case "/reports" -> { return reports(p, patron, words); }
                 case "/read" -> {
                     if (words.isEmpty()) return t("Type /read and an entry's id or a saved page's address; --in and a language reads a report in that language.");
+                    int findAt = words.indexOf("--find");   // the words after --find: the passages of the entry that hold them, each under its section (0.8.5)
+                    String find = findAt < 0 ? "" : String.join(" ", words.subList(findAt + 1, words.size())).strip();
+                    if (findAt >= 0) words = new ArrayList<>(words.subList(0, findAt));
                     String in = flag(words, "--in"); String what = String.join(" ", words);
+                    if (!find.isEmpty()) {
+                        ObjectNode got = p.get(args(patron).put("id", what).put("find", find));
+                        JsonNode r = got.path("entry");
+                        if (r.path("passages").isEmpty()) return "[" + r.path("id").asText(what) + "] " + t("Nothing in this report holds “{0}”.", find);
+                        int found = r.path("passages").size();
+                        StringBuilder b = new StringBuilder("[" + r.path("id").asText(what) + "] " + (found == 1 ? t("1 passage holds “{0}”, in the order of the report:", find) : t("{0} passages hold “{1}”, in the order of the report:", found, find)));
+                        String last = null;
+                        for (JsonNode pa : r.path("passages")) {
+                            String sec = pa.path("section").asText("");
+                            if (!sec.equals(last)) b.append("\n\n").append(sec.isEmpty() ? t("Before the first heading") : sec).append(":");
+                            b.append("\n- ").append(pa.path("text").asText());
+                            last = sec;
+                        }
+                        return b.toString();
+                    }
                     if (in != null || what.matches("[FIA]-\\d{4}-[a-z0-9-]+")) {
                         ObjectNode a = args(patron).put("id", what); if (in != null) a.put("in", in);
                         ObjectNode got = p.get(a);

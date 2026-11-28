@@ -16,6 +16,7 @@ dependencies {
     implementation("org.apache.lucene:lucene-core:10.4.0")
     implementation("org.apache.lucene:lucene-analysis-common:10.4.0")
     implementation("org.apache.lucene:lucene-queryparser:10.4.0")
+    implementation("org.apache.lucene:lucene-queries:10.4.0")   // the intervals a section's window is asked with; it came only through the query parser before
 
     // Apache PDFBox — PDF → text for web_fetch, the raw tier and `researchzosho add`. Pure Java, so it
     // works on all three platforms without poppler on PATH. The other document formats (DOCX, PPTX, ODT,
@@ -112,6 +113,9 @@ tasks.test {
     // and openrouter.ai's price list is not read when a test adds an OpenRouter entry with no prices (PriceList.FETCH): a test of the
     // reading serves the list on the loopback and stands the fetch in.
     systemProperty("researchzosho.pricelist", "off")
+    // and openrouter.ai's key address is not asked what is left on a key before a run (ProviderLeft.WAIT): the test of that line answers
+    // with a stand-in of its own
+    systemProperty("researchzosho.provider_left", "off")
     // and no command of the machine is run (Searx.runner: docker, nvidia-smi, an archive tool, a Python, pip), and this machine's own LaBSE
     // is a port where nothing listens: translation tests asked docker for the LaBSE container, started it, stopped it by the idle rule, and
     // scored their units with the LaBSE that answered on the machine's port, the machine owner's (2026-11-23). Properties and not settings,

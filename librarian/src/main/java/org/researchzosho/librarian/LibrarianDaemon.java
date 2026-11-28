@@ -43,6 +43,7 @@ import org.slf4j.LoggerFactory;
 import org.researchzosho.Stopping;
 import org.researchzosho.drive.ContentJudge;
 import org.researchzosho.drive.DriveClient;
+import org.researchzosho.drive.ModelWait;
 import org.researchzosho.drive.Gated;
 import org.researchzosho.mcp.McpServer;
 import org.researchzosho.drive.Declined;
@@ -53,7 +54,7 @@ import java.time.Duration;
  *
  * <p>Routes (JSON in, JSON out; see docs/LIBRARY_PROTOCOL.md §6, which a test pins to {@link #v1Routes}):
  * <pre>
- *   POST /v1/{name}      body = the tool's arguments, for every tool of §3 by its name without library_ ({@link #V1}: ask, search, get,
+ *   POST /v1/{name}      body = the tool's arguments, for every tool of §3 by its name without library_ ({@link #V1}: ask, search, reports, get,
  *                        read, established, submit, add, absorb, survey, repo, items, check, reading, questions, bookmarks, meeting,
  *                        holdings, who, db, remove, bridges, seeks, frontier, inbox, serials, subjects, status, help, changes, map,
  *                        perspectives, sharpen, explain, request_access, access, subscribe, unsubscribe, settings, models, mcp, share,
@@ -62,7 +63,7 @@ import java.time.Duration;
  *   GET  /v1/status
  *   GET  /v1/resources?cursor=…   GET /v1/resources/templates   GET /v1/resource?uri=…
  *   POST /v1/research    the tool's arguments  →  {job_id, state: queued}  (write; a research run, the drive probed first)
- *   GET  /v1/jobs/{id}   GET /v1/jobs                                      (the ledger)
+ *   GET  /v1/jobs/{id}   GET /v1/jobs?limit=&cursor=&kind=                  (the ledger)
  *   POST /v1/jobs/{id}   {op: stop|pause|resume|choose|allow|decline, choice?}   (write; as library_job with that id)
  *   POST /v1/crews/run  →  {job_id}                                       (write; as library_crews op=run)
  *   GET  /healthz        no sign-in
@@ -90,6 +91,9 @@ public final class LibrarianDaemon {
     private final String model;
     private final Jobs jobs;
     private Thread crews;
+    /** The search index's upkeep ({@link IndexUpkeep}): a report of an older form converted, the vectors that wait made. */
+    private Thread indexUpkeep;
+    Thread indexUpkeep() { return indexUpkeep; }
     /** The shared door: a second loopback listener that only a relay points at; null without one. */
     private HttpServer door;
     /** Request attributes: set on the door, so the pages know the cookie wants Secure and the identity headers may be read. */
@@ -129,10 +133,14 @@ public final class LibrarianDaemon {
      */
     private String runJob(ObjectNode job, String drive) {
         String id = job.path("job_id").asText("");
-        if (!"research".equals(job.path("kind").asText())) return dispatch(job, drive);
+        String kind = job.path("kind").asText();
+        if ("crews".equals(kind)) return dispatch(job, drive);   // the night's tasks wait for no model: their model steps skip themselves, and the backup goes on
+        // the job's calls wait for its model when its server is away, and a kind that keeps its work leaves its worker after a while (0.8.5)
+        ModelWait.Job waits = jobs.waitFor(job);
+        if (!"research".equals(kind)) return ModelWait.within(waits, () -> dispatch(job, drive));
         BooleanSupplier stop = () -> !id.isEmpty() && jobs.stopRequested(id);
         runStops.put(id, stop);   // the run's threads are found by it, when the run shows no progress
-        try { return Stopping.within(stop, () -> dispatch(job, drive)); }
+        try { return Stopping.within(stop, () -> ModelWait.within(waits, () -> dispatch(job, drive))); }
         finally { runStops.remove(id); stallsSaid.remove(id); }
     }
 
@@ -169,8 +177,6 @@ public final class LibrarianDaemon {
 
     /** What a run filed from a phone that is no longer paired is told when it would start. */
     static final String PHONE_GONE = "The phone this run was filed from is no longer paired, so the run is not started.";
-    /** What a run filed from a phone says when the phone's cap stopped it. {0}: spent, {1}: the cap, {2}: the phone. */
-    static final String PHONE_CAPPED = "Stopped at the monthly cap of the phone {2}: {0} of {1} spent on paid models. Nothing from this run was filed.";
     /** How often a phone's run is looked at against its phone's cap; a test shortens it. */
     static volatile long PHONE_CAP_LOOK_MS = 2_000;
 
@@ -262,8 +268,8 @@ public final class LibrarianDaemon {
                     if (why != null) throw new IllegalStateException(PhoneRules.said(store, PhoneRules.patron(ph), why) + " " + Pages.t("The run is not started."));
                 }
                 if (entry != null && entry.cap() > 0) {
-                    double spent = Spend.monthTotal(store, entry.name());
-                    if (spent >= entry.cap()) throw new IllegalStateException("The model " + entry.name() + " has spent " + Spend.dollars(spent) + " this month against its cap of " + Spend.dollars(entry.cap()) + ". The run is not started. Raise the cap (researchzosho models set " + entry.name() + " --cap <dollars>) or ask again with another model.");
+                    long spent = Holds.spentForEntry(store, entry.name());   // the cap's own figure (0.8.5), rounded up as every cap sentence rounds what was spent
+                    if (spent >= Holds.micros(entry.cap())) throw new IllegalStateException("The model " + entry.name() + " has spent " + Caps.dollarsUp(spent) + " this month against its cap of " + Spend.dollars(entry.cap()) + ". The run is not started. Raise the cap (researchzosho models set " + entry.name() + " --cap <dollars>) or ask again with another model.");
                 }
                 boolean answers = entry != null && !entry.name().equals(ModelEntries.DEFAULT) ? Crews.driveState(d, entry.model(), Duration.ofSeconds(20)) == Crews.DriveState.ANSWERS : Crews.driveAnswers(d);
                 if (!answers) throw new IllegalStateException("No model is answering at " + d + (entry != null && !entry.name().equals(ModelEntries.DEFAULT) ? " for " + entry.name() + " (" + entry.model() + ")" : "") + ". The question was saved but cannot run. Send it again when a model is up.");
@@ -305,9 +311,17 @@ public final class LibrarianDaemon {
                 try (Checkpoint cp = checkpoint(job, Checkpoint.basisOf(job.path("queued_at").asText("")))) {   // step by step: a restart goes on from the step it was on
                     steps = Crews.runAll(store, d, model(), () -> !crewId.isEmpty() && jobs.stopRequested(crewId), cp);
                 }
+                Crews.nightEnded(store, steps, crewId.isEmpty() || !jobs.stopRequested(crewId));   // a step a cap stopped: status and the Runs page say so until a night runs whole (0.8.5)
                 StringBuilder sb = new StringBuilder();
                 for (var s : steps) sb.append(s.name()).append(": ").append(s.outcome()).append(" (").append(s.ms()).append("ms)\n");
                 return sb.toString();
+            }
+            case CareerEmployers.JOB_KIND -> {   // the research of the field a person decided, a run of its own beside their search (0.8.5)
+                String jid = job.path("job_id").asText("");
+                // its research keeps its turns, as any research run's: a restart, a long wait for the model or a person's resume goes on from them (0.8.5)
+                try (Checkpoint cp = checkpoint(job, Checkpoint.basisOf(a.path("seeker").asText(""), a.path("field").asText(""), a.path("role").asText(""), a.path("place").asText("")))) {
+                    return CareerEmployers.keptIn(cp, () -> { try { return CareerEmployers.runJob(store, job, p -> { try { jobs.progress(jid, p); } catch (IOException ignored) { } }, () -> !jid.isEmpty() && jobs.stopRequested(jid)); } catch (IOException e) { throw new UncheckedIOException(e); } });
+                }
             }
             case "career-search", "career-read" -> {   // the career field's search, or more of its readings (docs/DESIGN_CAREER.md, step 3)
                 String jid = job.path("job_id").asText("");
@@ -365,8 +379,14 @@ public final class LibrarianDaemon {
         Checkpoint cp = Checkpoint.open(store, id, job.path("kind").asText(""), basis);
         if (job.path("interruptions").isArray()) {
             if (!cp.startedOver().isEmpty()) jobs.startedOver(id, cp.startedOver());
-            Crews.log(store, job.path("kind").asText("job") + " " + id, cp.resumed() ? "resumes after the restart" + (cp.saidBefore().isEmpty() ? "" : ", at " + cp.saidBefore()) + ", from the work it kept"
-                    : cp.startedOver().isEmpty() ? "starts again after the restart; it had kept nothing yet" : cp.startedOver(), 0);
+            JsonNode last = job.path("interruptions").get(job.path("interruptions").size() - 1);
+            String after = last == null ? "after the restart" : switch (last.path("why").asText("")) {   // what it goes on after (0.8.5): a restart, or its model back
+                case Jobs.MODEL -> "after its model answered again";
+                case Jobs.RESUME -> "after it was taken up again";
+                default -> "after the restart";
+            };
+            Crews.log(store, job.path("kind").asText("job") + " " + id, cp.resumed() ? "resumes " + after + (cp.saidBefore().isEmpty() ? "" : ", at " + cp.saidBefore()) + ", from the work it kept"
+                    : cp.startedOver().isEmpty() ? "starts again " + after + "; it had kept nothing yet" : cp.startedOver(), 0);
         }
         return cp;
     }
@@ -423,17 +443,16 @@ public final class LibrarianDaemon {
                 + "sentence and cite " + earlierId + " rather than repeating it.";
     }
 
-    /** The watch on a phone's run: every {@link #PHONE_CAP_LOOK_MS}, the phone's month and the run's cost so far against its cap, and the phone still paired. */
-    private Thread watchPhoneCap(String jobId, String phoneId, Researcher researcher, AtomicBoolean capped) {
+    /** The watch on a phone's run: every {@link #PHONE_CAP_LOOK_MS}, the phone still paired. Its cap is held call by call ({@link Holds}). */
+    private Thread watchPhoneCap(String jobId, String phoneId, Researcher researcher) {
         Thread t = new Thread(() -> {
             while (!Thread.currentThread().isInterrupted()) {
                 try { Thread.sleep(PHONE_CAP_LOOK_MS); } catch (InterruptedException e) { return; }
                 try {
-                    Phones.Phone ph = Phones.get(phoneId);
-                    boolean paid = researcher.entry != null && PhoneRules.paid(researcher.entry);
-                    if (ph != null && (!paid || ph.cap() < 0 || Spend.phoneMonth(store, phoneId) + researcher.cost() < ph.cap())) continue;   // no limit: never stopped for spending
-                    capped.set(ph != null);
-                    jobs.stop(jobId, ph == null ? "the phone is no longer paired" : "the phone's monthly cap");
+                    // the phone's cap is held call by call now (Holds, 0.8.5): a call that would pass it is not made, and the run stops at
+                    // its cap with its work kept; here only a phone no longer paired stops its run
+                    if (Phones.get(phoneId) != null) continue;
+                    jobs.stop(jobId, "the phone is no longer paired");
                     return;
                 } catch (Exception ignored) { /* looked at again at the next round */ }
             }
@@ -442,18 +461,17 @@ public final class LibrarianDaemon {
         return t;
     }
 
-    private String phoneCappedSaid(String phoneId) {
-        Phones.Phone ph; try { ph = Phones.get(phoneId); } catch (IOException e) { ph = null; }
-        double spent = Spend.phoneMonth(store, phoneId);
-        return Pages.t(PHONE_CAPPED, Spend.dollars(spent), Spend.dollars(ph == null ? 0 : ph.cap()), ph == null ? phoneId : ph.name());
-    }
-
-    /** What a phone's run that filed nothing cost, on the ledger with the phone's mark (on this thread), so the phone's month holds it. */
-    private void phoneSpentUnfiled(String jobId, Researcher researcher, long t0, String how) {
+    /**
+     * What a run that filed nothing spent (stopped, stopped at a cap, failed, refused or declined), on the ledger as a line of its own (on
+     * this thread, so a phone's run carries its phone's mark), its seeing entry's too; until 0.8.5 only a phone's run wrote one. The line
+     * gives the calls this run made itself ({@link Researcher#fresh}): a run taken up again writes only its own calls in turn.
+     */
+    private void spentUnfiled(String jobId, Researcher researcher, String how) {
+        researcher.pictures.tally(store, jobId, "", 0, how);
         if (researcher.entry == null) return;
-        long[] u = researcher.usage();
-        if (u[0] + u[2] == 0 || !PhoneRules.paid(researcher.entry)) return;
-        try { Spend.record(store, jobId, "", researcher.entry, u, researcher.cost(), (System.currentTimeMillis() - t0) / 1000, how, "research"); } catch (IOException ignored) { }
+        long[] u = researcher.fresh();
+        if (u[0] + u[2] == 0) return;
+        try { Spend.record(store, jobId, "", researcher.entry, u, researcher.freshCost(), 0, how, "research"); } catch (IOException ignored) { }
     }
 
     private String runResearch(ObjectNode job, ObjectNode a, String drive, String writer) throws IOException {
@@ -491,9 +509,17 @@ public final class LibrarianDaemon {
         if (cp.resumed()) { ObjectNode ev = M.createObjectNode(); ev.put("at", cp.saidBefore()); ev.put("worked_ms", cp.elapsedBeforeMs()); trace.event("resumed", ev); }
         Researcher researcher = researcher(drive, trace);
         researcher.checkpoint(cp);
-        researcher.onFiled(id -> cp.put("filed", M.getNodeFactory().textNode(id)));
+        researcher.onFiled(id -> {
+            cp.put("filed", M.getNodeFactory().textNode(id));
+            ModelWait.Job waits = ModelWait.current(); if (waits != null) waits.over();   // the report is on the shelves: the settling after it waits for no model
+        });
         researcher.entry(JOB_ENTRY.get() == null ? ModelEntries.defaultEntry() : JOB_ENTRY.get());   // the run's model, for its report and its cost
+        // taken up again: what its earlier runs wrote on the ledger, so the report says the whole cost (its own line gives only its own calls)
+        if (cp.resumed()) researcher.spentBefore(Spend.jobCost(store, jobId, null, "research"));   // on every model it ran on before: best judgement may choose another now
         researcher.why(JOB_WHY.get());
+        researcher.waitedBefore(job.path("model_waited_ms").asLong(0));   // its waits for its model so far, for the report's line on how it was made (0.8.5)
+        JsonNode lastStop = job.path("interruptions").path(job.path("interruptions").size() - 1);
+        if (Jobs.RESUME.equals(lastStop.path("why").asText())) researcher.takenUp(Jobs.resumedSentence(job));   // taken up again by the person: the report says so
         researcher.paid(a.path("paid").asBoolean(true));   // the paid search places left off for this run when the ask said so
         // the addresses a run may open come from the person's own words: the words of their turn when the chat's model wrote the question;
         // the question as it was asked otherwise, never what the library put after it (an earlier report's answer, a model's words); and
@@ -527,40 +553,41 @@ public final class LibrarianDaemon {
             Crews.log(store, "research " + jobId, "seek " + seek + ": this run reads and writes its own copy of the shelves (seeks/" + seek + "/" + jobId + ")", 0);
         }
         Researcher.Filed filed;
-        // a phone's run is looked at against its phone's month as it goes: its own cost so far (counted on every thread of the run) and what
-        // the phone spent before; at the cap it is stopped the way a person's stop stops it, and its record says why
-        AtomicBoolean phoneCapped = new AtomicBoolean();
-        Thread capWatch = fromPhone ? watchPhoneCap(jobId, fromPhoneId, researcher, phoneCapped) : null;
+        // a phone's run is stopped when its phone is no longer paired; its phone's cap, as a model entry's, is held call by call (Holds): the
+        // run's calls on every thread of it count for its job and its phone
+        Thread capWatch = fromPhone ? watchPhoneCap(jobId, fromPhoneId, researcher) : null;
+        Holds.runStarts(researcher.usage, jobId, fromPhoneId);
         try { filed = Researcher.file(shelves, researcher, ask, writer, jobId, a.path("field_how").asText("asked"), a.path("allow_how").asText("asked")); }
         catch (Researcher.CannotCheck c) {
-            if (fromPhone) phoneSpentUnfiled(jobId, researcher, t0, "failed");   // a run that files nothing writes no spending of its own: a phone's month counts it all the same
+            spentUnfiled(jobId, researcher, "failed");   // a run that files nothing writes its spending all the same: the caps count it
             // the page check cannot run on this server while its model answers: the run stops, and its result is the plain statement
             ObjectNode ev = new ObjectMapper().createObjectNode(); ev.put("by", "page check"); ev.put("statement", c.getMessage()); trace.event("stopped", ev);
             Crews.log(store, "research " + jobId, c.getMessage(), System.currentTimeMillis() - t0);
             throw new Jobs.Failure(c.getMessage());
         }
         catch (DriveClient.NotServed n) {
-            if (fromPhone) phoneSpentUnfiled(jobId, researcher, t0, "failed");
+            spentUnfiled(jobId, researcher, "failed");
             // the router has no provider left for the run's model among those this library allows: the run stops, and its result is that sentence
             ObjectNode ev = new ObjectMapper().createObjectNode(); ev.put("by", "router"); ev.put("statement", n.getMessage()); trace.event("stopped", ev);
             Crews.log(store, "research " + jobId, n.getMessage(), System.currentTimeMillis() - t0);
             throw new Jobs.Failure(n.getMessage());
         }
         catch (Stopping.Requested s) {
-            if (fromPhone) phoneSpentUnfiled(jobId, researcher, t0, "stopped");
-            if (phoneCapped.get()) {   // the phone's cap stopped it: said so on the run's record and in its result, which the phone shows
-                String said = phoneCappedSaid(fromPhoneId);
-                ObjectNode ev = new ObjectMapper().createObjectNode(); ev.put("by", "phone cap"); ev.put("statement", said); trace.event("stopped", ev);
-                Crews.log(store, "research " + jobId, said, System.currentTimeMillis() - t0);
-                return said;
+            boolean capped = jobs.isCapped(jobId);
+            spentUnfiled(jobId, researcher, capped ? Jobs.CAPPED : "stopped");
+            if (capped) {   // a cap stopped it after its call: kept, to resume; the job's record says which cap and how to go on
+                ObjectNode ev = new ObjectMapper().createObjectNode(); ev.put("by", "cap"); trace.event("stopped", ev);
+                Crews.log(store, "research " + jobId, "stopped at its cap; its work is kept to resume", System.currentTimeMillis() - t0);
+                return "stopped at its cap";
             }
             // stopped between two turns or in the middle of a call: the worker marks the job stopped from the marker
             ObjectNode ev = new ObjectMapper().createObjectNode(); ev.put("by", "person"); trace.event("stopped", ev);
             Crews.log(store, "research " + jobId, "stopped by the person; nothing from this run was filed", System.currentTimeMillis() - t0);
             return "nothing from this run was filed";
         }
-        catch (RuntimeException other) { if (fromPhone) phoneSpentUnfiled(jobId, researcher, t0, "failed"); throw other; }
-        finally { if (capWatch != null) capWatch.interrupt(); }
+        catch (RuntimeException other) { spentUnfiled(jobId, researcher, "failed"); throw other; }
+        finally { if (capWatch != null) capWatch.interrupt(); Holds.runEnds(researcher.usage); }
+        if (!filed.admitted()) spentUnfiled(jobId, researcher, filed.declined() ? "declined" : "refused");   // nothing filed: its spending is written all the same
         try { jobs.recordTurns(job.path("patron").asText(""), filed.result().turnsUsed()); } catch (IOException ignored) { }
         ObjectNode declined = filed.result().declinedView();
         if (declined != null) { try { jobs.declined(jobId, declined); } catch (IOException ignored) { } }
@@ -732,6 +759,9 @@ public final class LibrarianDaemon {
         if (vouching != null) { d.vouching = vouching; Gated.CONTEXT = ServiceUses::context; Gated.CAPTURE = ServiceUses::capture; Gated.UNMARKED = ServiceUses::unmarked; Gated.WEB = ServiceUses::webUse; NodeGates.placesThrough(Config.get(NodeGates.SEARCH_GATE)); Hosted.begin(store); Config.writable(Hosted::ownSetting); ServiceAccess.service = vouching.at; ServiceUses.keepEndsIn(store.root().resolve("catalog")); }   // the ends of uses it kept before it stopped are told again   // from here this process changes only the library's own settings
         lease.whenTaken(d::anotherHolds);   // another process holds the library now: this one stops working on it, and ends
         SpendPurse.outsideWork(store);   // a model call answered at once, outside a chat turn or a job, goes on this library's ledger as other work
+        // the caps' hold (0.8.5): every paid call of this library puts its most aside against its model entry's month and its phone's first;
+        // a job's call a cap refuses stops the job after it, its work kept to resume
+        Holds.serve(store); Holds.CAP_JOB = d.jobs::capJob; Checkpoint.CAPPED = d.jobs::isCapped;
         d.loopbackOnly = LocalName.loopbackOnly(s.getAddress());   // listening on the loopback only: it answers only to the loopback's names
         d.followVault();
         d.watchStalls();
@@ -749,6 +779,7 @@ public final class LibrarianDaemon {
         try { Fields.Migrated m = Fields.migrate(store); if (m != null) Crews.log(store, "upgrade", "fields ledger: " + m.fromLog() + " run(s) from the research log, " + m.byCommand() + " filed by a field's own command, " + m.fromQuestions() + " that researched a question a field's own command filed" + (m.notes().isEmpty() ? "" : ". " + String.join(" ", m.notes())), 0); }
         catch (IOException e) { Crews.log(store, "upgrade", "the fields ledger could not be written: " + e.getMessage() + ". researchzosho profile runs upgrade tries again", 0); }
         d.jobs.start();   // re-queues what a previous daemon left behind
+        d.indexUpkeep = IndexUpkeep.start(store, crewHour >= 0 || vouching != null && Scheduler.nightsOn());   // the search index brought to this version's shape behind the library's work: the words at once, the vectors as the search model allows
         Help.prefetch();   // an installed release fetches its documentation now, off this thread, so the first question finds it kept
         // a SearXNG settings file an earlier version wrote, unchanged, is written again for this one (0.8.1 leaves out the engines based in an avoided place); an edited one is the person's
         Thread searx = new Thread(() -> { String did = Searx.upgrade(); if (!did.isEmpty()) Crews.log(store, "upgrade", did, 0); }, "searxng-settings");
@@ -832,7 +863,7 @@ public final class LibrarianDaemon {
     /** Released when the daemon has stopped, by {@link #stop()} or because another process holds the library. */
     private final CountDownLatch ended = new CountDownLatch(1);
 
-    private void stopNow() { if (stopping != null) { try { Runtime.getRuntime().removeShutdownHook(stopping); } catch (IllegalStateException exiting) { } } if (crews != null) crews.interrupt(); if (stallWatch != null) stallWatch.interrupt(); jobs.stop(); if (held != null) { DriveClient.GATE = null; NotHolder.unfence(store.root()); } server.stop(0); if (door != null) door.stop(0); closePhoneDoor(); McpConnections.closeFor(store); SpendPurse.outsideWorkEnds(store); if (vouching != null) { Hosted.end(store); if (!Hosted.any()) Config.writable(null); } if (lease != null) lease.close(); }
+    private void stopNow() { if (stopping != null) { try { Runtime.getRuntime().removeShutdownHook(stopping); } catch (IllegalStateException exiting) { } } if (crews != null) crews.interrupt(); if (stallWatch != null) stallWatch.interrupt(); jobs.stop(); if (indexUpkeep != null) indexUpkeep.interrupt(); if (held != null) { DriveClient.GATE = null; NotHolder.unfence(store.root()); } server.stop(0); if (door != null) door.stop(0); closePhoneDoor(); McpConnections.closeFor(store); SpendPurse.outsideWorkEnds(store); Holds.close(store); if (vouching != null) { Hosted.end(store); if (!Hosted.any()) Config.writable(null); } if (lease != null) lease.close(); }
     public Jobs jobs() { return jobs; }
     public String describeWorkers() {
         return ModelSlots.describe() + "; on " + String.join(", ", jobs.drives().stream().map(d -> d.isEmpty() ? driveNow() : d).toList());
@@ -898,6 +929,7 @@ public final class LibrarianDaemon {
         log.warn("{} It takes no new job, stops its running ones for that process or the next start to resume, refuses every write and ends.", notHolder);
         if (crews != null) crews.interrupt();
         if (stallWatch != null) stallWatch.interrupt();
+        if (indexUpkeep != null) indexUpkeep.interrupt();   // the search index's upkeep: told to end, never waited for (it also does nothing for a library given up)
         gaveUpLine = endLine;
         Thread t = new Thread(() -> {
             long now = System.currentTimeMillis(), until = now + GIVE_UP_WAIT_MS, earliest = now + GIVE_UP_LEAST_MS;
@@ -927,7 +959,7 @@ public final class LibrarianDaemon {
      */
     private static final Map<String, Route> V1 = new LinkedHashMap<>();
     static {
-        V1.put("ask", LibraryProtocol::ask); V1.put("search", LibraryProtocol::search); V1.put("get", LibraryProtocol::get); V1.put("read", LibraryProtocol::read);
+        V1.put("ask", LibraryProtocol::ask); V1.put("search", LibraryProtocol::search); V1.put("reports", LibraryProtocol::reports); V1.put("get", LibraryProtocol::get); V1.put("read", LibraryProtocol::read);
         V1.put("established", LibraryProtocol::established); V1.put("submit", LibraryProtocol::submit); V1.put("add", LibraryProtocol::add); V1.put("translate", LibraryProtocol::translate); V1.put("absorb", LibraryProtocol::absorb);
         V1.put("survey", LibraryProtocol::survey); V1.put("repo", LibraryProtocol::repo); V1.put("items", LibraryProtocol::items); V1.put("check", LibraryProtocol::check);
         V1.put("reading", LibraryProtocol::reading); V1.put("questions", LibraryProtocol::questions); V1.put("bookmarks", LibraryProtocol::bookmarks); V1.put("meeting", LibraryProtocol::meeting);
@@ -1168,8 +1200,8 @@ public final class LibrarianDaemon {
             if (path.startsWith("/v1/jobs/") && "POST".equals(method)) {
                 // job control by route: the op and the id go to library_job; the daemon then picks up a run the answer queued
                 String id = path.substring("/v1/jobs/".length()).strip();
-                if (id.isEmpty()) { Patrons.check(store, patron, Patrons.Level.read); throw ProtocolError.notFound("A run is controlled by its id, such as POST /v1/jobs/J-0001 with op stop, pause, resume, choose, allow or decline."); }
-                if (body.path("op").asText("").isBlank()) throw ProtocolError.invalidArgs("Say what to do with the run: op is stop, pause, resume, choose, allow or decline.");
+                if (id.isEmpty()) { Patrons.check(store, patron, Patrons.Level.read); throw ProtocolError.notFound("A run is controlled by its id, such as POST /v1/jobs/J-0001 with op stop, pause, resume, choose, allow or decline, or take_up to resume a run that failed or was stopped."); }
+                if (body.path("op").asText("").isBlank()) throw ProtocolError.invalidArgs("Say what to do with the run: op is stop, pause, resume, choose, allow or decline, or take_up to resume a run that failed or was stopped.");
                 body.put("job_id", id);
                 out = p.job(body);
                 jobs.pickUp();
@@ -1188,6 +1220,7 @@ public final class LibrarianDaemon {
                 ObjectNode a = M.createObjectNode();
                 if (q.get("limit") != null) a.put("limit", Integer.parseInt(q.get("limit")));
                 if (q.get("cursor") != null) a.put("cursor", q.get("cursor"));
+                if (q.get("kind") != null) a.put("kind", q.get("kind"));
                 a.set("patron", patronNode(patron));
                 ObjectNode r = p.job(a);
                 r.put("running", jobs.current() == null ? "" : jobs.current());

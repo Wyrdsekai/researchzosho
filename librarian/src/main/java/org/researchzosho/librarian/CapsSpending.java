@@ -3,6 +3,7 @@ package org.researchzosho.librarian;
 import java.io.IOException;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -60,10 +61,35 @@ final class CapsSpending implements Spending {
         long ceiling = left;
         if (job && caps.get(Caps.JOB_DOLLARS) >= 0) ceiling = ceiling < 0 ? caps.get(Caps.JOB_DOLLARS) : Math.min(ceiling, caps.get(Caps.JOB_DOLLARS));
         long minutes = job ? caps.get(Caps.JOB_MINUTES) : -1;
-        String said = use.estimateMicros() > 0 && left >= 0
-                ? Pages.t("About {0} on {1}; {2} left this month.", Caps.dollars(use.estimateMicros()), use.entry(), Caps.dollars(left)) : "";
+        String said = use.estimateMicros() > 0 ? beforeSaid(use.estimateMicros(), use.entry(), monthCap, left, job ? caps.get(Caps.JOB_DOLLARS) : -1) : "";
         return new Answer(true, said, ceiling, minutes);
     }
+
+    static final String LEFT_MONTH = "Left this month: {0} of {1}.";
+    static final String JOB_MOST = "One run may spend at most {0}.";
+
+    /**
+     * What a person is told before a use starts (0.8.5): what it is expected to cost, what is left of the account's month and the most one
+     * run may spend, and when the expectation is more than either, that it stops at the cap with its work kept. Nothing of the caps when
+     * the account has none.
+     */
+    static String beforeSaid(long estimate, String entry, long monthCap, long left, long jobCap) {
+        List<String> lines = new ArrayList<>();
+        lines.add(Pages.t(Holds.BEFORE_EXPECT, Caps.dollars(estimate), entry));
+        // what is left is rounded down, as every cap sentence rounds it: the figure never reads as room that is not there
+        if (monthCap >= 0) lines.add(Pages.t(LEFT_MONTH, Caps.dollarsDown(Math.max(0, left)), Caps.dollars(monthCap)));
+        if (jobCap >= 0) lines.add(Pages.t(JOB_MOST, Caps.dollars(jobCap)));
+        long room = monthCap >= 0 && jobCap >= 0 ? Math.min(left, jobCap) : monthCap >= 0 ? left : jobCap;
+        // one step's least most against what is left: the gate holds each step's most, so with less left the run does not start
+        ModelEntries.Entry e = ModelEntries.get(entry);
+        long floor = e == null || e.prices() == null ? 0 : Holds.stepFloor(e);
+        if (room >= 0 && floor > 0 && Math.max(0, room) < floor) lines.add(Pages.t(Holds.BEFORE_NO_START, Caps.dollarsUp(floor), Caps.dollarsDown(Math.max(0, room)), Pages.t(THIS_ACCOUNT)));
+        else if (room >= 0 && estimate > room) lines.add(Pages.t(Holds.BEFORE_OVER));
+        return String.join(" ", lines);
+    }
+
+    /** The cap a service's sentence names: the account's. */
+    static final String THIS_ACCOUNT = "this account";
 
     /** The first day of next month, as the person's language writes a day (1 Dec, 12月1日, 1. Dez.). */
     static String nextMonth() { return Chrome.now().dayTime(LocalDate.now(ZoneId.systemDefault()).withDayOfMonth(1).plusMonths(1).toString()); }

@@ -24,9 +24,11 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -68,10 +70,14 @@ public final class CareerFind {
     /** The setting for the searches through Exa one career search may make (career_exa). */
     public static final String EXA_KEY = "RESEARCHZOSHO_CAREER_EXA";
     /**
-     * How many searches through Exa one career search may make, when an Exa key is set: one for each title searched, three at most unless
-     * set (0 turns them off; at $0.007 a search three cost two cents). The nightly watch makes none.
+     * How many searches through Exa one career search may make, when an Exa key is set (0.8.5): four unless set, 0 turns them off. One a
+     * title searched, and for a person who takes on site or remote one of each a title, in {@link #exaQueries}' order. In the trial of
+     * 2026-11-27 the fourth search, that person's second title remote, gave 1.75 employers with a fitting opening not found before; the
+     * fifth and sixth gave none. At $0.022 a search (25 results, Exa's price on 2026-11-27) four cost under nine cents. The nightly watch
+     * makes none.
      */
-    static int exaSearches() { return Math.max(0, Math.min(10, Config.getInt(EXA_KEY, CareerSources.SEARCH_TITLES))); }
+    static int exaSearches() { return Math.max(0, Math.min(10, Config.getInt(EXA_KEY, EXA_SEARCHES))); }
+    static final int EXA_SEARCHES = 4;
     /** At most this many openings from one company are read before a further one from any. */
     static final int PER_COMPANY = 3;
     /** The most companies the model proposes in one search: it cannot know who is hiring, and asked for more it names the famous. */
@@ -150,6 +156,8 @@ public final class CareerFind {
         for (ObjectNode o : all.values()) {
             List<String> m = CareerCut.mentions(texts.getOrDefault(o.path("id").asText(), ""), keepOut);
             if (m.isEmpty()) o.remove("mentions"); else { ArrayNode a = o.putArray("mentions"); m.forEach(a::add); }
+            List<String> rc = CareerCut.remoteCountriesIn(texts.getOrDefault(o.path("id").asText(), ""));   // where its own words say its remote work is (0.8.5)
+            if (rc.isEmpty()) o.remove("remote_countries"); else { ArrayNode a = o.putArray("remote_countries"); rc.forEach(a::add); }
         }
     }
 
@@ -159,6 +167,7 @@ public final class CareerFind {
     static void saveAll(LibraryStore store, Career.Seeker s, Map<String, ObjectNode> all, Map<String, String> texts) throws IOException {
         List<String> keepOut = CareerSearch.keepOut(store, s);
         remention(all, texts, keepOut);
+        CareerPlacing.place(store, s, all, CareerPlacing.LOOKUPS_MOST);   // a remote opening's town placed in its country, kept with it (0.8.5)
         saveTexts(store, s, texts);
         saveOpenings(store, s, all, mentionsBasis(keepOut));
     }
@@ -191,6 +200,8 @@ public final class CareerFind {
                 ObjectNode was = all.get(o.id()), j = json(o);
                 if (was != null) j.put("first_seen", was.path("first_seen").asText(today)).put("first_seen_at", was.path("first_seen_at").asText(""));
                 else j.put("first_seen", today).put("first_seen_at", now);
+                if (was != null && !was.path("posted").asText("").isEmpty() && was.path("posted_note").asText("").isEmpty() && (o.posted().isBlank() || o.postedNote().equals("about")))
+                    j.put("posted", was.path("posted").asText()).put("posted_note", "");   // the day a record said stands over a day counted back from "5 days ago" (0.8.5)
                 j.put("last_seen", today).put("listed", listed);
                 all.put(o.id(), j);
             }
@@ -220,16 +231,18 @@ public final class CareerFind {
     }
 
     /**
-     * The most paid searches one career search makes (0.8.4): the search by site's, the lists' of employers, the research of a decided
-     * field's (once a month), the look-ups' of employers, and Exa's when its key is set: 9, 8, 10, 20 and 3. Each part holds to its own
-     * most; this is their sum, held to as a whole too.
+     * The most paid searches one career search makes (0.8.5): the search by site's, the lists' of employers, the look-ups' of employers,
+     * and Exa's when its key is set: 9, 8 and 20, and career_exa (4 unless set). Each part holds to its own most; this is their sum, held
+     * to as a whole too. The research of a decided field is a run of its own and holds to its own most (CareerEmployers.PAID_MOST, once a month).
      */
-    static int paidMost() { return CareerSources.discoverQueries() + CareerTargets.SEARCHES + CareerEmployers.PAID_MOST + CareerLookups.PAID_MOST + (ExaSearchTool.keySet() ? exaSearches() : 0); }
+    static int paidMost() { return CareerSources.discoverQueries() + CareerTargets.SEARCHES + CareerLookups.PAID_MOST + (ExaSearchTool.keySet() ? exaSearches() : 0); }
 
     private static String search(LibraryStore store, Career.Seeker s, Progress progress, BooleanSupplier stop, String vary, SearchTally.Work searches, CareerLookups.Run lookups) throws IOException {
         String today = LocalDate.now().toString();
         CareerSources.forgetNotes();   // what the web search says of a paid engine it passed over, said once in the summary
         SAID.remove();
+        BY_SITE.remove();
+        FIELD.remove();
         CareerVariation.Variation var = null;
         if (vary != null && !vary.isBlank()) {
             progress.at("Reading what you said for this search");
@@ -238,8 +251,9 @@ public final class CareerFind {
             for (String n : var.named()) CareerSearch.addCompany(store, s, n, "what you said for this search");
         }
         readFirst(store, s, progress);
-        progress.at("Making the cut from what you want");
+        progress.at("Making the filter from what you want");
         Cut cut = var == null ? CareerCut.current(store, s) : CareerCut.make(store, s, var.wants(), var.keepOut(), "this search", false);
+        String fellBack = var == null ? CareerCut.FELL_BACK.get() : "";   // the model gave no new cut: the summary says first which one this search used (0.8.5)
         progress.at("Drawing how seats are filled for you");
         CareerShape.Shape shape = CareerShape.current(store, s);   // how seats for this work in this place are filled: what the search reads and what it skips
         Career.log(store, s, CareerShape.logLine(shape));
@@ -276,27 +290,18 @@ public final class CareerFind {
                 if (stop.getAsBoolean()) return null;
                 String name = c.path("name").asText();
                 progress.at("Reading the openings of " + name + (c.has("feed") ? " on " + c.path("feed").path("system").asText("its board") : ", looking for its careers page first") + "; " + done.get() + " of " + look.size() + " employers done");
-                CareerSources.WANTED.set(wanted);
-                Found f;
-                try { f = readCompany(c, cut, towns); } finally { CareerSources.WANTED.remove(); }
-                sizeOf(store, c, f, today);
-                synchronized (c) {
-                    c.put("read_at", today).put("openings", f.openings().size()).put("note", f.note());
-                    stillListed(c, f);
-                    if (f.feed() != null) c.putObject("feed").put("kind", f.feed().kind()).put("token", f.feed().token()).put("how", f.feed().how()).put("system", f.feed().system());
-                    else c.remove("feed");
-                }
-                merge(all, texts, f.openings(), name, f.feed() != null && f.note().isEmpty(), today);
-                if (c.has("posting")) merge(all, texts, List.of(of((ObjectNode) c.get("posting"))), name, false, today);   // the posting a portfolio board gave, read from its page
+                readOne(store, c, cut, towns, wanted, all, texts, today);
                 progress.at("Reading the companies' openings, " + done.incrementAndGet() + " of " + look.size() + " done");
                 return null;
             }));
             for (Future<?> f : fs) { try { f.get(); } catch (Exception e) { /* one company's failure is its own note, never the search's */ } }
         } finally { pool.shutdownNow(); }
+        String fieldSaid = fieldAtEnd(store, s, list, cut, all, texts, progress, stop);   // the field's research this search filed: its employers now, when it ended meanwhile; else where it stands
+        if (!fieldSaid.isEmpty()) { Career.log(store, s, fieldSaid); SAID.get().add(fieldSaid); }
         int past = CareerSources.EXTRA_READS_MAX - Math.max(0, wanted.reads().get());
         if (past > 0) Career.log(store, s, "The search read " + past + (past == 1 ? " posting's own page" : " postings' own pages") + " past their boards' lists, for the places of a row in several or a posting's day, "
                 + "each for an opening whose title can be shown; it reads at most " + CareerSources.EXTRA_READS_MAX + " in a search.");
-        String later = laterLine(wanted);
+        String later = laterLine(wanted, list);
         if (!later.isEmpty()) { Career.log(store, s, later); SAID.get().add(later); }
         saveCompanies(store, s, list);
         try {   // what the cards and the sites said of the companies of the place goes back to their record, and those are read again with it
@@ -322,17 +327,151 @@ public final class CareerFind {
         saveAll(store, s, all, texts);
         try { scoreSources(store, s, list, cut); } catch (RuntimeException e) { Career.log(store, s, "The sources' score could not be kept: " + e.getMessage()); }
         View v = view(store, s, cut, var == null ? null : var.keepOut());   // by this run's cut: the standing one, or the one made for this search
+        List<String> kinds = CareerKind.readKeepOuts(store, s);   // what each keep-out is; a kind of employer is read against what the employers say of themselves
+        if (!kinds.isEmpty() && !stop.getAsBoolean() && CareerKind.tell(store, s, v, kinds, all, texts, progress, stop) > 0) v = view(store, s, cut, var == null ? null : var.keepOut());
         int cards = stop.getAsBoolean() ? 0 : CareerCompany.fileForPassing(store, s, v, "person");
         if (cards > 0) progress.at("Filed " + cards + (cards == 1 ? " company card" : " company cards") + ", research runs that follow this one");
         int read = stop.getAsBoolean() ? 0 : readSome(store, s, v, readingsMax(), progress, stop);
         v = view(store, s, cut, var == null ? null : var.keepOut());
-        snapshot(store, s, v, cut, var == null ? "" : var.words());
-        String why = whyLine(CareerSources.notesSoFar(), searches.calls().values().stream().mapToInt(Integer::intValue).sum(), searches.paid(), WebSearchTool.paidSet());   // one closing statement: the look-ups' count of the searches, then why that engine
-        String said = summary(v, look.size(), hn, usa, read) + (known > 0 ? " The public records give " + known + " employers of your place; the model read " + readCompanies + " of them against what you want this time." : "")
-                + (SAID.get().isEmpty() ? "" : " " + String.join(" ", SAID.get())) + " " + CareerLookups.line(searches, lookups) + (why.isEmpty() ? "" : " " + why);
+        ObjectNode spent = CareerLookups.record(searches, lookups);   // its web searches are all made by now: kept with the search's record, said in its report (0.8.5)
+        snapshot(store, s, v, cut, var == null ? "" : var.words(), spent);
+        String kindSaid = CareerKind.said(store, s, v);
+        String why = whyLine(CareerSources.notesSoFar(), searches.calls().values().stream().mapToInt(Integer::intValue).sum(), searches.paid(), WebSearchTool.paidSet());   // why the web searches went where they went, before what was paid
+        String town = CareerCut.townAsked(v.cut(), JOB.get() == null || JOB.get().isBlank() ? "researchzosho career" : "");   // a town of two countries' name, found wherever in the search: the search went on with it unplaced, and asks first (0.8.5)
+        String said = account((town + " " + fellBack).strip(), summary(v, look.size(), hn, usa, read), kindSaid, recordsSaid(known, readCompanies), SAID.get(), CareerLookups.line(spent), why);
         SAID.remove();
         Career.log(store, s, said);
         return said + (stop.getAsBoolean() ? " The search was stopped before it finished." : "");
+    }
+
+    /**
+     * Where each employer hires, by its key (0.8.5): the country nine in ten of its openings that name one name, when five or more do (CareerCut.hiresIn), from the
+     * openings read of it, gone ones aside; none for an employer whose openings say only "Remote" or name no country.
+     */
+    static Map<String, String> hiresIn(Iterable<ObjectNode> all) {
+        Map<String, List<String>> places = new HashMap<>();
+        for (ObjectNode j : all) {
+            if (!j.path("gone").asText("").isEmpty()) continue;
+            String listed = j.path("listed").asText("");
+            places.computeIfAbsent(CareerSearch.key(listed.isEmpty() ? j.path("company").asText("") : listed), k -> new ArrayList<>()).add(j.path("location").asText(""));
+        }
+        Map<String, String> out = new HashMap<>();
+        for (Map.Entry<String, List<String>> e : places.entrySet()) { String c = CareerCut.hiresIn(e.getValue()); if (!c.isEmpty()) out.put(e.getKey(), c); }
+        return out;
+    }
+
+    /** A town and a US state's code as a board writes a place: "Columbus, OH", "Columbus OH (+3)"; a town of one to three words. */
+    static final Pattern TOWN_STATE = Pattern.compile("^(\\p{L}[\\p{L}.']*(?:[ -]\\p{L}[\\p{L}.']*){0,2}),?\\s+([A-Z]{2})(?:\\s*\\(\\+\\d+\\))?$");
+
+    /** Each employer's towns in each US state, by its key, from the places of its openings, gone ones aside (0.8.5). */
+    static Map<String, Map<String, Set<String>>> townsIn(Iterable<ObjectNode> all) {
+        Map<String, Map<String, Set<String>>> out = new HashMap<>();
+        for (ObjectNode j : all) {
+            if (!j.path("gone").asText("").isEmpty()) continue;
+            String listed = j.path("listed").asText(""), k = CareerSearch.key(listed.isEmpty() ? j.path("company").asText("") : listed);
+            for (String part : j.path("location").asText("").split(";")) {
+                Matcher m = TOWN_STATE.matcher(part.strip());
+                if (m.matches() && CareerPortals.US_STATES.containsKey(m.group(2))) out.computeIfAbsent(k, x -> new HashMap<>()).computeIfAbsent(m.group(2), x -> new LinkedHashSet<>()).add(m.group(1).strip());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * An office named by the employer's own name for it, read as its town (0.8.5): "Norwood Ops Cols C Oh" at an employer whose openings name
+     * Columbus, Cleveland, Akron and Cincinnati in Ohio is "Norwood Ops Cols C Oh (Columbus, OH)". A part of the place that ends in a US state's
+     * code, in any case, and names none of the employer's towns there nor a town of its own before a comma, takes the one town of them a
+     * word of it abbreviates (three letters or more and shorter than the town's name, the first the same, the rest in order); with none or
+     * several, it stays as it is.
+     */
+    static Opening officeTown(Opening o, Map<String, Set<String>> byState) {
+        if (o.location().isBlank() || byState.isEmpty()) return o;
+        List<String> parts = new ArrayList<>();
+        boolean changed = false;
+        for (String part : o.location().split(";")) {
+            String p = part.strip(), more = "";
+            Matcher plus = Pattern.compile("\\s*\\(\\+\\d+\\)$").matcher(p);
+            if (plus.find()) { more = p.substring(plus.start()); p = p.substring(0, plus.start()); }
+            String[] w = p.split("\\s+");
+            String st = w[w.length - 1].toUpperCase(Locale.ROOT);
+            boolean named = w.length > 1 && w[w.length - 2].endsWith(",");   // "Muskegon, Mi": the part names its own town
+            Set<String> towns = w.length < 2 || named || !w[w.length - 1].matches("\\p{L}{2}") ? null : byState.get(st);
+            String found = null;
+            int n = 0;
+            String core = p;
+            if (towns != null && towns.stream().noneMatch(t -> CareerCut.has(core, t)))
+                for (String t : towns) for (int i = 0; i < w.length - 1; i++) if (w[i].length() >= 3 && w[i].matches("\\p{L}+") && w[i].length() < t.split("[ -]")[0].length() && CareerSystems.abbreviates(w[i], t)) { found = t; n++; break; }
+            if (n == 1) { parts.add(p + " (" + found + ", " + st + ")" + more); changed = true; }
+            else parts.add(part.strip());
+        }
+        return changed ? o.withLocation(String.join("; ", parts)) : o;
+    }
+
+    /**
+     * An opening as the judge reads it (0.8.5): one that says only "Remote" takes where it hires, when its own words name the country of
+     * its remote work, else when its employer's other openings do: "Remote (hires in United States)". A remote seeker in that country
+     * then has it among the fits, one elsewhere among the near misses; with nothing to say where, it is a near miss as before.
+     */
+    static Opening placed(ObjectNode j, Map<String, String> hires) {
+        Opening o = of(j);
+        if (!(o.remote() || CareerSources.remote(o.location()))) return o;
+        if (!CareerCut.bareRemote(o.location()))   // a town and no country: the country it was placed in when it was read, "Paris (France)" (0.8.5)
+            return j.path("country").asText("").isEmpty() || !CareerCut.namesNoCountry(o.location()) ? o : o.withLocation(CareerPlacing.withCountry(o.location(), j.path("country").asText()));
+        List<String> own = new ArrayList<>();
+        for (JsonNode c : j.path("remote_countries")) own.add(c.asText());
+        String listed = j.path("listed").asText("");
+        String where = !own.isEmpty() ? String.join(" or ", own) : hires.getOrDefault(CareerSearch.key(listed.isEmpty() ? o.company() : listed), "");
+        return where.isEmpty() ? o : o.withLocation((o.location().isBlank() ? "Remote" : o.location().strip()) + " (hires in " + where + ")");
+    }
+
+    /**
+     * The employers a list kept under a name made from their board's identifier, "F3e1d2c4 a5b6 4c7d 8e9f 0a1b2c3d4e5f" (0.8.5): named
+     * again as the board's own answer names them, their openings with them, and the log says so; one its board does not name keeps its
+     * name until a search finds one. A Workday employer kept under one posting's legal entity in a country ("Acme UK Limited" at the board
+     * "acme") is named as its board, Acme, the same way (0.8.5, CareerSystems.inCountry).
+     */
+    static void namedAgain(LibraryStore store, Career.Seeker s, List<ObjectNode> cs) throws IOException {
+        Map<String, String> renamed = new LinkedHashMap<>();
+        for (ObjectNode c : cs) {
+            String old = c.path("name").asText("");
+            if (c.path("feed").path("kind").asText("").equals("workday") && c.path("by").asText("").equals("library")) {   // a posting's legal entity in a country, kept as the employer by an earlier version: its employer (0.8.5)
+                String n = CareerSystems.organisation(old, c.path("feed").path("token").asText("").split("/")[0]);   // its internal code first (0.8.5), or its entity in a country
+                if (!n.isBlank() && !n.equals(old)) { c.put("name", n); renamed.put(old, n); continue; }
+            }
+            if (!CareerSystems.identifierName(old) || !c.path("feed").isObject()) continue;
+            String n = CareerSources.boardName(new CareerSources.Feed(c.path("feed").path("kind").asText(""), c.path("feed").path("token").asText(""), c.path("feed").path("how").asText("")));
+            if (n.isBlank() || CareerSystems.identifierName(n)) continue;
+            c.put("name", n.strip());
+            renamed.put(old, n.strip());
+        }
+        if (renamed.isEmpty()) return;
+        Kept k = kept(store, s);
+        for (ObjectNode o : k.all().values()) {
+            String listed = renamed.get(o.path("listed").asText("")), company = renamed.get(o.path("company").asText(""));
+            if (listed != null) o.put("listed", listed);
+            if (company != null) o.put("company", company);
+        }
+        saveOpenings(store, s, k.all(), k.mentionsBasis());
+        saveCompanies(store, s, cs);
+        List<String> names = new ArrayList<>(renamed.values());
+        Career.log(store, s, (names.size() == 1 ? "An employer on your list is now named as its hiring board names it: " : names.size() + " employers on your list are now named as their hiring boards name them: ") + Career.and(names) + ".");
+    }
+
+    /** One employer's openings read and kept on its record: its board, its size, the openings merged into the search's; for the search's readers and the field's research joining. */
+    static void readOne(LibraryStore store, ObjectNode c, Cut cut, List<String> towns, CareerSources.Wanted wanted, Map<String, ObjectNode> all, Map<String, String> texts, String today) {
+        String name = c.path("name").asText();
+        CareerSources.WANTED.set(wanted);
+        Found f;
+        try { f = readCompany(c, cut, towns); } finally { CareerSources.WANTED.remove(); }
+        sizeOf(store, c, f, today);
+        synchronized (c) {
+            c.put("read_at", today).put("openings", f.openings().size()).put("note", f.note());
+            stillListed(c, f);
+            if (f.feed() != null) c.putObject("feed").put("kind", f.feed().kind()).put("token", f.feed().token()).put("how", f.feed().how()).put("system", f.feed().system());
+            else c.remove("feed");
+        }
+        merge(all, texts, f.openings(), name, f.feed() != null && f.note().isEmpty(), today);
+        if (c.has("posting")) merge(all, texts, List.of(of((ObjectNode) c.get("posting"))), name, false, today);   // the posting a portfolio board gave, read from its page
     }
 
     /** The keep-outs with the person's current employers added, those they did not name themselves, so every source's names and every opening are judged against them as against a keep-out. */
@@ -355,26 +494,43 @@ public final class CareerFind {
         if (noReading && Career.reading(store, s).isBlank()) return false;
         Career.wants(store, s);
         Career.log(store, s, (noReading ? "The search wrote the reading of your working life first, since none was written yet, and drafted what you want from it" : "The search drafted what you want from the reading first")
-                + ": the guesses it runs on until you decide. Decide the topics on your page, or answer the reading's questions, and the next search cuts by them.");
+                + ": the guesses it runs on until you decide. Decide the topics on your page, or answer the reading's questions, and the next search goes by them.");
         return true;
     }
 
     /** A company's openings: from the feed an earlier search found, when it still answers; else found again through a search for its careers page. */
-    /** How long a search takes, as measured on 2026-11-27 (seeker 34, free engine): about eleven minutes, the field's research besides (0.8.4). */
-    static final String TAKES = "It takes about ten to fifteen minutes; the first search in a month for the field you decided also researches that field's employers, about eight minutes more, longer when the model is busy.";
+    /**
+     * How long a search takes, as measured on 2026-11-27 (free engine): about five to ten minutes of its own; the research of a decided
+     * field, which until 0.8.4 it waited for, runs as a run of its own beside it (CareerEmployers.TAKES).
+     */
+    static final String TAKES = "It takes about five to ten minutes. The first search in a month for a field you decided also starts the research of that field's employers, a run of its own of "
+            + CareerEmployers.TAKES + "; the search does not wait for it, and its employers join your list when it ends.";
 
     static Found readCompany(ObjectNode c, Cut cut) { return readCompany(c, cut, towns(cut, List.of())); }
 
     /**
-     * What a search says of the hiring systems that asked the library to come back later (0.8.4): "Workable asked the library to come
-     * back later, so the employers on it keep their boards and are read at the next search; the search did not wait for it." "" when none did.
+     * What a search says of the sites that asked the library to come back later (0.8.4): "Workable asked the library to come back later,
+     * so the employers on it keep their boards and are read at the next search; the search waited at most a minute for it in all." A site
+     * that is not a hiring system is named as one (0.8.5): "The site companies-directory.example, which is not a hiring system, asked the
+     * same; the search went on without it this time." The employers whose board is not known yet for it (NOT_KNOWN_YET) are counted.
+     * "" when none did.
      */
-    static String laterLine(CareerSources.Wanted w) {
-        Set<String> systems = new LinkedHashSet<>();
-        for (String h : w.laterSites().keySet()) { CareerSources.Site site = CareerSources.siteOf("https://" + h + "/"); systems.add(site != null ? site.system() : h); }
-        if (systems.isEmpty()) return "";
-        return Career.and(new ArrayList<>(systems)) + " asked the library to come back later, so the employers on " + (systems.size() == 1 ? "it" : "them")
-                + " keep their boards and are read at the next search; the search waited at most a minute for " + (systems.size() == 1 ? "it" : "them") + " in all.";
+    static String laterLine(CareerSources.Wanted w, List<ObjectNode> list) {
+        Set<String> systems = new LinkedHashSet<>(), others = new LinkedHashSet<>();
+        for (String h : w.laterSites().keySet()) { CareerSources.Site site = CareerSources.siteOf("https://" + h + "/"); if (site != null) systems.add(site.system()); else others.add(h); }
+        int unknown = 0;
+        for (ObjectNode c : list) if (CareerSources.NOT_KNOWN_YET.equals(c.path("note").asText(""))) unknown++;
+        List<String> said = new ArrayList<>();
+        if (!systems.isEmpty()) {
+            String it = systems.size() == 1 ? "it" : "them";
+            said.add(Career.and(new ArrayList<>(systems)) + " asked the library to come back later, so the employers on " + it + " keep their boards and are read at the next search"
+                    + (unknown == 0 ? "" : ", and the next search looks again for the boards of " + (unknown == 1 ? "1 employer" : unknown + " employers") + " that may be on " + it)
+                    + "; the search waited at most a minute for " + it + " in all.");
+        }
+        if (!others.isEmpty())
+            said.add((others.size() == 1 ? "The site " : "The sites ") + Career.and(new ArrayList<>(others)) + (others.size() == 1 ? ", which is not a hiring system, asked " : ", which are not hiring systems, asked ")
+                    + (systems.isEmpty() ? "the library to come back later" : "the same") + "; the search went on without " + (others.size() == 1 ? "it" : "them") + " this time.");
+        return String.join(" ", said);
     }
 
     /**
@@ -384,7 +540,7 @@ public final class CareerFind {
      */
     static CareerSources.Wanted wanted(Cut cut, List<String> keepOut) {
         Cut places = new Cut(List.of(), List.of(), List.of(), List.of(), cut.places(), cut.remote(), cut.remoteWhere(), List.of(), List.of(), 0, 0, cut.by(), cut.at(), cut.basis(),
-                cut.nearby(), cut.nearKm(), List.of(), List.of(), cut.placeGuess());
+                cut.nearby(), cut.nearKm(), List.of(), List.of(), cut.placeGuess(), cut.around(), cut.townsAt());
         return new CareerSources.Wanted(
                 title -> CareerCut.judge(cut, CareerSources.opening("", title, "", false, "about:" + title, "", "", "", "", "", ""), keepOut, List.of()).passes(),
                 place -> CareerCut.judge(places, CareerSources.opening("", "", place, CareerSources.remote(place), "about:" + place, "", "", "", "", "", ""), List.of(), List.of()).passes(),
@@ -441,6 +597,10 @@ public final class CareerFind {
     static void sizeOf(LibraryStore store, ObjectNode c, Found f, String today) {
         String name = c.path("name").asText(), as = CareerLookups.nameOf(name, f.feed());   // what is kept of it: under its name, or under its board's other spelling
         if (f.feed() != null && (f.note() == null || f.note().isEmpty())) CareerLookups.boardSeen(as, f.feed());
+        String had = c.path("site").asText("");
+        if (!had.isEmpty() && !had.equals(CareerSize.ownSite(name, had))) synchronized (c) {   // a site kept before 2026-11-27 as a whole address, or the page of a list: its host, or none
+            if (CareerSize.ownSite(name, had).isEmpty()) c.remove("site"); else c.put("site", CareerSize.ownSite(name, had));
+        }
         if (c.path("site").asText("").isEmpty() && f.feed() != null) {
             String kept = CareerLookups.site(as), site;   // the website confirmed for this employer lately; "-" when none was
             if (!kept.isEmpty()) { site = kept.equals("-") ? "" : kept; CareerLookups.fromKept(); }
@@ -476,8 +636,15 @@ public final class CareerFind {
     static boolean monthOld(String day) { try { return LocalDate.parse(day).isBefore(LocalDate.now().minusDays(30)); } catch (Exception e) { return true; } }
 
     /** What the library knows of a company on the list, for the cut: its size and its board's opening count. */
-    static CareerCut.Company companyOf(ObjectNode c) {
-        if (c == null) return null;
+    static CareerCut.Company companyOf(ObjectNode c) { return companyOf(c, null, List.of()); }
+
+    /** As above, with what the model read of the employer's own words against the kinds of employer the person rules out; a company they keep is never kept out for its kind. */
+    static CareerCut.Company companyOf(ObjectNode c, ObjectNode employer, List<String> kinds) {
+        if (c == null) return employer == null || kinds.isEmpty() ? null : new CareerCut.Company(null, 0, CareerKind.ruledOut(employer, kinds), CareerKind.does(employer));
+        if (!kinds.isEmpty() && !c.path("state").asText("").equals("kept")) {
+            CareerCut.Company plain = companyOf(c, null, List.of());
+            return new CareerCut.Company(plain.people(), plain.openings(), CareerKind.ruledOut(employer, kinds), CareerKind.does(employer));
+        }
         CareerSize.People p = c.has("people") ? new CareerSize.People(c.path("people").path("low").asInt(), c.path("people").path("high").asInt(), c.path("people").path("source").asText(""), c.path("people").path("at").asText("")) : null;
         return new CareerCut.Company(p, c.has("feed") ? c.path("openings").asInt(0) : 0);
     }
@@ -502,6 +669,7 @@ public final class CareerFind {
      */
     static List<ObjectNode> companyList(LibraryStore store, Career.Seeker s, Cut cut, CareerShape.Shape shape, Progress progress, BooleanSupplier stop, CareerVariation.Variation var, boolean research) throws IOException {
         List<ObjectNode> was = companies(store, s), out = new ArrayList<>();
+        namedAgain(store, s, was);   // an employer kept under its board's identifier by an earlier version: named as its board names it (0.8.5)
         List<String> now = Career.currentEmployers(store, s);   // where the person works now: not an employer to look at, whatever names it, unless they name it themselves
         Set<String> named = new HashSet<>();
         for (ObjectNode c : was) if (c.path("by").asText("").equals("you")) named.add(CareerSearch.key(c.path("name").asText()));
@@ -549,14 +717,18 @@ public final class CareerFind {
         long looked = out.stream().filter(CareerFind::lookedAt).count();
         int room = (int) Math.max(0, companiesMax() - looked);
         // the search by site and Exa look for the very titles the person wants, the best evidence the list has: each keeps a part of the list
-        // of its own, a third and a sixth of it (20 and 10 of 60), which the sources before them cannot take; what one leaves goes on (0.8.4)
+        // of its own, a third and a sixth of it (20 and 10 of 60), which the sources before them cannot take; what one leaves goes on (0.8.4).
+        // A find whose posting fits takes no share: it joins whatever its pass has used, out of the room the later sources would have had (0.8.5)
         boolean exaOn = research && exaSearches() > 0 && ExaSearchTool.keySet();
         int siteOwn = shape.posted() ? Math.min(companiesMax() / 3, room) : 0;
         int exaOwn = shape.posted() && exaOn ? Math.min(companiesMax() / 6, room - siteOwn) : 0;
         room -= siteOwn + exaOwn;
         Set<String> listed = new HashSet<>(), feeds = new HashSet<>();
         for (ObjectNode c : out) { listed.add(CareerSearch.key(c.path("name").asText())); if (c.has("feed")) feeds.add(c.path("feed").path("kind").asText() + ":" + c.path("feed").path("token").asText()); }
-        Predicate<String> titleOk = title -> CareerCut.judge(cut, CareerSources.opening("", title, "", false, "about:" + title, "", "", "", "", "", ""), keepOut, List.of()).passes();
+        Predicate<String> titleOk = titleOk(cut, keepOut);
+        Cut judged = CareerCut.withRemoteHome(store, s, cut);   // as the page judges a posting: remote work with no place named for it is in the person's own country
+        Predicate<CareerSources.Discovered> fits = d -> fits(judged, keepOut, d);
+        String[] fieldWant = {"", ""};   // the field the person decided and the role, for its research's employers
         if (room > 0) {   // the employers listed where such employers are listed for this seeker: the library's sources for the field, place and occupation, and the pages the model's searches find
             try {
                 Map<String, CareerCompanies.Want> wants = var == null ? CareerCompanies.wantsOf(store, s) : CareerCompanies.wantsOf(var.wants());
@@ -565,18 +737,7 @@ public final class CareerFind {
                 String occupation = role != null && role.decided() ? role.text() : !latest.isEmpty() ? latest : !cut.titles().isEmpty() ? String.join(" ", cut.titles()) : String.join(" ", cut.preferTitles());   // what they decided, else the record's latest title as a phrase, else the cut's words, else its guess; never a question
                 String employerKind = kind != null && kind.decided() ? kind.text() : "";
                 String field = domain != null && domain.decided() ? domain.text() : "";   // the area they decided to work in names the employers to look for, beside the occupation
-                if (research && !field.isEmpty() && !stop.getAsBoolean()) {   // the employers in that field, by the library's own research, in a person's own search run: the run that answers every question; each checked by its hiring page below
-                    String placeFor = CareerTargets.placeWords(cut).isEmpty() ? Career.location(store, s) : CareerTargets.placeWords(cut);
-                    for (CareerEmployers.Named n : CareerEmployers.find(store, s, field, occupation, placeFor, progress, stop)) {
-                        String k = CareerSearch.key(n.name());
-                        if (k.isEmpty() || listed.contains(k) || keptOut(n.name(), keepOut)) continue;
-                        ObjectNode c = byKey.containsKey(k) ? byKey.get(k) : M.createObjectNode().put("name", n.name()).put("first_listed", LocalDate.now().toString());
-                        c.put("by", "library").put("from", "research").put("state", "").put("why", "Named by the library's research of the employers in the field of " + field + (n.where().isEmpty() ? "" : ", " + n.where()) + (n.why().isEmpty() ? "" : ": " + n.why()) + ".");
-                        if (!n.site().isEmpty() && c.path("site").asText("").isEmpty()) c.put("site", n.site());
-                        listed.add(k); out.add(c);
-                        if (--room == 0) break;
-                    }
-                }
+                fieldWant[0] = field; fieldWant[1] = occupation;   // the employers in that field come last of the library's own sources, below
                 if (room > 0) {
                 CareerTargets.Found tf = CareerTargets.find(store, s, cut, occupation, employerKind, field, Career.location(store, s), Math.max(1, room / 3), () -> false);
                 for (String note : tf.notes()) Career.log(store, s, "Where such employers are listed: " + note + ".");
@@ -640,21 +801,32 @@ public final class CareerFind {
             List<String> terms = titles.isEmpty() ? searchTerms(cut) : quoted(titles);
             List<List<CareerSources.Site>> groups = CareerSources.siteGroups(CareerSources.SITES);
             Predicate<CareerSources.Discovered> live = d -> CareerSources.stillListed(d, cut.titles());
-            int[] made = new int[2];
-            int found = 0, later = 0;
-            for (CareerSources.Discovered d : CareerSources.discover(terms, searchPlaces(cut), share, titleOk, live, made)) {
-                if (!listHiring(d, "found in a search of the hiring sites", "search", listed, feeds, keepOut, byKey, out)) continue;
+            Predicate<CareerSources.Discovered> inPlace = d -> { CareerSources.Opening o = CareerSources.foundRow(d, cut.titles()); return o == null || CareerCut.judge(cut, o, keepOut, List.of()).passes(); };   // a posting found without the place words, judged by the cut once its board is read
+            int[] made = new int[6];
+            int found = 0, later = 0, already = 0;
+            for (CareerSources.Discovered d : CareerSources.discover(terms, searchPlaces(cut), share, titleOk, live, inPlace, fits, made)) {
+                boolean onList = listed.contains(CareerSearch.key(d.company())) || d.feed() != null && feeds.contains(d.feed().label());
+                if (!listHiring(d, "found in a search of the hiring sites", "search", listed, feeds, keepOut, byKey, out)) { if (onList) already++; continue; }
                 found++;
                 if (!d.checked()) later++;
-                if (found == share) break;
             }
             room = Math.max(0, room - Math.max(0, found - siteOwn)) + Math.max(0, siteOwn - found);   // what it took beyond its own part, and what it left of it
             boolean unanswered = made[0] > 0 && made[1] == made[0];   // every search by site went unanswered: not made, not one that found nothing
+            boolean allFree = made[0] > made[1] && made[4] == made[0] - made[1];   // the free engine answered every search that was answered (0.8.5)
+            boolean left = !unanswered && allFree && made[2] == 0;   // and none of its answers held a page of a hiring site
+            boolean keyed = CareerSources.PAID_SET.getAsBoolean();   // the advice to set a key is for a person who has none (0.8.5)
+            BY_SITE.set(M.createObjectNode().put("searches", made[0]).put("unanswered", made[1]).put("on_sites", made[2]).put("asked_again", made[3]).put("free", made[4]).put("paid_none", made[5]).put("keyed", keyed).put("employers", found)
+                    .put("state", unanswered ? "unanswered" : left ? "left" : found == 0 ? "none" : "found"));
             if (found == 0) SAID.get().add(unanswered ? "The hiring sites could not be searched this time: no search engine answered."
+                    : left ? (keyed ? LEFT_SITES_KEYED : LEFT_SITES)
+                    : already > 0 ? "The search of the hiring sites for the titles you want found no new employer this time: the " + (already == 1 ? "one it found is" : already + " it found are") + " on your list already."
                     : "The search of the hiring sites for the titles you want gave no employer this time.");
+            if (found == 0 && !unanswered && !left && allFree && !keyed) SAID.get().add(FREE_WEAK);   // it kept to the sites and found nobody: the free engine is the weak way to do this part, said to a person with no key
             Career.log(store, s, "The search looked for " + (titles.isEmpty() ? "titles with " + String.join(" or ", terms) : Career.and(titles)) + " on the hiring systems' own job pages (" + groups.stream().flatMap(List::stream).map(CareerSources.Site::system).distinct().collect(Collectors.joining(", "))
                     + "): " + made[0] + (made[0] == 1 ? " search, " : " searches, ") + BigDecimal.valueOf(CareerSources.searchGap() / 1000.0).stripTrailingZeros().toPlainString() + " seconds apart"
-                    + (made[1] == 0 ? "" : ", " + (made[1] == made[0] ? "none of them" : made[1] + " of them not") + " answered by a search engine") + ", and "
+                    + (made[1] == 0 ? "" : ", " + (made[1] == made[0] ? "none of them" : made[1] + " of them not") + " answered by a search engine")
+                    + (made[3] == 0 ? "" : ", " + made[3] + " of them asked again in a simpler form when the free search engine's answer held no page of the hiring sites named")
+                    + (made[4] == 0 ? "" : "; " + (made[2] == 0 ? "no answer" : made[2] + (made[2] == 1 ? " answer" : " answers")) + " held a page of a hiring site it named") + ", and "
                     + (found - later == 0 ? "they gave no employer with a posting of a title you want that its own board still lists" : "they gave " + (found - later) + (found - later == 1 ? " employer" : " employers") + " with a posting of a title you want that its own board still lists")
                     + (later == 0 ? "." : (found - later == 0 ? "; " : ", and ") + later + (later == 1 ? " more whose board" : " more whose boards") + " could not be read this time: kept, checked at the next search."));
             if (!exaOn) {
@@ -663,10 +835,9 @@ public final class CareerFind {
                 List<String> queries = exaQueries(cut, titles.isEmpty() ? unquoted(terms) : titles, exaSearches());
                 progress.at("Searching by meaning through Exa for postings like yours");
                 int exaShare = exaOwn + room / 2;
-                CareerSources.ByMeaning bm = CareerSources.byMeaning(queries, Math.max(1, exaShare), titleOk, live);
+                CareerSources.ByMeaning bm = CareerSources.byMeaning(queries, exaShare, titleOk, live, fits);   // a share of none still lets in what fits (0.8.5)
                 int added = 0, exaLater = 0;
                 for (CareerSources.Discovered d : bm.found()) {
-                    if (added == exaShare) break;
                     if (!listHiring(d, "found by a search by meaning through Exa", "exa", listed, feeds, keepOut, byKey, out)) continue;
                     added++;
                     if (!d.checked()) exaLater++;
@@ -678,7 +849,19 @@ public final class CareerFind {
                                 : added + (added == 1 ? " employer" : " employers") + " more, each with a posting of a title you want that its own board still lists; whether their openings are in your place is judged when they are read with the rest")
                         + "." + (exaLater == 0 ? "" : " Of them, " + exaLater + (exaLater == 1 ? " has a board that" : " have boards that") + " could not be read this time: kept, checked at the next search.")
                         + (bm.note().isEmpty() ? "" : " " + bm.note()));
+                if (!bm.note().isEmpty() && !bm.note().startsWith("Exa did not answer")) SAID.get().add(Career.cap(bm.note().endsWith(".") ? bm.note() : bm.note() + "."));   // its month's limit: said in the summary, as a paid web search's is
             }
+        }
+        if (fieldWant[0].isEmpty()) {   // a field decided needs no other source to have room: its research is filed all the same, and its employers wait for room
+            Map<String, CareerCompanies.Want> ws = var == null ? CareerCompanies.wantsOf(store, s) : CareerCompanies.wantsOf(var.wants());
+            CareerCompanies.Want domain = ws.get("domain"), role = ws.get("role");
+            if (domain != null && domain.decided()) { String latest = Career.latestTitle(store, s); fieldWant[0] = domain.text(); fieldWant[1] = role != null && role.decided() ? role.text() : !latest.isEmpty() ? latest : !cut.titles().isEmpty() ? String.join(" ", cut.titles()) : String.join(" ", cut.preferTitles()); }
+        }
+        if (!fieldWant[0].isEmpty()) {   // the employers in the field the person decided, by the library's own research (0.8.5): a run of its own that a search files and does not wait for; its employers come last of the library's own sources, in the room the others leave, since they almost never gave an opening that fits
+            String placeFor = CareerTargets.placeWords(cut).isEmpty() ? Career.location(store, s) : CareerTargets.placeWords(cut);
+            CareerEmployers.Field fr = CareerEmployers.ask(store, s, fieldWant[0], fieldWant[1], placeFor, PATRON.get(), research && !stop.getAsBoolean());
+            if (research) FIELD.set(fr);
+            if (fr.ready()) room -= researchedOnto(fr.named(), fr.field(), room, listed, keepOut, byKey, out);
         }
         room = Math.min(room, PROPOSALS_MAX);   // the model's choice is the weakest source: a few, for the person to try, never the list
         if (room > 0) {
@@ -703,6 +886,164 @@ public final class CareerFind {
         }
         saveCompanies(store, s, out);
         return out;
+    }
+
+    /**
+     * Whether a find of the search by site or of Exa has an opening that fits the person (0.8.5): the posting that found it, as its own
+     * board gives it in this search (the row its check read), passes their filter and is among the openings that fit on their page, a
+     * title the search looks for in a place they want. Such an employer joins the list whatever share its pass has used. The passes ask
+     * it of a find its board was read for.
+     */
+    static boolean fits(Cut cut, List<String> keepOut, CareerSources.Discovered d) {
+        Opening o = CareerSources.foundRow(d, cut.titles());
+        return o != null && CareerCut.judge(cut, o, keepOut, List.of()).passes() && CareerCut.group(cut, o) == 0;
+    }
+
+    /** The research's employers put on the list, each once, none kept out, at most {@code room} of them; how many were put on it. */
+    static int researchedOnto(List<CareerEmployers.Named> named, String field, int room, Set<String> listed, List<String> keepOut, Map<String, ObjectNode> byKey, List<ObjectNode> out) {
+        int added = 0;
+        for (CareerEmployers.Named n : named) {
+            if (added >= room) break;
+            String k = CareerSearch.key(n.name());
+            if (k.isEmpty() || listed.contains(k) || keptOut(n.name(), keepOut)) continue;
+            ObjectNode c = byKey.containsKey(k) ? byKey.get(k) : M.createObjectNode().put("name", n.name()).put("first_listed", LocalDate.now().toString());
+            c.put("by", "library").put("from", "research").put("state", "").put("why", "Named by the library's research of the employers in the field of " + field + (n.where().isEmpty() ? "" : ", " + n.where()) + (n.why().isEmpty() ? "" : ": " + n.why()) + ".");
+            if (!CareerSize.ownSite(n.name(), n.site()).isEmpty() && c.path("site").asText("").isEmpty()) c.put("site", CareerSize.ownSite(n.name(), n.site()));   // its host, never the page of a list the research read
+            listed.add(k); out.add(c);
+            added++;
+        }
+        return added;
+    }
+
+    /**
+     * The field's research at a search's end (0.8.5): when it ended while the search ran, its employers join the list now and their
+     * openings are read with the rest; else a sentence on where it stands, for the summary. "" when the person decided no field, or its
+     * employers were on the list from the start.
+     */
+    static String fieldAtEnd(LibraryStore store, Career.Seeker s, List<ObjectNode> list, Cut cut, Map<String, ObjectNode> all, Map<String, String> texts, Progress progress, BooleanSupplier stop) throws IOException {
+        CareerEmployers.Field fr = FIELD.get();
+        if (fr == null || fr.ready() || stop.getAsBoolean()) return "";
+        String of = "The research of the employers in the field of " + fr.field() + CareerEmployers.where(fr.place());
+        List<CareerEmployers.Named> now = CareerEmployers.fresh(store, s, fr.field(), fr.role(), fr.place());
+        if (now != null) {
+            progress.at("Reading the employers the research of your field named");
+            int[] j = joinInto(store, s, list, now, fr.field(), cut, all, texts, stop);
+            return of + " ended during this search: " + (j[0] == 0 ? "none of its " + now.size() + " employers joined the list (on it already, or no room left)" : j[0] + " of its " + now.size() + " employers joined the list, " + j[1] + " of them with a board the library could read") + ".";
+        }
+        ObjectNode job = fr.jobId().isEmpty() ? null : new Jobs(store, x -> { throw new IllegalStateException("read only"); }).get(fr.jobId());
+        String state = job == null ? fr.state() : job.path("state").asText("");
+        if (state.equals("failed") || state.equals("stopped")) return of + " could not be made this time (" + fr.jobId() + "): the next search files it again.";
+        String id = fr.jobId().isEmpty() ? "" : " (" + fr.jobId() + ")";
+        if (state.equals("running")) return of + " runs as a run of its own" + id + ", " + CareerEmployers.TAKES + ": the search did not wait for it, and its employers join your list when it ends. The runs page shows how far it has come.";
+        return of + (Share.serviceRunning.getAsBoolean() ? " waits for its turn among the library's runs" + id + ", " + CareerEmployers.TAKES + " once it starts" : " runs next, here, as a run of its own" + id + ", " + CareerEmployers.TAKES)
+                + ": the search did not wait for it, and its employers join your list when it ends.";
+    }
+
+    /**
+     * The field's research's employers joining a list: put on it last, in the room it leaves, and their openings read as the search
+     * reads every employer's, its look-ups through what the library keeps and the free engine first. {how many joined, how many of them
+     * had a board the library could read}.
+     */
+    static int[] joinInto(LibraryStore store, Career.Seeker s, List<ObjectNode> list, List<CareerEmployers.Named> named, String field, Cut cut, Map<String, ObjectNode> all, Map<String, String> texts, BooleanSupplier stop) throws IOException {
+        Set<String> listed = new HashSet<>(), mine = new HashSet<>();
+        for (ObjectNode c : list) { listed.add(CareerSearch.key(c.path("name").asText())); if (c.path("by").asText("").equals("you")) mine.add(CareerSearch.key(c.path("name").asText())); }
+        for (String n : CareerSearch.companies(store, s)) mine.add(CareerSearch.key(n));
+        List<String> keepOut = withCurrent(CareerSearch.keepOut(store, s), Career.currentEmployers(store, s), mine);
+        int room = (int) Math.max(0, companiesMax() - list.stream().filter(CareerFind::lookedAt).count());
+        List<ObjectNode> added = new ArrayList<>();
+        int n = researchedOnto(named, field, room, listed, keepOut, new HashMap<>(), added);
+        list.addAll(added);
+        String today = LocalDate.now().toString();
+        List<String> towns = towns(cut, List.of(Career.location(store, s)));
+        CareerSources.Wanted wanted = wanted(cut, keepOut);
+        ExecutorService pool = Executors.newFixedThreadPool(Math.max(1, THREADS));
+        DriveClient.Purse purse = DriveClient.purse();
+        try {
+            List<Future<?>> fs = new ArrayList<>();
+            for (ObjectNode c : added) fs.add(pool.submit(() -> { DriveClient.useFor(purse); if (!stop.getAsBoolean()) readOne(store, c, cut, towns, wanted, all, texts, today); return null; }));
+            for (Future<?> f : fs) { try { f.get(); } catch (Exception e) { /* one employer's failure is its own note */ } }
+        } finally { pool.shutdownNow(); }
+        int boards = 0;
+        for (ObjectNode c : added) if (c.has("feed")) boards++;
+        return new int[]{n, boards};
+    }
+
+    /**
+     * The field's research's employers joining the person's list when the research ends and no search of theirs is running (the
+     * research's own job): put on it, their openings read and kept, as a search would at its end. A sentence for the person.
+     */
+    static String joinField(LibraryStore store, Career.Seeker s, List<CareerEmployers.Named> named, String field, Progress progress, BooleanSupplier stop) throws IOException {
+        Cut cut = CareerCut.kept(store, s);
+        if (cut == null) return "The research named " + named.size() + (named.size() == 1 ? " employer" : " employers") + " in the field of " + field + "; they join your list at your first search.";
+        progress.at("Reading the employers the research of your field named");
+        SearchTally.Work searches = SearchTally.begin("this research's reading of its employers", CareerLookups.PAID_MOST);
+        CareerLookups.Run lookups = CareerLookups.begin(store);   // their look-ups as a search makes them: asked once, what is kept read, the free engine first
+        List<ObjectNode> list = companies(store, s);
+        Set<String> before = new HashSet<>();
+        for (ObjectNode c : list) before.add(CareerSearch.key(c.path("name").asText()));
+        Map<String, ObjectNode> all = openings(store, s);
+        Map<String, String> texts = texts(store, s);
+        int[] j;
+        try { j = joinInto(store, s, list, named, field, cut, all, texts, stop); }
+        finally { CareerLookups.end(lookups); SearchTally.end(searches); }
+        saveCompanies(store, s, list);
+        saveAll(store, s, all, texts);
+        List<String> kinds = j[0] == 0 || stop.getAsBoolean() ? List.of() : CareerKind.readKeepOuts(store, s);   // the employers that joined judged against the kinds the person rules out, as a search judges its own
+        if (!kinds.isEmpty()) CareerKind.tell(store, s, view(store, s, cut, null), kinds, all, texts, progress, stop);
+        int read = 0, shown = 0;   // what the employers that joined brought: the openings read from their boards, and those the filter lets onto the page (0.8.5)
+        Set<String> joined = new HashSet<>();
+        for (ObjectNode c : list) { String k = CareerSearch.key(c.path("name").asText()); if (!before.contains(k)) { joined.add(k); read += c.path("openings").asInt(0); } }
+        if (j[1] > 0) for (Row r : view(store, s, cut, null).passing()) { String l = r.kept() == null ? "" : r.kept().path("listed").asText(""); if (joined.contains(CareerSearch.key(l.isEmpty() ? r.opening().company() : l))) shown++; }
+        String said = "The research of the employers in the field of " + field + " named " + named.size() + (named.size() == 1 ? " employer" : " employers") + ": "
+                + (j[0] == 0 ? "none joined your list (on it already, or no room left: career_companies, " + companiesMax() + ")." : joinedSaid(j[0], j[1], read, shown));
+        Career.log(store, s, said);
+        return said;
+    }
+
+    /**
+     * What the employers the field's research put on the list brought (0.8.5): how many joined, how many have a board the library could
+     * read, the openings read there and those on the page. "Their openings are on your page" was said of two employers with no board to read.
+     */
+    static String joinedSaid(int joined, int boards, int read, int shown) {
+        String head = joined + " joined your list";
+        if (boards == 0) return head + "; " + (joined == 1 ? "it has no board the library could read, so it brought no opening." : "none of them has a board the library could read, so they brought no opening.");
+        String b = (boards == joined ? (joined == 1 ? "its board" : "all their boards") : boards + " of their boards") + " could be read";
+        if (read == 0) return head + "; " + b + ", with no opening on " + (boards == 1 ? "it." : "them.");
+        return head + "; " + b + ", with " + read + (read == 1 ? " opening" : " openings") + ", "
+                + (shown == 0 ? "none of which your filter lets through." : shown == read ? (read == 1 ? "which is" : "all of them") + " on your page with the rest." : shown + " of them on your page with the rest.");
+    }
+
+    /** The field's research this search filed or found under way; null when the person decided no field. Read at the search's end, and by the terminal after it. */
+    static final ThreadLocal<CareerEmployers.Field> FIELD = new ThreadLocal<>();
+    /** The person a search's job runs for, for the jobs it files of its own; the library's owner when it runs in the terminal. */
+    static final ThreadLocal<String> PATRON = ThreadLocal.withInitial(() -> "person");
+
+    /** The run a search on this thread is, when it runs as one: named on the search's record (0.8.5). */
+    static final ThreadLocal<String> JOB = new ThreadLocal<>();
+
+    /**
+     * The record of the search a run made (0.8.5): the one that names the run; null for another kind of run, and for a search run in the
+     * terminal or recorded before 0.8.5, whose record names none.
+     */
+    static JsonNode runOfJob(LibraryStore store, JsonNode job) throws IOException {
+        if (job == null || !job.path("kind").asText("").equals("career-search")) return null;
+        String id = job.path("job_id").asText("");
+        Career.Seeker s = Career.seeker(store, job.path("args").path("seeker").asText(""));
+        if (id.isEmpty() || s == null) return null;
+        Path dir = dir(store, s).resolve("runs");
+        if (!Files.isDirectory(dir)) return null;
+        List<Path> files;
+        try (var st = Files.list(dir)) { files = st.filter(p -> p.getFileName().toString().endsWith(".json")).sorted(Comparator.reverseOrder()).toList(); }
+        for (Path f : files) {
+            try { JsonNode j = M.readTree(f.toFile()); if (j.path("job").asText("").equals(id)) return j; } catch (IOException e) { /* a record that cannot be read is not this one */ }
+        }
+        return null;
+    }
+
+    /** What the search a run made spent on web searches, as its report says it (CareerLookups.reported); empty when its record keeps none. */
+    public static List<String> spentOfJob(LibraryStore store, JsonNode job) throws IOException {
+        JsonNode run = runOfJob(store, job);
+        return run == null ? List.of() : CareerLookups.reported(run.path("web_searches"));
     }
 
     /** What the discovery searches for: each title word; or, when a title must show two sides, a word of each. */
@@ -756,25 +1097,37 @@ public final class CareerFind {
     }
 
     static List<String> quoted(List<String> titles) { List<String> out = new ArrayList<>(); for (String t : titles) out.add("\"" + t + "\""); return out; }
+
+    /**
+     * Whether a hit's title lets the search find its employer: the cut's judge on the title alone, so a near miss by its title (0.8.5: one
+     * with the words of an other title that is another job) still finds it, and the page then lists that opening as a near miss.
+     */
+    static Predicate<String> titleOk(Cut cut, List<String> keepOut) {
+        return title -> CareerCut.judge(cut, CareerSources.opening("", title, "", false, "about:" + title, "", "", "", "", "", ""), keepOut, List.of()).passes();
+    }
     static List<String> unquoted(List<String> terms) { List<String> out = new ArrayList<>(); for (String t : terms) out.add(t.replace("\"", "").strip()); return out; }
 
     /**
      * What is sent to Exa (0.8.4): for each title, a description of the posting wanted, from the title and the place the person decided and
      * whether remote counts, as the search by site sends them to a search engine; nothing else of the person's, not their name, their
-     * employers, their history or their words. "Security Engineer job posting in Columbus, Ohio, or remote". At most {@code max}.
+     * employers, their history or their words. "Security Engineer job posting in Columbus, Ohio", and for a person who takes either,
+     * then "Security Engineer job posting, fully remote, open to candidates in United States" (0.8.5), the country by {@link #remoteCountries}. At most {@code max}, in that order.
      */
     static List<String> exaQueries(Cut cut, List<String> titles, int max) {
         List<String> out = new ArrayList<>();
         String place = String.join(", ", cut.places().subList(0, Math.min(2, cut.places().size())));
-        String where = cut.remoteWhere().isEmpty() ? "" : cut.remoteWhere().get(0);
-        for (String t : titles) {
-            if (out.size() >= max) break;
-            String q = switch (cut.remote()) {   // the title first, so no article is needed: "an User Experience Designer", "a ML Engineer" were wrong
-                case "only" -> t + " job posting, fully remote" + (where.isEmpty() ? "" : ", open to candidates in " + where);
-                case "fine" -> t + " job posting" + (place.isEmpty() ? ", remote" : " in " + place + ", or remote") + (where.isEmpty() ? "" : " in " + where);
-                default -> t + " job posting" + (place.isEmpty() ? "" : " in " + place);
+        List<String> countries = remoteCountries(cut);   // the country remote must be based in, by the search by site's rule: never the town (0.8.5)
+        String where = countries.isEmpty() ? "" : countries.get(0);
+        for (String t : titles) {   // the title first, so no article is needed: "an User Experience Designer", "a ML Engineer" were wrong
+            String onSite = t + " job posting" + (place.isEmpty() ? "" : " in " + place), remote = t + " job posting, fully remote" + (where.isEmpty() ? "" : ", open to candidates in " + where);
+            // a person who takes on site or remote: a search of each, the place's first (0.8.5). One search for both, "in Columbus, Ohio,
+            // or remote", gave in the trial of 2026-11-27 what the two together gave 1.5 employers a search more of
+            List<String> qs = switch (cut.remote()) {
+                case "only" -> List.of(remote);
+                case "fine" -> place.isEmpty() ? List.of(remote) : List.of(onSite, remote);
+                default -> List.of(onSite);
             };
-            if (!out.contains(q)) out.add(q);
+            for (String q : qs) { if (out.size() >= max) return out; if (!out.contains(q)) out.add(q); }
         }
         return out;
     }
@@ -795,11 +1148,58 @@ public final class CareerFind {
         return true;
     }
 
-    /** Where the discovery searches: only a place the person decided, with remote when remote counts; a guessed place never narrows what is found. */
+    /**
+     * Where the discovery searches: only a place the person decided, with remote when remote counts; a guessed place never narrows what is
+     * found. Remote only is the country a remote opening must be based in and "Remote" (0.8.5): the cut's places that name that country
+     * ("United Kingdom", "UK"), else its name, never the town the person works from, which the cut's places may still name (the model
+     * wrote "Columbus", "Ohio" for "fully remote, working from Columbus, Ohio" on 2026-11-27, and the search named that town); the cut
+     * judges a remote-only person's openings by remote and that country alone.
+     */
     static List<String> searchPlaces(Cut cut) {
+        if (cut.remote().equals("only")) {
+            List<String> out = new ArrayList<>(remoteCountries(cut));
+            out.add("Remote");
+            return out;
+        }
         List<String> out = new ArrayList<>(cut.places().subList(0, Math.min(2, cut.places().size())));
-        if ((cut.remote().equals("fine") && !out.isEmpty()) || cut.remote().equals("only")) out.add("Remote");
+        if (cut.remote().equals("fine") && !out.isEmpty()) out.add("Remote");
         return out;
+    }
+
+    /**
+     * The country a remote opening must be based in, as a search names it (0.8.5): the cut's places that name that country, as they write
+     * it ("United Kingdom", "UK"; two at most); else the country its remote places name; else the country of a code among them ("US"
+     * is the United States); never the town the person works from. The search by site names them with "Remote" for a person who works
+     * only remotely ({@link #searchPlaces}), and Exa's remote search names the first ({@link #exaQueries}): one rule for both. Empty when
+     * remote is not tied to a country.
+     */
+    static List<String> remoteCountries(Cut cut) {
+        List<String> out = new ArrayList<>();
+        List<String> all = new ArrayList<>(cut.places()); all.addAll(cut.remoteWhere());
+        for (String p : cut.places()) {
+            String x = p.strip();
+            boolean where = cut.remoteWhere().stream().anyMatch(w -> w.strip().equalsIgnoreCase(x)), country = CareerCut.placeOf(x, all).kind() == CareerCut.PlaceKind.COUNTRY;
+            if (where && country && out.size() < 2) out.add(x);   // a country remote must be based in, as the cut's places write it; a town or a state is not ("TX" is Texas)
+        }
+        for (String w : cut.remoteWhere()) {   // else the country of the remote places, as the cut reads them: a state's is its country's (0.8.5)
+            if (!out.isEmpty()) break;
+            CareerCut.Placed k = CareerCut.placeOf(w, all);
+            if (k.kind() != CareerCut.PlaceKind.TOWN && !k.country().isEmpty()) out.add(k.country());
+        }
+        if (out.isEmpty()) { String c = CareerCut.countryNamed(String.join(" ", cut.remoteWhere())); if (!c.isEmpty()) out.add(c); }
+        if (out.isEmpty() && !cut.remoteWhere().isEmpty() && cut.remoteWhere().stream().allMatch(w -> w.strip().matches("[A-Z]{2,3}")))   // only codes: "US", "GB"; beside a name that is no country a code may be a region's ("California", "CA" is not Canada)
+            for (String w : cut.remoteWhere()) { String c = countryOfCode(w.strip()); if (!c.isEmpty()) { out.add(c); break; } }
+        return out;
+    }
+
+    /** The English name of the country an ISO code (two or three letters) stands for; "" for any other text. */
+    static String countryOfCode(String code) {
+        if (code == null || !code.matches("[A-Z]{2,3}")) return "";
+        for (String c : Locale.getISOCountries()) {
+            Locale l = Locale.of("", c);
+            if (c.equals(code) || l.getISO3Country().equals(code)) return l.getDisplayCountry(Locale.ENGLISH);
+        }
+        return "";
     }
 
     /**
@@ -898,15 +1298,23 @@ public final class CareerFind {
 
     // ---------------------------------------------------------------- what passes, and the readings
 
-    /** One opening as the page and the chat show it: the opening, the cut's verdict, its rank, its reading and the person's reaction. */
-    public record Row(Opening opening, ObjectNode kept, Verdict verdict, int rank, JsonNode reading, JsonNode reaction) {
+    /**
+     * One opening as the page and the chat show it: the opening, the cut's verdict, its rank, its reading and the person's reaction; {@code also}
+     * the same posting's other listings on the employer's boards, shown in this one row (0.8.5: {@link #together}).
+     */
+    public record Row(Opening opening, ObjectNode kept, Verdict verdict, int rank, JsonNode reading, JsonNode reaction, List<Row> also) {
+        public Row(Opening opening, ObjectNode kept, Verdict verdict, int rank, JsonNode reading, JsonNode reaction) { this(opening, kept, verdict, rank, reading, reaction, List.of()); }
         public boolean read() { return reading != null && !reading.isMissingNode() && !reading.isNull(); }
         public String reactionWord() { return reaction == null || reaction.isMissingNode() ? "" : reaction.path("reaction").asText(""); }
+        /** The short names of this row's opening and of the listings shown with it. */
+        public List<String> ids() { List<String> out = new ArrayList<>(List.of(opening.id())); for (Row a : also) out.add(a.opening().id()); return out; }
     }
 
     /** Everything a page needs: the cut, the companies, the passing openings in order with what was read, the counts, the last search's day. */
     public record View(Cut cut, List<ObjectNode> companies, List<Row> passing, int openings, int gone, Map<String, int[]> perCompany, String searched, List<Row> aside) {
         public View(Cut cut, List<ObjectNode> companies, List<Row> passing, int openings, int gone, Map<String, int[]> perCompany, String searched) { this(cut, companies, passing, openings, gone, perCompany, searched, List.of()); }
+        /** The openings that passed, each listing of a posting shown in one row counted (0.8.5): what the filter let through, as the openings read are counted. */
+        public int passingOpenings() { int n = 0; for (Row r : passing) n += 1 + r.also().size(); return n; }
     }
 
     public static View view(LibraryStore store, Career.Seeker s) throws IOException { return view(store, s, null, null); }
@@ -915,6 +1323,7 @@ public final class CareerFind {
     public static View view(LibraryStore store, Career.Seeker s, Cut given, List<String> keepOutGiven) throws IOException {
         Cut cut = given != null ? given : CareerCut.kept(store, s);
         if (cut == null) cut = Cut.NONE;
+        cut = CareerCut.withRemoteHome(store, s, cut);   // remote work with no place named for it: in the person's own country, as the openings are judged (0.8.5)
         List<ObjectNode> cs = companies(store, s);
         Set<String> named = new HashSet<>(), kept = new HashSet<>(), field = new HashSet<>();
         for (ObjectNode c : cs) {
@@ -930,11 +1339,15 @@ public final class CareerFind {
         ObjectNode rd = readings(store, s), rx = reactions(store, s);
         Kept held = kept(store, s);
         Map<String, ObjectNode> all = held.all();
+        List<String> kinds = CareerKind.kinds(store, s);   // the kinds of employer ruled out, read against what each employer says of itself
+        ObjectNode employers = kinds.isEmpty() ? null : CareerLookups.all(store);
         if (!all.isEmpty() && !held.mentionsBasis().equals(mentionsBasis(keepOut))) {   // the list kept out changed since: worked out again, once
             remention(all, texts(store, s), keepOut);
             saveOpenings(store, s, all, mentionsBasis(keepOut));
         }
         LocalDate today = LocalDate.now();
+        Map<String, String> hires = hiresIn(all.values());   // where each employer hires, from the places of its openings
+        Map<String, Map<String, Set<String>>> towns = townsIn(all.values());   // each employer's towns by US state, for an office named by its own name (0.8.5)
         List<Opening> passing = new ArrayList<>();
         List<Row> aside = new ArrayList<>();
         Map<String, Verdict> verdicts = new HashMap<>();
@@ -943,12 +1356,15 @@ public final class CareerFind {
         int gone = 0;
         for (ObjectNode j : all.values()) {
             if (!j.path("gone").asText("").isEmpty()) { gone++; continue; }
-            Opening o = of(j);
+            Opening o = placed(j, hires);
+            o = officeTown(o, towns.getOrDefault(CareerSearch.key(j.path("listed").asText("").isEmpty() ? o.company() : j.path("listed").asText("")), Map.of()));
+            o = CareerCut.asRole(cut, o, keepOut);   // a post in a hiring thread that lists several roles: shown by the one that passes (0.8.5)
             String listed = j.path("listed").asText("");
             if (!listed.isEmpty() && dropped.contains(CareerSearch.key(listed))) continue;
             int[] pc = per.computeIfAbsent(listed.isEmpty() ? "" : listed, k -> new int[2]);
             pc[0]++;
-            CareerCut.Company co = companyOf(byName.get(CareerSearch.key(listed.isEmpty() ? o.company() : listed)));
+            String who = listed.isEmpty() ? o.company() : listed;
+            CareerCut.Company co = employers == null ? companyOf(byName.get(CareerSearch.key(who))) : companyOf(byName.get(CareerSearch.key(who)), employers.get(CareerSearch.key(who)) instanceof ObjectNode e ? e : null, kinds);
             Verdict v = CareerCut.judge(cut, o, keepOut, mentionsOf(j), co, 0);
             if (!v.passes()) { aside.add(new Row(o, j, v, 0, rd.get(o.id()), rx.get(o.id()))); continue; }   // set aside by what the person decided: shown closed, with the reason
             pc[1]++;
@@ -956,10 +1372,107 @@ public final class CareerFind {
         }
         List<Row> rows = new ArrayList<>();
         for (Opening o : CareerCut.ordered(passing, rank)) rows.add(new Row(o, all.get(o.id()), verdicts.get(o.id()), rank.get(o.id()), rd.get(o.id()), rx.get(o.id())));
+        if (repeats(rows)) rows = together(rows, cut, texts(store, s));   // one posting listed more than once: one row, its places together (0.8.5)
         String searched = "";
         for (ObjectNode c : cs) if (c.path("read_at").asText("").compareTo(searched) > 0) searched = c.path("read_at").asText();
         aside.sort(Comparator.comparing((Row r) -> r.opening().company(), String.CASE_INSENSITIVE_ORDER).thenComparing(r -> r.opening().title(), String.CASE_INSENSITIVE_ORDER));
         return new View(cut, cs, rows, all.size() - gone, gone, per, searched, aside);
+    }
+
+    /**
+     * Which shown rows may be one posting (0.8.5): the employer as the list names it, else the posting's company, and the title with case,
+     * spaces and punctuation folded. A board lists one posting under an address of its own for each requisition or each place: a bench
+     * seeker's page showed one employer's posting four times, word for word the same, posted on four days (2026-11-27).
+     */
+    static String postingKey(Row r) {
+        String listed = r.kept() == null ? "" : r.kept().path("listed").asText("");
+        return CareerSearch.key(listed.isEmpty() ? r.opening().company() : listed) + "|" + folded(r.opening().title());
+    }
+
+    static String folded(String s) { return s == null ? "" : s.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ").strip(); }
+
+    static boolean repeats(List<Row> rows) {
+        Set<String> seen = new HashSet<>();
+        for (Row r : rows) if (!seen.add(postingKey(r))) return true;
+        return false;
+    }
+
+    /** How alike two postings' words must be to be one posting: the share of the shorter one's three-word runs found in the other's. */
+    static final double SAME_WORDS = 0.9;
+
+    /**
+     * The shown rows with each posting listed more than once in one row (0.8.5). Two rows of one {@link #postingKey} are one posting when
+     * nothing says they are different jobs: when the words of both are kept, at least {@value #SAME_WORDS} of the shorter one's three-word runs are
+     * in the other's (the same text apart from its places, pay and dates); when the words of either are not kept, both give a place and
+     * their places are the same (a place not given is not a place: two such listings may be different jobs, and nothing read says otherwise).
+     * The row shown is the best of them (the page's group, then the person's reaction, then a reading, then the order), at its own place in
+     * the order, with the others as its {@code also}. Different jobs under one title (words alike in a half or less) stay apart.
+     */
+    static List<Row> together(List<Row> rows, Cut cut, Map<String, String> texts) {
+        Map<String, Set<String>> runs = new HashMap<>();
+        Map<String, List<List<Row>>> byKey = new LinkedHashMap<>();
+        for (Row r : rows) {
+            List<List<Row>> kin = byKey.computeIfAbsent(postingKey(r), k -> new ArrayList<>());
+            List<Row> home = null;
+            for (List<Row> k : kin) if (samePosting(k.get(0), r, texts, runs)) { home = k; break; }
+            if (home == null) kin.add(home = new ArrayList<>());
+            home.add(r);
+        }
+        Map<Row, List<Row>> shownWith = new IdentityHashMap<>();
+        Set<Row> folded = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (List<List<Row>> kin : byKey.values()) for (List<Row> one : kin) {
+            if (one.size() < 2) continue;
+            Row best = one.get(0);
+            for (Row r : one) if (better(cut, r, best)) best = r;
+            List<Row> others = new ArrayList<>();
+            for (Row r : one) if (r != best) { others.add(r); folded.add(r); }
+            shownWith.put(best, others);
+        }
+        List<Row> out = new ArrayList<>();
+        for (Row r : rows) {
+            if (folded.contains(r)) continue;
+            List<Row> others = shownWith.get(r);
+            out.add(others == null ? r : new Row(r.opening(), r.kept(), r.verdict(), r.rank(), r.reading(), r.reaction(), List.copyOf(others)));
+        }
+        return out;
+    }
+
+    /** Whether {@code r} is shown before {@code best} for the same posting: the page's nearer group, then the person's reaction, then a reading. */
+    private static boolean better(Cut cut, Row r, Row best) {
+        int g = CareerCut.group(cut, r.opening()), gb = CareerCut.group(cut, best.opening());
+        if (g != gb) return g < gb;
+        if (r.reactionWord().isEmpty() != best.reactionWord().isEmpty()) return !r.reactionWord().isEmpty();
+        return r.read() && !best.read();
+    }
+
+    static boolean samePosting(Row a, Row b, Map<String, String> texts, Map<String, Set<String>> runs) {
+        String ta = texts.getOrDefault(a.opening().id(), ""), tb = texts.getOrDefault(b.opening().id(), "");
+        if (ta.isBlank() || tb.isBlank()) {   // nothing to read: one posting only when both give a place and it is the same; a place not given is not a place
+            Set<String> pa = placeSet(a.opening()), pb = placeSet(b.opening());
+            return !pa.isEmpty() && pa.equals(pb);
+        }
+        Set<String> ra = runs.computeIfAbsent(a.opening().id(), k -> threeWordRuns(ta)), rb = runs.computeIfAbsent(b.opening().id(), k -> threeWordRuns(tb));
+        if (ra.isEmpty() || rb.isEmpty()) return folded(ta).equals(folded(tb));
+        Set<String> small = ra.size() <= rb.size() ? ra : rb, big = small == ra ? rb : ra;
+        int in = 0;
+        for (String x : small) if (big.contains(x)) in++;
+        return in >= SAME_WORDS * small.size();
+    }
+
+    /** An opening's places, each of a "; " list folded, in any order; none when it gives no place and is not said to be remote. */
+    static Set<String> placeSet(Opening o) {
+        Set<String> out = new HashSet<>();
+        if (o.location().isBlank() && !o.remote()) return out;
+        for (String p : CareerOpeningsPage.place(o).split(";")) if (!folded(p).isEmpty()) out.add(folded(p));
+        return out;
+    }
+
+    /** A text's runs of three words, case and punctuation folded. */
+    static Set<String> threeWordRuns(String text) {
+        String[] w = folded(text).split(" ");
+        Set<String> out = new HashSet<>();
+        for (int i = 0; i + 2 < w.length; i++) out.add(w[i] + " " + w[i + 1] + " " + w[i + 2]);
+        return out;
     }
 
     /**
@@ -999,6 +1512,7 @@ public final class CareerFind {
         }
         Map<String, String> texts = texts(store, s);
         int i = 0, read = 0;
+        CareerSources.READ_DAYS.remove();
         for (Opening o : order) {
             if (stop.getAsBoolean()) break;
             progress.at("Reading the openings nearest to what you want, " + i + " of " + order.size() + " read");
@@ -1014,6 +1528,12 @@ public final class CareerFind {
             if (!r.path("failed").asBoolean(false)) read++;
         }
         saveTexts(store, s, texts);
+        if (!CareerSources.READ_DAYS.get().isEmpty()) {   // a record read for its words said the day it was posted: kept with the opening (0.8.5)
+            Kept k = kept(store, s);
+            CareerSources.READ_DAYS.get().forEach((id, day) -> { ObjectNode j = k.all().get(id); if (j != null) j.put("posted", day).put("posted_note", ""); });
+            saveOpenings(store, s, k.all(), k.mentionsBasis());
+            CareerSources.READ_DAYS.remove();
+        }
         progress.at("Reading the openings nearest to what you want, " + i + " of " + order.size() + " read");
         return read;
     }
@@ -1049,7 +1569,7 @@ public final class CareerFind {
     static ObjectNode reading(Opening o, String wants, List<String> keepOut, String whyListed, String aboutCompany, String examples) {
         ArrayNode msgs = M.createArrayNode();
         String opening = "Title: " + o.title() + "\nCompany: " + o.company() + "\nPlace: " + (o.location().isBlank() ? "not given" : o.location()) + (o.remote() ? " (remote)" : "")
-                + "\nPosted: " + (o.posted().isBlank() ? (o.postedNote().isBlank() ? "not given" : o.postedNote()) : o.posted()) + (o.pay().isBlank() ? "" : "\nPay: " + o.pay())
+                + "\nPosted: " + (CareerSources.postedSaid(o).isEmpty() ? "not given" : CareerSources.postedSaid(o).substring("posted ".length())) + (o.pay().isBlank() ? "" : "\nPay: " + o.pay())
                 + "\n\n" + (o.text().isBlank() ? "(the opening's own words could not be read; only its title and place are known)" : o.text());
         msgs.addObject().put("role", "user").put("content",
                 "Today is " + LocalDate.now() + ". A person is looking for work. Below is what they want, topic by topic, each decided (their own word), "
@@ -1084,9 +1604,18 @@ public final class CareerFind {
     static void snapshot(LibraryStore store, Career.Seeker s, View v, Cut cut) throws IOException { snapshot(store, s, v, cut, ""); }
 
     /** As above; {@code vary} is the change for this search only, kept with the record beside the run's own cut. */
-    static void snapshot(LibraryStore store, Career.Seeker s, View v, Cut cut, String vary) throws IOException {
+    static void snapshot(LibraryStore store, Career.Seeker s, View v, Cut cut, String vary) throws IOException { snapshot(store, s, v, cut, vary, null); }
+
+    /**
+     * As above; {@code spent} is what the search spent on web searches ({@link CareerLookups#record}), kept as {@code web_searches}, and
+     * {@code job} names the run when the search ran as one (0.8.5).
+     */
+    static void snapshot(LibraryStore store, Career.Seeker s, View v, Cut cut, String vary, ObjectNode spent) throws IOException {
         ObjectNode o = M.createObjectNode().put("at", LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS).toString()).put("cut", CareerCut.summary(cut));
         if (vary != null && !vary.isBlank()) o.put("vary", vary);
+        String job = JOB.get();
+        if (job != null && !job.isBlank()) o.put("job", job);
+        if (spent != null) o.set("web_searches", spent);
         o.set("cut_json", CareerCut.json(cut));
         ArrayNode cs = o.putArray("companies");
         for (ObjectNode c : v.companies()) cs.addObject().put("name", c.path("name").asText()).put("by", c.path("by").asText()).put("from", c.path("from").asText("")).put("openings", c.path("openings").asInt(0))
@@ -1095,6 +1624,8 @@ public final class CareerFind {
         for (Row r : v.passing()) { ps.add(r.opening().id()); if (r.read()) rs.add(r.opening().id()); }
         int[] ways = ways(v);
         o.putObject("ways").put("search", ways[0]).put("exa", ways[1]);   // the openings that passed, by the way their employer was found
+        ObjectNode bySite = BY_SITE.get();   // what the search of the hiring sites did (0.8.5)
+        if (bySite != null) { o.set("by_site", bySite); BY_SITE.remove(); }
         write(dir(store, s).resolve("runs").resolve(o.path("at").asText().replace(":", "") + ".json"), o);
     }
 
@@ -1102,18 +1633,36 @@ public final class CareerFind {
      * The openings the cut let through and the openings read, when the cut let almost none of many through (0.8.4): at least
      * {@value #MANY_READ} read and at most one in {@value #MANY_READ} through; null otherwise. A cut that keeps out its own titles looks
      * like this (a UX designer's cut that kept out UX, UI and Product let 1 of 996 through, 2026-11-27), and so does a rare role among
-     * boards of other work: either way the person is shown the cut, to see which it is.
+     * boards of other work: either way the openings page shows the cut, to see which it is. The summary says it by {@link #littleFits}.
+     * The openings read are the ones the filter judged, as the search's summary counts them ({@link #whyNone}): the boards' own counts
+     * hold a posting once for each of its places, and the page said "2 of the 560 openings read" beside a summary's "Of the 500 openings
+     * read" (0.8.5).
      */
     static int[] almostNoneThrough(View v) {
         if (v.cut().cutsNothing()) return null;
-        int read = 0;
-        for (ObjectNode c : v.companies()) if (lookedAt(c) && c.has("feed")) read += c.path("openings").asInt(0);
-        int through = v.passing().size();
+        int read = v.passingOpenings() + v.aside().size();
+        int through = v.passingOpenings();
         return read >= MANY_READ && (long) through * MANY_READ <= read ? new int[]{through, read} : null;
     }
 
     /** How many openings read are many, for {@link #almostNoneThrough}. */
     static final int MANY_READ = 200;
+
+    /**
+     * Whether the summary says what counts as a fit (0.8.5): when little or nothing fits, of openings read on the employers' boards, and
+     * the filter keeps something out. {@code fits} is what the page shows as fitting: the openings that fit and those under other titles
+     * of the same work, {@value #LITTLE} or fewer in all; near misses do not count, being what the filter kept at arm's length. That is
+     * when the person needs to see whether it keeps out titles they want; with more on the page, the filter is there.
+     */
+    static boolean littleFits(View v, int fits) {
+        if (v.cut().cutsNothing() || fits > LITTLE) return false;
+        int read = 0;
+        for (ObjectNode c : v.companies()) if (lookedAt(c) && c.has("feed")) read += c.path("openings").asInt(0);
+        return read > 0;
+    }
+
+    /** How many openings that fit are little, for {@link #littleFits}: written down before the saved runs' counts were looked at; the other titles of the same work counted with them on the coordinator's word (2026-11-27). */
+    static final int LITTLE = 2;
 
     static String summary(View v, int looked, int hn, int usa, int read) {
         int readable = 0;
@@ -1135,14 +1684,13 @@ public final class CareerFind {
                 .append(String.join(", ", CareerOpeningsPage.otherTitles(v.cut()))).append(v.cut().by().equals("library") ? "), the library's guess at the titles of your work." : ").");
         if (near > 0 && !guess.isEmpty()) b.append(' ').append(near).append(near == 1 ? " more is elsewhere or gives no place" : " more are elsewhere or give no place")
                 .append(", because you have not decided where you want to work: decide it and the search keeps to it.");
-        else if (near > 0) b.append(' ').append(near).append(near == 1 ? " more is a near miss" : " more are near misses").append(": the role elsewhere or remote, or the place with another role, or no place given.");
+        else if (near > 0) b.append(' ').append(near).append(near == 1 ? " more is a near miss" : " more are near misses").append(": the role elsewhere or remote, or the place with another role, or no place given, or remote without saying from where or at an employer that hires in another country, or a title shared with a role you keep out.");
         if (far > 0) b.append(' ').append(far).append(far == 1 ? " more matches" : " more match").append(" neither the role nor the place.");
         int[] ways = ways(v, fit);
-        if (ways[0] + ways[1] > 0) b.append(' ').append(ways[0] + ways[1]).append(" of them came ").append(ways[0] == 0 ? "" : "from searching the hiring sites for the titles you want").append(ways[0] > 0 && ways[1] > 0 ? " (" + ways[0] + ") and " : "")
-                .append(ways[1] == 0 ? "" : "from Exa's search by meaning" + (ways[0] > 0 ? " (" + ways[1] + ")" : "")).append('.');
-        int[] none = almostNoneThrough(v);
-        if (none != null) b.append(" The cut let ").append(none[0]).append(" of the ").append(none[1]).append(" openings read through: ").append(CareerCut.summary(v.cut()))
-                .append(". If that keeps out titles you want, change it.");
+        if (ways[0] + ways[1] > 0) b.append(' ').append(ways[0] + ways[1]).append(ways[0] + ways[1] == 1 ? " of them is at an employer found " : " of them are at employers found ").append(ways[0] == 0 ? "" : "by searching the hiring sites for the titles you want").append(ways[0] > 0 && ways[1] > 0 ? " (" + ways[0] + ") and " : "")
+                .append(ways[1] == 0 ? "" : "by Exa's search by meaning" + (ways[0] > 0 ? " (" + ways[1] + ")" : "")).append(", in this search or an earlier one.");   // the employers' way, not this search's: an earlier search found most of them (0.8.5)
+        if (fit.isEmpty() && readable > 0) b.append(whyNone(v));
+        if (littleFits(v, fit.size() + same)) b.append(" What counts as a fit: ").append(CareerCut.summary(v.cut())).append(". If that keeps out titles you want, change it.");   // after why nothing fits, when it is said
         if (readable == 0 && looked > 0) b.append(" Their hiring pages are built in the browser or kept by a hiring system the library does not read yet; the list names each employer for you to open, and the address of a careers page you give is tried next time.");
         if (read > 0) b.append(" The library read ").append(read).append(read == 1 ? " opening" : " openings").append(" nearest to what you want.");
         if (v.cut().places().isEmpty() && !v.cut().remote().equals("only") && guess.isEmpty() && !v.passing().isEmpty())   // a guess never cuts: said, so a long list from everywhere is not taken for a list of the person's place
@@ -1150,21 +1698,98 @@ public final class CareerFind {
         return b.toString();
     }
 
+    /** What the summary says of the companies of the place the public records gave: " The public records give 1 employer of your place; ..." (0.8.5). */
+    static String recordsSaid(int known, int read) {
+        return known > 0 ? " The public records give " + known + (known == 1 ? " employer" : " employers") + " of your place; the model read " + read + " of them against what you want this time." : "";
+    }
+
+    /**
+     * Why no opening fits, when boards were read (0.8.5): how many openings were read and what kept them out, in the judge's own terms put
+     * plainly, the most first: their title, their place, what the person keeps out, the company's size. "" when none was set aside.
+     */
+    static String whyNone(View v) {
+        int title = 0, place = 0, out = 0, size = 0;
+        for (Row r : v.aside()) {
+            String why = r.verdict().why();
+            if (why.endsWith("which you keep out") || why.contains("is one you keep out") || why.startsWith(CareerCut.KIND_OUT)) out++;
+            else if (why.startsWith("its title")) title++;
+            else if (why.startsWith("it is ")) place++;
+            else if (why.startsWith("its company has") || why.startsWith("its own board lists")) size++;
+        }
+        if (title + place + out + size == 0) return "";
+        List<int[]> parts = new ArrayList<>(List.of(new int[]{title, 0}, new int[]{place, 1}, new int[]{out, 2}, new int[]{size, 3}));
+        parts.sort((a, b) -> b[0] - a[0]);
+        List<String> said = new ArrayList<>();
+        for (int[] p : parts) {
+            if (p[0] == 0) continue;
+            boolean one = p[0] == 1;
+            said.add(p[0] + switch (p[1]) {
+                case 0 -> one ? " has a title other than the ones you want" : " have titles other than the ones you want";
+                case 1 -> one ? " is not where you want to work" : " are not where you want to work";
+                case 2 -> one ? " is at an employer or has a word you keep out" : " are at employers or have words you keep out";
+                default -> one ? " is at a company of another size than you decided" : " are at companies of another size than you decided";
+            });
+        }
+        int all = v.passingOpenings() + v.aside().size();
+        return " Of the " + all + (all == 1 ? " opening" : " openings") + " read, " + Career.and(said) + ".";
+    }
+
     /** What the run's summary says of a source not asked or that gave nothing (0.8.4), gathered as the list is made. */
     static final ThreadLocal<List<String>> SAID = ThreadLocal.withInitial(ArrayList::new);
+
+    /** What the search of the hiring sites did in this thread's search, for the run's record: its searches, and how it ended (0.8.5). */
+    static final ThreadLocal<ObjectNode> BY_SITE = new ThreadLocal<>();
+
+    /** What the summary says when the free search engine answered every search of the hiring sites and none of its answers held their pages (0.8.5). */
+    static final String LEFT_SITES = "The free search engine did not keep to the hiring sites today, so this part of the search could not look for openings there. "
+            + "The employers you named and the ones already on your list were still read. A search key makes this part dependable: serper_key (Serper) or brave_key (Brave).";
+
+    /** The same, for a person who has a key set: the paid engine did not answer these searches, so the advice to set one is not given (0.8.5). */
+    static final String LEFT_SITES_KEYED = "The free search engine answered this part of the search and did not keep to the hiring sites today, so it could not look for openings there. "
+            + "The employers you named and the ones already on your list were still read.";
+
+    /**
+     * What the summary adds when the free search engine answered every search of the hiring sites, kept to them and gave no employer
+     * (0.8.5): it ignores the title asked for, and finds far fewer openings there than a paid search (on 2026-11-27, over twelve bench
+     * seekers, 5 employers with a fitting opening through the free engine against 42 through Serper).
+     */
+    static final String FREE_WEAK = "This part used the free search engine, which finds far fewer openings on the hiring sites than a search key does: serper_key (Serper) or brave_key (Brave).";
 
     /** A source not asked, and why: in the log, and in the run's summary. */
     static void said(LibraryStore store, Career.Seeker s, String line) throws IOException { Career.log(store, s, line); SAID.get().add(line); }
 
     /**
-     * Why the search's web searches went where they went, after the look-ups' count of them (CareerLookups.line), so that the person reads
-     * one closing statement (0.8.4): a paid engine passed over at its month's limit says so in the web search's own words; with no paid
-     * search set and none made, the free one answered because no key is set. "" when there is nothing to add.
+     * Why the search's web searches went where they went, before the line on what it paid for (CareerLookups.line), so that the person
+     * reads one closing statement (0.8.4): a paid engine passed over at its month's limit says so in the web search's own words; with no
+     * paid search set and none made, the free one answered because no key is set. "" when there is nothing to add.
      */
     static String whyLine(Set<String> notes, int all, int paid, boolean paidSet) {
         StringBuilder b = new StringBuilder();
         for (String n : notes) b.append(b.length() > 0 ? " " : "").append(Career.cap(n.endsWith(".") ? n : n + "."));
-        if (all > 0 && paid == 0 && notes.isEmpty() && !paidSet) b.append("No key for a paid search service is set, so the free one answered them.");
+        if (all > 0 && paid == 0 && notes.isEmpty() && !paidSet) b.append(NO_KEY);
+        return b.toString();
+    }
+
+    /** What the summary ends with when no paid search was set and none was made. */
+    static final String NO_KEY = "No key for a paid search service is set, so every web search went to the free search engine.";
+
+    /**
+     * The search's summary as one account (0.8.5): the filter it used when it is not a new one, first; what it looked at and what fits;
+     * the employers kept out by their kind, beside the counts they explain; the public records; what the sources said, in the order the
+     * search heard it; why the web searches went where they went, the advice to set a key left out when the search by site's own sentence
+     * gave it (LEFT_SITES, FREE_WEAK); and last what the search paid for, with the look-ups left for the next search (0.8.5: the whole
+     * account of its web searches is its report, not its summary). Each part "" when there is nothing to say.
+     */
+    static String account(String fellBack, String counts, String kindSaid, String records, List<String> said, String searches, String why) {
+        if (said.contains(LEFT_SITES) || said.contains(FREE_WEAK)) why = why.replace(NO_KEY, "").strip();   // said once
+        StringBuilder b = new StringBuilder();
+        if (!fellBack.isEmpty()) b.append(fellBack).append(' ');
+        b.append(counts);
+        if (!kindSaid.isEmpty()) b.append(' ').append(kindSaid);
+        b.append(records);
+        if (!said.isEmpty()) b.append(' ').append(String.join(" ", said));
+        if (!why.isEmpty()) b.append(' ').append(why);
+        b.append(' ').append(searches);
         return b.toString();
     }
 
@@ -1258,13 +1883,13 @@ public final class CareerFind {
     /** As above; {@code vary} is a change for this search only, in the person's words, kept with the job and read when the run starts. */
     public static String file(LibraryStore store, Career.Seeker s, String patronDid, String kind, String vary) throws IOException {
         Jobs jobs = new Jobs(store, j -> { throw new IllegalStateException("filed only"); });
-        for (ObjectNode j : jobs.active()) if (j.path("kind").asText().startsWith("career-") && j.path("args").path("seeker").asText().equals(s.slug()))
+        for (ObjectNode j : jobs.active()) if (j.path("kind").asText().startsWith("career-") && !j.path("kind").asText().equals(CareerEmployers.JOB_KIND) && j.path("args").path("seeker").asText().equals(s.slug()))   // the field's research runs beside searches
             return "A search for " + s.name() + " is already " + (j.path("state").asText().equals("running") ? "running" : "waiting to start") + " (" + j.path("job_id").asText() + "); the runs page shows how far it has come.";
         ObjectNode args = M.createObjectNode().put("seeker", s.slug());
         if (vary != null && !vary.isBlank()) args.put("vary", vary.strip());
         String id = jobs.submit(kind, patronDid, args);
         String what = kind.equals("career-read") ? "The library will read " + readingsMax() + " more of the openings that pass, nearest first, about a minute each."
-                : "The search looks at up to " + companiesMax() + " employers, those you named first, reads their openings, keeps the ones that fit what you decided, and has the model read the "
+                : "The search looks at about " + companiesMax() + " employers, those you named first, reads their openings, keeps the ones that fit what you decided, and has the model read the "
                 + readingsMax() + " nearest to what you want. " + TAKES;
         return what + (vary != null && !vary.isBlank() ? " For this search only: " + vary.strip() + "; what you decided stands as it is." : "") + " It is filed as " + id + "; the runs page shows how far it has come, and the Career page's openings list fills as it goes."
                 + (Share.serviceRunning.getAsBoolean() ? "" : " The library's service is not running, so it starts when the service does: researchzosho service start.");
@@ -1275,7 +1900,10 @@ public final class CareerFind {
         Career.Seeker s = Career.seeker(store, job.path("args").path("seeker").asText(""));
         if (s == null) throw new IllegalArgumentException("The person this search was for is no longer in the library.");
         Progress p = sentence -> progress.accept(M.createObjectNode().put("phase", sentence).put("at", Instant.now().toString()));
-        return job.path("kind").asText().equals("career-read") ? more(store, s, p, stop) : run(store, s, p, stop, job.path("args").path("vary").asText(""));
+        PATRON.set(job.path("patron").asText("").isBlank() ? "person" : job.path("patron").asText());   // the jobs this search files are the same person's
+        JOB.set(job.path("job_id").asText(""));   // the search's record names the run it was, so the run's page and jobs <id> show its report (0.8.5)
+        try { return job.path("kind").asText().equals("career-read") ? more(store, s, p, stop) : run(store, s, p, stop, job.path("args").path("vary").asText("")); }
+        finally { PATRON.remove(); JOB.remove(); }
     }
 
     /** The model reads more of the openings that pass, nearest first; a sentence on how many. */
@@ -1297,10 +1925,13 @@ public final class CareerFind {
         for (Row r : v.passing()) at.add(CareerSearch.key(r.opening().company()));
         Map<String, ObjectNode> byName = new HashMap<>();
         for (ObjectNode c : v.companies()) byName.put(CareerSearch.key(c.path("name").asText()), c);
+        String town = CareerCut.townAsked(v.cut(), how);   // which of two towns of one name the person means: asked first (0.8.5)
+        if (!town.isEmpty()) b.append(town).append("\n\n");
         b.append("Openings for ").append(s.name()).append(v.searched().isEmpty() ? "" : ", searched " + v.searched()).append(": ").append(v.passing().size())
                 .append(v.passing().size() == 1 ? " passes" : " pass").append(" what you want, at ").append(at.size()).append(at.size() == 1 ? " company" : " companies")
-                .append("; the library read ").append(read).append(".\nWhat counts as a fit: ").append(CareerCut.summary(v.cut())).append(".\n");
-        if (CareerCut.stale(store, s)) b.append("What you want has changed since the cut was made; type ").append(how).append(" cut again to make it again from what you want, with no new search.\n");
+                .append("; the library read ").append(read).append(".\nWhat counts as a fit: ").append(CareerCut.summary(v.cut())).append(".")
+                .append(CareerCut.remoteAssumed(v.cut(), how).isEmpty() ? "" : " " + CareerCut.remoteAssumed(v.cut(), how)).append("\n");
+        if (CareerCut.stale(store, s)) b.append("What you want has changed since the filter was made; type ").append(how).append(" cut again to make it again from what you want, with no new search.\n");
         int n = 0;
         for (Row r : v.passing()) {
             if (!r.read() || !r.reactionWord().isEmpty()) continue;
@@ -1310,7 +1941,7 @@ public final class CareerFind {
             if (r.reading().path("unshaped").asBoolean(false)) b.append("   ").append(r.reading().path("raw").asText().replace("\n", "\n   ")).append('\n');
             String listed = r.kept() == null ? "" : r.kept().path("listed").asText("");
             ObjectNode co = byName.get(CareerSearch.key(listed.isEmpty() ? r.opening().company() : listed));
-            String needs = co == null ? "" : CareerCompany.needs(co);
+            String needs = co == null ? "" : CareerCompany.needs(store, co);
             if (!needs.isEmpty()) b.append("   ").append(needs).append(needs.startsWith("The ") || needs.startsWith("Even") ? "." : needs.startsWith("No card") ? ": " + how + " card " + co.path("name").asText() + ", or " + how + " dossier " + co.path("name").asText() + " for the full run." : ": " + how + " dossier " + co.path("name").asText() + ".").append('\n');
         }
         long more = v.passing().stream().filter(r -> r.read() && r.reactionWord().isEmpty()).count() - Math.min(n, show);
@@ -1320,11 +1951,12 @@ public final class CareerFind {
         return b.toString();
     }
 
-    /** One opening on a line: its short name, title, company, place, and when it was posted. */
+    /** One opening on a line: its short name, title, company, place, and when it was posted; for a near miss, why, as the page says it (0.8.5). */
     static String line(Row r) {
         Opening o = r.opening();
-        String place = o.location().isBlank() ? (o.remote() ? "remote" : "place not given") : o.location() + (o.remote() && !CareerSources.remote(o.location()) ? ", remote" : "");
-        String when = !o.posted().isBlank() ? "posted " + o.posted() : !o.postedNote().isBlank() ? "posted " + o.postedNote() : "no posting date";
-        return "[" + o.id() + "] " + o.title() + ", " + o.company() + " (" + place + "; " + when + ")";
+        String place = CareerOpeningsPage.places(r);   // with the places of the same posting's other listings (0.8.5)
+        String when = CareerSources.postedSaid(o).isEmpty() ? "no posting date" : CareerSources.postedSaid(o);
+        String why = r.verdict() != null && r.verdict().passes() ? r.verdict().why() : "", from = CareerOpeningsPage.roleFrom(o, r.kept()), listed = CareerOpeningsPage.listedSaid(r);
+        return "[" + o.id() + "] " + o.title() + ", " + o.company() + " (" + place + "; " + when + ")" + (from.isEmpty() ? "" : " · " + from) + (listed.isEmpty() ? "" : " · " + listed) + (why.isEmpty() ? "" : " · " + why);
     }
 }

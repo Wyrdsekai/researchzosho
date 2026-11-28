@@ -35,6 +35,7 @@ public final class NoLiveChecks implements BeforeEachCallback {
         Version.refreshes = false;   // no test asks GitHub which release is the latest, whatever home it makes for itself
         ContentJudge.use(NO);
         CareerCut.NEAR = (city, within, km) -> new CareerCut.Towns("", List.of());   // no test asks Wikidata for the towns near a city, the record's own among them, unless it sets its own
+        CareerCut.noSettlementLookUps();   // nor for the town of a remote posting (0.8.5)
         ImageText.useChecker(null);
         PageCheck.useGetter(null);
         // the hosts an earlier test said were the owner's, and its stand-ins, kept by host and port: a stub server of this test that the

@@ -66,10 +66,24 @@ public final class CareerWatch {
         List<Row> out = new ArrayList<>();
         if (since.isEmpty()) return out;
         for (Row r : v.passing()) {
-            String at = r.kept() == null ? "" : r.kept().path("first_seen_at").asText("");
-            if (!at.isEmpty() && at.compareTo(since) > 0 && r.reactionWord().isEmpty()) out.add(r);
+            boolean arrived = r.reactionWord().isEmpty();
+            for (Row x : withAlso(r)) {   // a posting listed again under a new address is not new: every listing of the row arrived since (0.8.5)
+                String at = x.kept() == null ? "" : x.kept().path("first_seen_at").asText("");
+                if (at.isEmpty() || at.compareTo(since) <= 0) arrived = false;
+            }
+            if (arrived) out.add(r);
         }
         return out;
+    }
+
+    /** A row's listing and the same posting's other listings shown with it, in order (0.8.5). */
+    static List<Row> withAlso(Row r) { List<Row> out = new ArrayList<>(List.of(r)); out.addAll(r.also()); return out; }
+
+    /** How many rows that pass arrived tonight: a posting listed again under a new address is not a new one (0.8.5). */
+    static int arrivedRows(View v, Set<String> arrived) {
+        int n = 0;
+        for (Row r : v.passing()) if (arrived.containsAll(r.ids())) n++;
+        return n;
     }
 
     /** The night's step: each person who watches, once a day. A sentence for the housekeeping's log. */
@@ -134,8 +148,7 @@ public final class CareerWatch {
         Set<String> arrived = new HashSet<>(all.keySet());
         arrived.removeAll(before);
         View v = CareerFind.view(store, s);
-        int passing = 0;
-        for (Row r : v.passing()) if (arrived.contains(r.opening().id())) passing++;
+        int passing = arrivedRows(v, arrived);
         int readings = modelAnswers && !stop.getAsBoolean() ? CareerFind.readSome(store, s, v, CareerFind.watchReadingsMax(), x -> { }, stop, arrived) : 0;
         ObjectNode w = state(store, s);
         w.put("last_run", today).put("last_new", passing);
@@ -182,7 +195,7 @@ public final class CareerWatch {
             b.append("<h2 id=\"new\">New since you last looked</h2>");
             Map<String, ObjectNode> byCompany = new HashMap<>();
             for (ObjectNode c : v.companies()) byCompany.put(CareerSearch.key(c.path("name").asText()), c);
-            for (Row r : fresh) b.append(CareerOpeningsPage.card(r, s, from, byCompany, writer));
+            for (Row r : fresh) b.append(CareerOpeningsPage.card(store, r, s, from, byCompany, writer));
         }
         return b.toString();
     }

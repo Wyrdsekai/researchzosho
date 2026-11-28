@@ -79,7 +79,7 @@ final class PhonePage {
             case "conv" -> PhoneDoor.json(x, 200, conv(store, patron, Pages.chatSession(store, patron, q), ""));
             case "live" -> PhoneDoor.json(x, 200, Pages.chatLive(store, patron, q.getOrDefault("session", "")));
             case "runs" -> PhoneDoor.json(x, 200, runs(store, phone));
-            case "reads" -> PhoneDoor.json(x, 200, reads(store));
+            case "reads" -> PhoneDoor.json(x, 200, reads(store, patron, q));
             case "read" -> PhoneDoor.json(x, 200, M.createObjectNode().put("html", read(store, patron, x.getRequestURI().getRawPath().substring("/m/read/".length()))));
             case "image" -> Pages.imageFile(x, store, patron, x.getRequestURI().getRawPath().substring("/m/images/".length()));
             case "ask" -> ask(door, d, store, x, phone, patron);
@@ -93,6 +93,14 @@ final class PhonePage {
                 new LibraryProtocol(store).job(a);
                 if (d != null) d.jobs().pickUp();
                 PhoneDoor.json(x, 200, M.createObjectNode().put("stopped", id));
+            }
+            case "runtakeup" -> {   // a failed run of this phone's, taken up again where it stopped; its start is held to the phone's cap as a new run's is (0.8.5)
+                String id = PhoneDoor.form(door.small(x, PhoneDoor.SMALL_BYTES)).getOrDefault("job_id", "").strip();
+                if (!PhoneRules.ownRun(store, id, phone.id())) { PhoneDoor.json(x, 403, M.createObjectNode().put("error", t(NOT_OURS))); return; }
+                ObjectNode a = M.createObjectNode(); a.put("op", "take_up"); a.put("job_id", id); a.set("patron", LibrarianDaemon.patronNode(patron));
+                ObjectNode r = new LibraryProtocol(store).job(a);
+                if (d != null) d.jobs().pickUp();
+                PhoneDoor.json(x, 200, M.createObjectNode().put("taken", id).put("said", r.path("said").asText("")));
             }
             default -> PhoneDoor.plain(x, 404, "Not found.");
         }
@@ -220,10 +228,14 @@ final class PhonePage {
 
     private static ObjectNode run(LibraryStore store, ObjectNode raw, long now, String phoneId) {
         RunProgress.View v = RunProgress.of(Jobs.view(raw), now);
-        ObjectNode r = M.createObjectNode().put("id", v.id()).put("name", Pages.runName(store, raw)).put("state", v.state()).put("stage", v.stage())
+        String waits = Pages.modelWaitSaid(raw);   // its model is away (0.8.5): the stage says since when, and that it goes on
+        ObjectNode r = M.createObjectNode().put("id", v.id()).put("name", Pages.runName(store, raw)).put("state", v.state()).put("stage", waits.isEmpty() ? v.stage() : waits)
                 .put("percent", Math.max(0, Math.min(100, v.percent()))).put("elapsed", RunProgress.elapsed(v.elapsedSeconds())).put("report", v.report())
                 .put("mine", !PhoneRules.phoneOfJob(raw.path("args")).isEmpty() && PhoneRules.phoneOfJob(raw.path("args")).equals(phoneId)).put("active", v.active());
-        if (!v.active() && !v.result().isBlank() && v.report().isEmpty()) r.put("said", Acquisitions.compress(v.result(), 300));   // a run that ended without a report says why (a cap, a stop, a failure)
+        boolean capped = Jobs.CAPPED.equals(v.state());   // stopped at a cap, its work kept (0.8.5): which cap, what was spent, how to go on, and its resume
+        r.put("takeUp", r.path("mine").asBoolean() && (capped || "failed".equals(v.state()) && raw.hasNonNull("kept_until") && Jobs.takesUp(raw)));   // its own failed run, still kept: it can be taken up again from here
+        if (capped) r.put("said", Acquisitions.compress(raw.path("waiting").asText(""), 400));
+        else if (!v.active() && !v.result().isBlank() && v.report().isEmpty()) r.put("said", Acquisitions.compress(v.result(), 300));   // a run that ended without a report says why (a cap, a stop, a failure)
         if (!v.report().isEmpty()) { try { Investigation inv = store.investigation(v.report()); if (inv != null) r.put("title", inv.title()); } catch (IOException | RuntimeException ignored) { } }
         return r;
     }
@@ -233,18 +245,37 @@ final class PhonePage {
     // ---------------------------------------------------------------- Read
 
     /** The recent reports, newest first. */
-    static ObjectNode reads(LibraryStore store) throws IOException {
+    static ObjectNode reads(LibraryStore store) throws IOException { return reads(store, Patrons.Patron.PERSON, Map.of()); }
+
+    /** How many reports a page of the Read tab holds; More brings the next as many. */
+    static final int READS = 30;
+
+    /**
+     * The reports, newest first, thirty at a time with the cursor of the next thirty, so the oldest is reachable (0.8.5); with words
+     * ({@code q}) the ones that hold them, best match first, each with the passage that holds them and its section. The list is
+     * library_reports.
+     */
+    static ObjectNode reads(LibraryStore store, Patrons.Patron patron, Map<String, String> q) throws IOException {
         ObjectNode o = M.createObjectNode();
         ArrayNode list = o.putArray("reports");
-        Path dir = store.investigationsDir();
-        if (!Files.isDirectory(dir)) return o;
-        List<Path> files;
-        try (var l = Files.list(dir)) { files = l.filter(p -> p.getFileName().toString().matches("I-\\d{4,}-.+\\.md")).sorted((a, b) -> b.getFileName().toString().compareTo(a.getFileName().toString())).limit(30).toList(); }
-        for (Path p : files) {
-            String id = p.getFileName().toString().replaceAll("\\.md$", "");
-            try { Investigation inv = store.investigation(id); if (inv != null) list.addObject().put("id", id).put("title", inv.title()).put("day", inv.recordedAt().length() >= 10 ? Chrome.now().day(inv.recordedAt().substring(0, 10)) : "").put("state", t(inv.state().name())); }
-            catch (IOException | RuntimeException unreadable) { /* left off the list */ }
+        String words = q.getOrDefault("q", "").strip();
+        ObjectNode a = M.createObjectNode();
+        a.set("patron", LibrarianDaemon.patronNode(patron));
+        a.put("k", READS);
+        if (!words.isEmpty()) a.put("words", words);
+        if (!q.getOrDefault("cursor", "").isBlank()) a.put("cursor", q.get("cursor"));
+        ObjectNode r;
+        try { r = new LibraryProtocol(store).reports(a); } catch (ProtocolError e) { o.put("said", e.getMessage()); return o; }
+        for (JsonNode x : r.path("reports")) {
+            ObjectNode row = list.addObject().put("id", x.path("id").asText()).put("title", x.path("title").asText())
+                    .put("day", Chrome.now().day(x.path("day").asText())).put("state", t(x.path("state").asText()))
+                    .put("claims", x.path("claims").asInt()).put("claimsSaid", Chrome.now().n(x.path("claims").asInt(), "1 claim", "{0} claims"));
+            if (x.hasNonNull("passage")) row.put("passage", x.path("passage").asText()).put("section", x.path("section").asText(""));
         }
+        if (r.hasNonNull("next_cursor")) o.put("next", r.get("next_cursor").asText());
+        o.put("total", r.path("total").asInt());
+        int total = r.path("total").asInt();
+        if (!words.isEmpty()) { o.put("words", words); o.put("said", (r.path("instead_said").asText("").isEmpty() ? "" : r.path("instead_said").asText() + " ") + (r.path("offered_said").asText("").isEmpty() ? "" : r.path("offered_said").asText() + " ") + ReportsPage.aboutAndMentions(r.path("about_total").asInt(total), r.path("mentions_total").asInt(0), words)); }
         return o;
     }
 
@@ -355,7 +386,7 @@ final class PhonePage {
         ObjectNode w = M.createObjectNode();
         w.put("ask", t("Ask")).put("runs", t("Runs")).put("read", t("Read")).put("send", t("Send")).put("picture", t(PICTURE)).put("placeholder", t("Ask the Librarian…"))
          .put("newConv", t("New conversation")).put("notPaired", t(NOT_PAIRED)).put("howToPair", t(HOW_TO_PAIR)).put("pairLink", t(PAIR_LINK)).put("pairFirst", t(PAIR_FIRST)).put("pair", t(PAIR))
-         .put("home", t(HOME)).put("homeAndroid", t(HOME_ANDROID)).put("homeIphone", t(HOME_IPHONE)).put("going", t(GOING)).put("since", t(SINCE)).put("recent", t(RECENT)).put("nothing", t(NOTHING_GOING)).put("noReports", t(NO_REPORTS)).put("stop", t("stop"))
+         .put("home", t(HOME)).put("homeAndroid", t(HOME_ANDROID)).put("homeIphone", t(HOME_IPHONE)).put("going", t(GOING)).put("since", t(SINCE)).put("recent", t(RECENT)).put("nothing", t(NOTHING_GOING)).put("noReports", t(NO_REPORTS)).put("narrow", t("Words the report holds…")).put("narrowGo", t("Narrow")).put("more", t("More")).put("noneHold", t("No report holds these words.")).put("stop", t("stop")).put("takeUp", t("Resume"))
          .put("report", t("the report")).put("back", t("Back")).put("thinking", t("The Librarian is thinking… this can take a while. You can type the next thing meanwhile."))
          .put("writing", t("Being written")).put("lost", t("The reply did not arrive here; the conversation keeps it. Reload the page in a moment."))
          .put("opening", t(OPENING)).put("loading", t(LOADING)).put("sending", t(SENDING)).put("stopping", t("stopping…")).put("again", t("Try again")).put("notBack", t(NOT_BACK));
@@ -484,6 +515,7 @@ final class PhonePage {
             + "function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}"
             + "function runRow(r){var d=el('div','run');d.appendChild(el('div','',r.name));var k=el('div','k',r.stage+' \\u00b7 '+r.elapsed+(r.active?' \\u00b7 '+r.percent+'%':''));d.appendChild(k);"
             + "if(r.active){var b=el('div','bar'),i=el('i');i.style.width=r.percent+'%';b.appendChild(i);d.appendChild(b);if(r.mine){var s=el('button','quiet',W.stop);s.addEventListener('click',function(){waitOn(s,W.stopping,after(s),function(){return post('/m/runs/stop',{job_id:r.id}).then(function(){runs(true)})})});d.appendChild(s)}}"
+            + "if(r.takeUp){var u=el('button','quiet',W.takeUp);u.addEventListener('click',function(){u.disabled=true;post('/m/runs/takeup',{job_id:r.id}).then(function(){runs(true)})});d.appendChild(u)}"
             + "if(r.said)d.appendChild(el('p','k',r.said));if(r.report){var a=el('a','',r.title||W.report);a.href='/m/read/'+r.report;a.addEventListener('click',function(ev){ev.preventDefault();show('read');open(r.report,a)});d.appendChild(a)}return d}"
             + "function runs(looked,shown){if(runsTimer)clearTimeout(runsTimer);var go=function(){return get('/m/runs').then(function(j){var t=$('t-runs');t.innerHTML='';if(j.month)t.appendChild(el('p','k',j.month));"
             + "[['going',W.going],['since',W.since],['recent',W.recent]].forEach(function(g){var rs=j[g[0]]||[];if(!rs.length&&g[0]!=='going')return;t.appendChild(el('h2','',g[1]));if(!rs.length)t.appendChild(el('p','k',W.nothing));rs.forEach(function(r){t.appendChild(runRow(r))})});"
@@ -492,11 +524,15 @@ final class PhonePage {
             + "document.addEventListener('visibilitychange',function(){if(!document.hidden&&!$('tabs').hidden)runs(tab==='runs')});"
             // Read
             // the Read tab shows the newest of what was asked: a list asked before a report, or a report before another, is not drawn over it
-            + "var readSeq=0;"
-            + "function reads(shown){var my=++readSeq,go=function(){return get('/m/read').then(function(j){if(my!==readSeq)return;var t=$('t-read');t.innerHTML='';if(!j.reports.length)t.appendChild(el('p','k',W.noReports));j.reports.forEach(function(r){var a=el('a','rep');a.href='/m/read/'+r.id;a.appendChild(el('div','',r.title));a.appendChild(el('div','k',r.day+' \\u00b7 '+r.state));"
-            + "a.addEventListener('click',function(ev){ev.preventDefault();open(r.id,a)});t.appendChild(a)})})};if(shown)waitOn(null,W.loading,top($('t-read')),go);else go().catch(function(){})}"
+            + "var readSeq=0,readWords='';"
+            // the list: a box for words at its head, thirty reports, and More for the next thirty (0.8.5); Back from a report comes to the same words
+            + "function reads(shown,words,cursor){if(!cursor)readWords=words||'';var my=++readSeq,w=readWords,go=function(){var u='/m/read',qs=[];if(w)qs.push('q='+encodeURIComponent(w));if(cursor)qs.push('cursor='+encodeURIComponent(cursor));if(qs.length)u+='?'+qs.join('&');return get(u).then(function(j){if(my!==readSeq)return;var t=$('t-read');"
+            + "if(!cursor){t.innerHTML='';var f=el('form','row'),i=el('input');i.name='q';i.value=w;i.placeholder=W.narrow;i.setAttribute('aria-label',W.narrow);f.appendChild(i);f.appendChild(el('button','',W.narrowGo));f.addEventListener('submit',function(ev){ev.preventDefault();reads(true,i.value.trim())});t.appendChild(f);if(j.said)t.appendChild(el('p','k',j.said))}"
+            + "else{var old=t.querySelector('.more');if(old)old.parentNode.removeChild(old)}"
+            + "if(!j.reports.length&&!cursor)t.appendChild(el('p','k',w?W.noneHold:W.noReports));j.reports.forEach(function(r){var a=el('a','rep');a.href='/m/read/'+r.id;a.appendChild(el('div','',r.title));a.appendChild(el('div','k',r.day+' \\u00b7 '+r.state+' \\u00b7 '+r.claimsSaid));if(r.passage)a.appendChild(el('div','k',(r.section?r.section+': ':'')+r.passage));"
+            + "a.addEventListener('click',function(ev){ev.preventDefault();open(r.id,a)});t.appendChild(a)});if(j.next){var m=el('button','quiet more',W.more);m.addEventListener('click',function(){reads(false,w,j.next)});t.appendChild(m)}})};if(shown)waitOn(null,W.loading,top($('t-read')),go);else go().catch(function(){})}"
             + "function open(id,from){if(from&&from.getAttribute&&from.getAttribute('aria-busy')==='true')return;var my=++readSeq,inRead=from&&from.closest&&from.closest('#t-read');waitOn(inRead?from:null,W.opening,inRead?after(from):top($('t-read')),function(){return get('/m/read/'+id).then(function(j){if(my!==readSeq)return;"
-            + "var t=$('t-read');t.innerHTML='';var b=el('button','quiet',W.back);b.addEventListener('click',function(){reads(true)});t.appendChild(b);var d=el('div');d.innerHTML=j.html;t.appendChild(d);links(d);window.scrollTo(0,0)})})}"
+            + "var t=$('t-read');t.innerHTML='';var b=el('button','quiet',W.back);b.addEventListener('click',function(){reads(true,readWords)});t.appendChild(b);var d=el('div');d.innerHTML=j.html;t.appendChild(d);links(d);window.scrollTo(0,0)})})}"
             + "var nb=document.querySelectorAll('nav button');for(var i=0;i<nb.length;i++)nb[i].addEventListener('click',function(){show(this.getAttribute('data-tab'))});"
             + "$('pair').addEventListener('click',function(){var c=codeHere();if(c)pair(c)});"
             + "words();start()});";

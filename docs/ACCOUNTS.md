@@ -554,7 +554,7 @@ researchzosho accounts usage "Ann Example"               # one account's month, 
 ### A cap reached midway
 
 When a use reaches its cap (its own ceiling, or its account's month), the library stops the work after the call it is making and
-keeps what it did. The node's gate refuses anything past the cap and a tenth more ($0.25 at least) meanwhile. A research run then
+keeps what it did. The node's gate makes no call whose most would pass the cap meanwhile. A research run then
 waits, stopped at its cap: the runs strip, the run's page and `library_job` say why. Resume (the button, or `library_job` with
 `op=resume`) asks the service again. While the cap holds the answer is its sentence and the run keeps waiting; once the cap is
 raised, or the month turns, the run goes on from where it stopped and finishes. A run stopped this way has two uses, one each
@@ -661,11 +661,15 @@ at a quarter more than reading, or at an entry's fourth price. A search place's 
 are refused (see above). `accounts usage` says how many of the month's
 model counts were worked out from sizes.
 
-Each model call puts aside what it may cost before it is passed on (what it sends, at four bytes a token, and the most it may
-write, at its entry's prices) against its use's ceiling and its account's month, and gives it back once what it cost is written:
-calls made at once see each other, so together they cannot pass the cap by more than one call.
-A use may spend its ceiling and a tenth more ($0.25 at least), and an account its month and a tenth more, so the work's last unit
-can finish. Past that, the gate refuses the next model call or search with a sentence and the work stops there. Searches are also
+Each model call and each paid search puts aside what it may cost before it is passed on (for a model call, what it sends, read as
+tokens by the kind of each character and a picture by its size, and the most it may write, at its entry's prices; for a search, its
+price) against its use's ceiling and its account's month, and gives it back once what it cost is written. A call is passed on only
+while what was spent and its own most are within each; one that only other calls in flight leave no room for is answered "not
+now" at once, and the library waits and asks again after a second, two, then every five (ten minutes at most, half a minute for
+a person waiting on a chat answer; then it is not made and says how long it waited). A caller that does not say it waits (a
+program's own client, a library of an earlier version) is refused at the cap there instead, as before. So a use never passes its ceiling, nor an account its month, and work
+stops at most one call's most below it. The refusal says what was spent and what the next step could have cost; the run's resume
+waits until there is room under the cap for that step. Searches are also
 held to the `searches` cap, and connections to the web to the `fetches` cap: past it the web gate refuses them, and no new
 research run or page added by its address starts. While the libraries an account keeps hold as much as `storage_mb` lets them, as last measured,
 nothing more is added to them, whoever asks: no page by its address, document, research run, translation or picture. Reading and

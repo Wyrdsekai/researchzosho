@@ -82,7 +82,8 @@ class ChromeTest {
     static final List<String> PAGES = List.of("/", "/past", "/updates", "/connect", "/keep", "/settings", "/search?q=gears", "/ask?q=gears", "/entry/F-0001-gears", "/entry/I-0001-which-book-on-eclipses",
             "/entry/I-0001-which-book-on-eclipses?beside=1", "/subjects", "/changes", "/dossier", "/questions", "/questions?show=all&type=check", "/inbox", "/add", "/sources", "/jobs", "/jobs/J-0001", "/research", "/research?q=Who+measured+the+tooth+profiles",
             "/explain", "/help", "/map", "/login", "/join?code=nope", "/account", "/owned", "/suggest", "/homes", "/homes?search=ada-example", "/career", "/career?seeker=first-person", "/video", "/video?q=tea", "/patents", "/chat?new=1", "/no-such-page",
-            "/seeks", "/perspectives", "/submit", "/forecasts", "/bridges", "/launch", "/db", "/books", "/podcasts", "/images");
+            "/seeks", "/perspectives", "/submit", "/forecasts", "/bridges", "/launch", "/db", "/books", "/podcasts", "/images", "/reports?q=eclipses", "/search?q=gears&kind=report",
+            "/entry/I-0001-which-book-on-eclipses?find=table", "/jobs?kind=research");
 
     /** English the pages used to show inside a translated sentence, made in code: none may stand in a page in another language. */
     static final List<String> ENGLISH_MADE = List.of(" checked, the default; quick ", "(a first guess: nothing has been timed on this model yet)");

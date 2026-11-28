@@ -1038,11 +1038,14 @@ final class RunPictures {
     }
 
     /** A hosted seeing entry's tokens on the run's tally, as the translator's are; nothing for a local one or when no picture was judged. */
-    void tally(LibraryStore store, String jobId, String reportId, long seconds) {
-        if (eyes == null || !eyes.hosted()) return;
+    void tally(LibraryStore store, String jobId, String reportId, long seconds) { tally(store, jobId, reportId, seconds, "filed"); }
+
+    /** The same, with how the run ended ({@code status}): a run that files nothing writes its seeing entry's line all the same (0.8.5). */
+    void tally(LibraryStore store, String jobId, String reportId, long seconds, String status) {
+        if (eyes == null || !eyes.hosted() || store == null) return;
         long[] u; synchronized (usage) { u = usage.clone(); }
         if (u[0] + u[2] == 0) return;
-        try { Spend.record(store, jobId, reportId, eyes, u, eyes.cost(u[0], u[1], u[2]), seconds, "filed", "pictures"); } catch (IOException ignored) { /* the tally is a record, not a gate */ }
+        try { Spend.record(store, jobId, reportId, eyes, u, eyes.cost(u[0], u[1], u[2]), seconds, status, "pictures"); } catch (IOException ignored) { /* the tally is a record, not a gate */ }
     }
 
     /** The run's tokens on the seeing entry so far: prompt, cached, completion. */

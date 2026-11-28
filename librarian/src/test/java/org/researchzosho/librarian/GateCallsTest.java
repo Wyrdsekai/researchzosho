@@ -170,10 +170,10 @@ class GateCallsTest {
         NodeGates.HOSTED = d -> d != null && d.startsWith("http://127.0.0.1:9");
         set("RESEARCHZOSHO_DRIVE", drive); set("RESEARCHZOSHO_MODEL", "an-unpriced-model");
         gates = NodeGates.of(store);
-        AccountStore.Use u = use("acct_d", 1_000, "operator");
-        String id = gates.reserve(u, drive, "{\"model\":\"an-unpriced-model\",\"max_tokens\":40000,\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}".getBytes(StandardCharsets.UTF_8));
-        assertFalse(id.startsWith("!"), id);
-        assertEquals("!use", store.reserve(u.account(), u.id(), 0, 1_000, -1, AccountStore.month(System.currentTimeMillis())),
-                "40,000 tokens at the unpriced $15 a million, $0.60, is held against the use while the call runs");
+        AccountStore.Use u = use("acct_d", 1_000_000, "operator");
+        String id = gates.reserve(u, drive, "{\"model\":\"an-unpriced-model\",\"max_tokens\":40000,\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}".getBytes(StandardCharsets.UTF_8)).answer();
+        assertFalse(id.startsWith("!") || id.startsWith("~"), id);
+        assertEquals("~use", store.reserve(u.account(), u.id(), 500_000, 1_000_000, -1, AccountStore.month(System.currentTimeMillis())),
+                "40,000 tokens at the unpriced $15 a million, $0.60, is held against the use while the call runs: a call of $0.50 waits for it");
     }
 }

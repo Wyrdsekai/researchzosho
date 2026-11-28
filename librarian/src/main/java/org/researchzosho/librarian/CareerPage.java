@@ -220,12 +220,18 @@ public final class CareerPage {
 
     /** Where the search stands, at the top of the person's page: not run yet, running, or what the last one found, with the button that starts it and the way to the openings list. */
     static String searchStand(LibraryStore store, Career.Seeker s, boolean writer) throws IOException {
-        String running = CareerOpeningsPage.running(store, s);
+        String running = CareerOpeningsPage.running(store, s), field = CareerOpeningsPage.fieldRunning(store, s);
         String link = "<a href=\"/career/openings?seeker=" + Pages.esc(s.slug()) + "\">";
+        if (!field.isEmpty()) return searchStandWithout(store, s, writer, running, link) + "<p class=\"notice\">" + Pages.esc(field) + "</p>";   // the research of the field, beside whatever the search does
+        return searchStandWithout(store, s, writer, running, link);
+    }
+
+    /** Where the search stands, the field's research aside. */
+    private static String searchStandWithout(LibraryStore store, Career.Seeker s, boolean writer, String running, String link) throws IOException {
         if (!running.isEmpty()) return "<div class=\"notice\"><b>" + t("The search is on.") + "</b> " + Pages.esc(running) + " " + t("{0} fills as it goes; {1} shows how far it has come.", link + t("The openings list") + "</a>", "<a href=\"/jobs\">" + t("the runs page") + "</a>") + "</div>";
         CareerFind.View v = CareerFind.view(store, s);
         if (v.companies().isEmpty() && v.openings() == 0) {
-            return "<div class=\"notice\"><b>" + t("No search yet.") + "</b> " + t("A search lists the employers of your place, the ones you named first, reads their openings, keeps the ones that fit what you decided, and has the model read the nearest; it takes about ten to fifteen minutes, and the first search in a month for the field you decided also researches that field's employers, about eight minutes more, longer when the model is busy.") + " "
+            return "<div class=\"notice\"><b>" + t("No search yet.") + "</b> " + t("A search lists the employers of your place, the ones you named first, reads their openings, keeps the ones that fit what you decided, and has the model read the nearest; it takes about five to ten minutes. The first search in a month for a field you decided also starts the research of that field's employers, a run of its own of 5 to 15 minutes; the search does not wait for it, and its employers join your list when it ends.") + " "
                     + t("The more the library knows of you below, the better it looks.") + " " + (writer ? searchButton(s, t("Look for openings")) : "") + "</div>";
         }
         Set<String> at = new HashSet<>();
@@ -282,6 +288,9 @@ public final class CareerPage {
         List<String> parts = new ArrayList<>();
         if (search > 0) parts.add(t("{0} by the search of the hiring sites", search));
         if (exa > 0) parts.add(t("{0} by Exa", exa));
+        if (run.path("by_site").path("state").asText("").equals("left")) parts.add(run.path("by_site").path("keyed").asBoolean(false)   // the advice to set a key only to a person who has none
+                ? t("the free search engine did not keep to the hiring sites, so they could not be searched")
+                : t("the free search engine did not keep to the hiring sites, so they could not be searched; a search key makes this dependable"));   // 0.8.5
         return parts.isEmpty() ? "" : " <span class=\"k\">(" + Pages.esc(String.join(", ", parts)) + ")</span>";
     }
 
@@ -305,12 +314,13 @@ public final class CareerPage {
 
     static String openings(LibraryStore store, Career.Seeker s, boolean writer) throws IOException {
         StringBuilder b = new StringBuilder("<h2 id=\"openings\">").append(t("Openings")).append("</h2>");
-        String running = CareerOpeningsPage.running(store, s);
+        String running = CareerOpeningsPage.running(store, s), field = CareerOpeningsPage.fieldRunning(store, s);
         CareerFind.View v = CareerFind.view(store, s);
         String link = "<a href=\"/career/openings?seeker=" + Pages.esc(s.slug()) + "\">";
         if (!running.isEmpty()) b.append("<p class=\"notice\">").append(Pages.esc(running)).append(" ").append(t("{0} fills as it goes.", link + t("The openings list") + "</a>")).append("</p>");
+        if (!field.isEmpty()) b.append("<p class=\"notice\">").append(Pages.esc(field)).append("</p>");   // the research of the field, beside the search (0.8.5)
         if (v.companies().isEmpty() && v.openings() == 0) {
-            b.append("<p>").append(t("No search yet.")).append(" ").append(t("A search lists the employers for you, the ones you named first, then those the public records and the lists for your work and place name, reads their openings from their own hiring pages, keeps the ones that fit what you decided, and has the model read the nearest. It takes about ten to fifteen minutes; the first search in a month for the field you decided also researches that field's employers, about eight minutes more, longer when the model is busy.")).append("</p>");
+            b.append("<p>").append(t("No search yet.")).append(" ").append(t("A search lists the employers for you, the ones you named first, then those the public records and the lists for your work and place name, reads their openings from their own hiring pages, keeps the ones that fit what you decided, and has the model read the nearest. It takes about five to ten minutes. The first search in a month for a field you decided also starts the research of that field's employers, a run of its own of 5 to 15 minutes; the search does not wait for it, and its employers join your list when it ends.")).append("</p>");
             if (writer && running.isEmpty()) b.append(searchButton(s, t("Look for openings")));
             return b.toString();
         }

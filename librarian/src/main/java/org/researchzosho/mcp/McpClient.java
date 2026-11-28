@@ -174,6 +174,8 @@ public final class McpClient implements AutoCloseable {
     static final BooleanSupplier NEVER = () -> false;
     /** How often a wait looks whether it was stopped. */
     static final long SLICE_MS = 250;
+    /** How long a closing client gives a server's program to end after each word: its input closed, then told. A test shortens it. */
+    static volatile long END_WAIT_MS = 2_000;
 
     JsonNode rpc(String method, ObjectNode params, Duration timeout, boolean again) throws IOException { return rpc(method, params, timeout, again, NEVER); }
 
@@ -354,9 +356,9 @@ public final class McpClient implements AutoCloseable {
             try { process.descendants().forEach(kids::add); } catch (RuntimeException ignored) { }
             try { toServer.close(); } catch (IOException ignored) { }
             try {
-                if (!process.waitFor(2, TimeUnit.SECONDS)) {
+                if (!process.waitFor(END_WAIT_MS, TimeUnit.MILLISECONDS)) {
                     process.destroy();
-                    if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly();
+                    if (!process.waitFor(END_WAIT_MS, TimeUnit.MILLISECONDS)) process.destroyForcibly();
                 }
             } catch (InterruptedException e) { Thread.currentThread().interrupt(); process.destroyForcibly(); }
             for (ProcessHandle k : kids) if (k.isAlive()) k.destroy();

@@ -38,6 +38,7 @@ public final class CareerOpeningsPage {
         StringBuilder b = new StringBuilder();
         b.append("<p class=\"k\"><a href=\"/career?seeker=").append(Pages.esc(s.slug())).append("\">").append(Pages.esc(s.name())).append("'s career page</a></p>");
         View v = CareerFind.view(store, s);
+        b.append(town(v.cut(), s, writer));   // which of two towns of one name the person means: asked first, however the search ended (0.8.5)
         if (run != null && !run.isBlank()) return b.append(pastSearch(store, s, v, run.strip(), writer)).toString();
         String running = running(store, s);
         if (!running.isEmpty()) b.append("<p class=\"notice\">").append(Pages.esc(running)).append(" <a href=\"/jobs\">The runs page</a> shows how far it has come.</p>");
@@ -57,10 +58,17 @@ public final class CareerOpeningsPage {
                 .append(" on the list; the library could read the openings of ").append(readable).append(". <b>").append(v.passing().size()).append(v.passing().size() == 1 ? " opening" : " openings")
                 .append(v.cut().cutsNothing() && !v.passing().isEmpty() ? "</b> read, at " : (v.passing().size() == 1 ? " fits</b> what you decided, at " : " fit</b> what you decided, at ")).append(passAt.size()).append(passAt.size() == 1 ? " employer" : " employers").append("; the library read ").append(read).append(".")
                 .append(v.cut().cutsNothing() && !v.passing().isEmpty() ? " The role and the place are not decided yet, so the library sorted them by its guesses; the ones that match both come first, and the rest stay closed below." : "").append("</p>");
+        List<String> kinds = CareerKind.kinds(store, s);
+        Map<String, Integer> kindOut = CareerKind.keptOut(v);
+        if (!kindOut.isEmpty()) b.append("<p class=\"notice\">").append(Pages.esc(t("{0} openings at employers of a kind you rule out ({1}) are kept out: {2}. To see one's openings, keep it in your list of employers.",
+                kindOut.values().stream().mapToInt(Integer::intValue).sum(), String.join(", ", kinds), CareerKind.names(new ArrayList<>(kindOut.keySet()), 8)))).append("</p>");
+        List<String> notKnown = CareerKind.notKnown(store, s, v, kinds);
+        if (!notKnown.isEmpty()) b.append("<p class=\"k\">").append(Pages.esc(t("The library does not know what these employers do, so it could not tell whether they are of a kind you rule out ({0}): {1}.",
+                String.join(", ", kinds), CareerKind.names(notKnown, 8)))).append("</p>");
         if (looked > 0 && readable == 0) b.append("<p class=\"notice\">The library found employers for you but could read the openings of none of them: their hiring pages are built in the browser or kept by a hiring system the library does not read yet. The list below names each employer; open its own page for its openings, and tell the library the address of its careers page with the Keep box below to have it tried again.</p>");
         else if (CareerFind.almostNoneThrough(v) != null) {
             int[] none = CareerFind.almostNoneThrough(v);
-            b.append("<p class=\"notice\">").append(Pages.esc(Chrome.now().t("The cut let {0} of the {1} openings read through: {2}. If that keeps out titles you want, change it below.", none[0], none[1], CareerCut.summary(v.cut())))).append("</p>");
+            b.append("<p class=\"notice\">").append(Pages.esc(Chrome.now().t("The filter let {0} of the {1} openings read through: {2}. If that keeps out titles you want, change it below.", none[0], none[1], CareerCut.summary(v.cut())))).append("</p>");
         }
         else if (readable > 0 && v.passing().isEmpty()) b.append("<p class=\"notice\">The library read openings at ").append(readable).append(readable == 1 ? " employer" : " employers").append(" and none fits what you decided. What counts as a fit is below, with a way to change it; the employers' table says what each had.</p>");
         CareerShape.Shape shape = CareerShape.kept(store, s);
@@ -82,7 +90,7 @@ public final class CareerOpeningsPage {
         b.append(cut(v.cut(), s, writer));
 
         List<Row> passed = new ArrayList<>();
-        openingsSections(b, v.passing(), v.aside(), v, s, from, byCompany, writer, passed);
+        openingsSections(store, b, v.passing(), v.aside(), v, s, from, byCompany, writer, passed);
         b.append(companies(store, v, s, writer));
         if (!passed.isEmpty()) {
             b.append("<details><summary>Passed <span class=\"k\">").append(passed.size()).append("</span></summary><ul>");
@@ -126,9 +134,9 @@ public final class CareerOpeningsPage {
      * The openings themselves, as the page lists them: liked first, then the ones the library read, then the unread by how closely each
      * matches the role and the place, then what the decisions set aside; {@code passed} collects the ones the person passed on, listed last.
      */
-    static void openingsSections(StringBuilder b, List<Row> rows, List<Row> aside, View v, Career.Seeker s, Map<String, String> from, Map<String, ObjectNode> byCompany, boolean writer, List<Row> passed) { openingsSections(b, rows, aside, v.cut(), s, from, byCompany, writer, passed); }
+    static void openingsSections(LibraryStore store, StringBuilder b, List<Row> rows, List<Row> aside, View v, Career.Seeker s, Map<String, String> from, Map<String, ObjectNode> byCompany, boolean writer, List<Row> passed) { openingsSections(store, b, rows, aside, v.cut(), s, from, byCompany, writer, passed); }
 
-    static void openingsSections(StringBuilder b, List<Row> rows, List<Row> aside, Cut cut, Career.Seeker s, Map<String, String> from, Map<String, ObjectNode> byCompany, boolean writer, List<Row> passed) {
+    static void openingsSections(LibraryStore store, StringBuilder b, List<Row> rows, List<Row> aside, Cut cut, Career.Seeker s, Map<String, String> from, Map<String, ObjectNode> byCompany, boolean writer, List<Row> passed) {
         List<Row> readRows = new ArrayList<>(), liked = new ArrayList<>();
         List<Row> fit = new ArrayList<>(), same = new ArrayList<>(), nearly = new ArrayList<>(), far = new ArrayList<>();   // the unread, by how closely each matches the role and the place
         for (Row r : rows) {
@@ -143,13 +151,13 @@ public final class CareerOpeningsPage {
         }
         if (!liked.isEmpty()) {
             b.append("<h2>Liked</h2>");
-            for (Row r : liked) b.append(card(r, s, from, byCompany, writer));
+            for (Row r : liked) b.append(card(store, r, s, from, byCompany, writer));
         }
         b.append("<h2>Read by the library</h2>");
         if (readRows.isEmpty()) b.append("<p>None yet.</p>");
         else {
             b.append("<p class=\"k\">The openings nearest to what you want, at most three from one company before a fourth from any. The reading says what fits, what goes against what you want, and what the opening does not say.</p>");
-            for (Row r : readRows) b.append(card(r, s, from, byCompany, writer));
+            for (Row r : readRows) b.append(card(store, r, s, from, byCompany, writer));
         }
         if (!fit.isEmpty() || !same.isEmpty() || !nearly.isEmpty() || !far.isEmpty()) {
             String as = cut.cutsNothing() ? "as the library guesses them until you decide" : "as you decided them";
@@ -161,10 +169,10 @@ public final class CareerOpeningsPage {
             if (!same.isEmpty()) b.append("<details open><summary><b>").append(Pages.esc(t("Other titles of the same work"))).append("</b> <span class=\"k\">").append(same.size()).append(same.size() == 1 ? " opening" : " openings")
                     .append("</span></summary><p class=\"k\">").append(Pages.esc(t(cut.by().equals("library")
                             ? "These carry one of the other titles the library takes for the same work ({0}), not a title you search for. The library guessed these titles; to drop one, take it out of the other titles of the same work in the form below."
-                            : "These carry one of the other titles of the same work in your cut ({0}), not a title you search for. To drop one, take it out of the other titles of the same work in the form below.", String.join(", ", otherTitles(cut)))))
+                            : "These carry one of the other titles of the same work in your filter ({0}), not a title you search for. To drop one, take it out of the other titles of the same work in the form below.", String.join(", ", otherTitles(cut)))))
                     .append("</p>").append(byEmployer(same, true, 15, 300, s, from, writer)).append("</details>");
             if (!nearly.isEmpty()) b.append("<details><summary><b>Near misses</b> <span class=\"k\">").append(nearly.size()).append(nearly.size() == 1 ? " opening" : " openings")
-                    .append(": the role elsewhere or remote, or the place with another role, or no place given</span></summary>").append(byEmployer(nearly, false, 8, 300, s, from, writer)).append("</details>");
+                    .append(": the role elsewhere or remote, or the place with another role, or no place given, or remote without saying from where or at an employer that hires in another country, or a title shared with a role you keep out</span></summary>").append(byEmployer(nearly, false, 8, 300, s, from, writer)).append("</details>");
             if (!far.isEmpty()) b.append("<details><summary><b>The rest</b> <span class=\"k\">").append(far.size()).append(far.size() == 1 ? " opening" : " openings")
                     .append(": neither the role nor the place</span></summary>").append(byEmployer(far, false, 5, 200, s, from, writer)).append("</details>");
         }
@@ -218,20 +226,24 @@ public final class CareerOpeningsPage {
         List<Row> rows = new ArrayList<>(), aside = new ArrayList<>();
         List<Row> all = new ArrayList<>(v.passing()); all.addAll(v.aside());
         List<String> keepOut = CareerSearch.keepOut(store, s);
+        int stillThen = 0, asideThen = 0;   // the openings of then a row now stands for: its own and the listings shown with it (0.8.5)
         for (Row r : all) {
-            if (!then.contains(r.opening().id())) continue;
-            if (!own) { (v.passing().contains(r) ? rows : aside).add(r); continue; }
-            CareerCut.Verdict w = CareerCut.judge(runCut, r.opening(), keepOut);
+            int of = (int) r.ids().stream().filter(then::contains).count();
+            if (of == 0) continue;
+            CareerCut.Verdict w = own ? CareerCut.judge(runCut, r.opening(), keepOut) : null;
+            boolean passes = own ? w.passes() : v.passing().contains(r);
+            if (passes) stillThen += of; else asideThen += of;
+            if (!own) { (passes ? rows : aside).add(r); continue; }
             (w.passes() ? rows : aside).add(w.passes() ? r : new Row(r.opening(), r.kept(), w, r.rank(), r.reading(), r.reaction()));
         }
-        int left = then.size() - rows.size() - aside.size();
+        int left = then.size() - stillThen - asideThen;
         b.append("<h2>The search of ").append(Pages.esc(j.path("at").asText("").replace("T", " "))).append("</h2>");
-        if (!j.path("vary").asText("").isEmpty()) b.append("<p class=\"notice\"><b>For that search only:</b> ").append(Pages.esc(j.path("vary").asText())).append(". What you decided stood as it was; the openings here are judged by that search's own cut.</p>");
+        if (!j.path("vary").asText("").isEmpty()) b.append("<p class=\"notice\"><b>For that search only:</b> ").append(Pages.esc(j.path("vary").asText())).append(". What you decided stood as it was; the openings here are judged by that search's own filter.</p>");
         b.append("<p>It looked at ").append(looked).append(looked == 1 ? " employer" : " employers").append(research > 0 ? ", " + research + " of them named by the library's research," : "").append(" and could read the openings of ").append(readable)
          .append(". <b>").append(then.size()).append(then.size() == 1 ? " opening passed" : " openings passed").append("</b> what counted as a fit then")
          .append(ways(j))
          .append("; the library read ").append(readThen.size()).append(". ")
-         .append("Of those, ").append(rows.size()).append(own ? " still pass that search's cut" : " still pass what you decided now").append(aside.isEmpty() ? "" : ", " + aside.size() + " are set aside by it").append(left > 0 ? ", and " + left + " have left the boards since" : "").append(". ")
+         .append("Of those, ").append(stillThen).append(own ? " still pass that search's filter" : " still pass what you decided now").append(asideThen == 0 ? "" : ", " + asideThen + " are set aside by it").append(left > 0 ? ", and " + left + " have left the boards since" : "").append(". ")
          .append(link).append("The openings as they stand</a>.</p>");
         b.append("<p class=\"k\">What counted as a fit then: ").append(Pages.esc(Career.cap(j.path("cut").asText("")))).append(".</p>");
         Map<String, String> from = sources(v);
@@ -239,23 +251,45 @@ public final class CareerOpeningsPage {
         for (ObjectNode c : v.companies()) byCompany.put(CareerSearch.key(c.path("name").asText()), c);
         List<Row> passed = new ArrayList<>();
         if (rows.isEmpty() && aside.isEmpty()) b.append("<p>None of what it found is on the lists now.</p>");
-        else openingsSections(b, rows, aside, runCut, s, from, byCompany, writer, passed);
+        else openingsSections(store, b, rows, aside, runCut, s, from, byCompany, writer, passed);
         if (!passed.isEmpty()) {
             b.append("<details><summary>Passed <span class=\"k\">").append(passed.size()).append("</span></summary><ul>");
             for (Row r : passed) b.append("<li>").append(line(r, from)).append(r.reaction().path("why").asText("").isBlank() ? "" : " <span class=\"k\">— " + Pages.esc(r.reaction().path("why").asText()) + "</span>").append(writer ? undo(r, s) : "").append("</li>");
             b.append("</ul></details>");
         }
+        b.append(spent(j));
         return b.toString();
+    }
+
+    /** What a past search spent on web searches, under its heading, from its record (0.8.5); "" for a record that does not keep it. */
+    static String spent(JsonNode run) {
+        List<String> said = CareerLookups.reported(run.path("web_searches"));
+        return said.isEmpty() ? "" : "<h2>" + Pages.esc(t("Web searches and what they cost")) + "</h2><p class=\"k\">" + Pages.esc(String.join(" ", said)) + "</p>";
     }
 
     /** A search for this person that is waiting or running, in a sentence; "" when none. */
     static String running(LibraryStore store, Career.Seeker s) throws IOException {
         Jobs jobs = new Jobs(store, j -> { throw new IllegalStateException("read only"); });
         for (ObjectNode j : jobs.active()) {
-            if (!j.path("kind").asText().startsWith("career-") || !j.path("args").path("seeker").asText().equals(s.slug())) continue;
+            if (!j.path("kind").asText().startsWith("career-") || j.path("kind").asText().equals(CareerEmployers.JOB_KIND) || !j.path("args").path("seeker").asText().equals(s.slug())) continue;   // the field's research runs beside a search, said on its own
             boolean run = j.path("state").asText().equals("running");
             String what = j.path("kind").asText().equals("career-read") ? "More readings are " : "A search is ";
             return what + (run ? "running: " + RunProgress.stage(j.path("progress")) + "." : "waiting to start.");
+        }
+        return "";
+    }
+
+    /** Where the research of the person's field stands while it is under way (0.8.5), in a sentence for the page; "" when it is not. */
+    static String fieldRunning(LibraryStore store, Career.Seeker s) throws IOException {
+        Jobs jobs = new Jobs(store, j -> { throw new IllegalStateException("read only"); });
+        for (ObjectNode j : jobs.active()) {
+            if (!j.path("kind").asText().equals(CareerEmployers.JOB_KIND) || !j.path("args").path("seeker").asText().equals(s.slug())) continue;
+            String field = j.path("args").path("field").asText(""), place = j.path("args").path("place").asText(""), id = j.path("job_id").asText("");
+            String of = "The research of the employers in the field of " + field + CareerEmployers.where(place), after = "; the openings below need not wait for it, and its employers join your list when it ends.";
+            if (!j.path("state").asText().equals("running")) return of + " waits to start as a run of its own (" + id + "), " + CareerEmployers.TAKES + " once it starts" + after;
+            String phase = j.path("progress").path("phase").asText("");   // where the run stands, said after the notice: the research run's own line, or the job's step after it
+            String stage = phase.isEmpty() || phase.equals(CareerEmployers.startSaid(field, place)) ? "" : RunProgress.stage(j.path("progress")).strip();
+            return of + " is running as a run of its own (" + id + "), " + CareerEmployers.TAKES + after + (stage.isEmpty() ? "" : " " + stage + (stage.matches(".*[.!?]$") ? "" : "."));
         }
         return "";
     }
@@ -278,11 +312,35 @@ public final class CareerOpeningsPage {
     static String line(Row r, Map<String, String> from) {
         Opening o = r.opening();
         StringBuilder b = new StringBuilder("<a href=\"").append(Pages.esc(o.url())).append("\" rel=\"noopener\">").append(Pages.esc(o.title())).append("</a>, ").append(Pages.esc(o.company()))
-                .append(" <span class=\"k\">").append(Pages.esc(place(o))).append(" · ").append(Pages.esc(posted(o)));
+                .append(" <span class=\"k\">").append(Pages.esc(places(r))).append(" · ").append(Pages.esc(posted(o)));
         if (!o.pay().isBlank()) b.append(" · ").append(Pages.esc(o.pay()));
         b.append(" · read ").append(Pages.esc(r.kept() == null ? "" : r.kept().path("last_seen").asText(""))).append(" from ").append(Pages.esc(readFrom(o, from, r.kept())));
+        String role = roleFrom(o, r.kept());   // a post that lists several roles, shown by one of them (0.8.5)
+        if (!role.isEmpty()) b.append(" · ").append(Pages.esc(role));
+        if (!r.also().isEmpty()) {   // the same posting listed more than once: its other listings' addresses (0.8.5)
+            b.append(" · ").append(Pages.esc(listedSaid(r))).append(":");
+            int k = 2;
+            for (Row a : r.also()) {
+                if (k - 2 == LISTINGS_LINKED) b.append(" <details class=\"inline\"><summary>").append(Pages.esc(Chrome.now().t("and {0} more", r.also().size() - LISTINGS_LINKED))).append("</summary>");   // the rest a click away, each linked
+                String label = !CareerFind.placeSet(a.opening()).equals(CareerFind.placeSet(o)) ? place(a.opening()) : String.valueOf(k);   // by its place when that is another, else by its number
+                b.append(" <a href=\"").append(Pages.esc(a.opening().url())).append("\" rel=\"noopener\">").append(Pages.esc(label)).append("</a>");
+                k++;
+            }
+            if (r.also().size() > LISTINGS_LINKED) b.append("</details>");
+        }
         if (r.verdict() != null && !r.verdict().mentions().isEmpty()) b.append(" · <b>mentions ").append(Pages.esc(Career.and(r.verdict().mentions()))).append(", which you keep out</b>");
+        if (r.verdict() != null && r.verdict().passes() && !r.verdict().why().isEmpty()) b.append(" · ").append(Pages.esc(r.verdict().why()));   // a near miss by its title says why (0.8.5)
         return b.append(" · [").append(o.id()).append("]</span>").toString();
+    }
+
+    /**
+     * Where the role shown for a post in a hiring thread comes from, when the post lists several (0.8.5): "one of the roles a post lists:
+     * Software Engineer & Data Scientist"; "" for any other opening.
+     */
+    static String roleFrom(Opening o, JsonNode kept) {
+        String line = kept == null ? "" : kept.path("title").asText("");
+        if (line.isBlank() || line.equals(o.title())) return "";
+        return Chrome.now().t("one of the roles a post lists: {0}", line);
     }
 
     static String place(Opening o) {
@@ -290,11 +348,29 @@ public final class CareerOpeningsPage {
         return o.location() + (o.remote() && !CareerSources.remote(o.location()) ? ", remote" : "");
     }
 
-    static String posted(Opening o) {
-        return !o.posted().isBlank() ? "posted " + o.posted() : !o.postedNote().isBlank() ? "posted " + o.postedNote() : "no posting date given";
+    /** A row's place and the places of the same posting's other listings shown with it, each once, in order (0.8.5). */
+    static String places(Row r) {
+        if (r.also().isEmpty()) return place(r.opening());
+        List<String> said = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (Row a : CareerWatch.withAlso(r)) for (String p : place(a.opening()).split(";")) if (!p.isBlank() && seen.add(folded(p))) said.add(p.strip());
+        return String.join("; ", said);
     }
 
-    static String card(Row r, Career.Seeker s, Map<String, String> from, Map<String, ObjectNode> companies, boolean writer) {
+    /** How many of a row's other listings are linked on its line; the rest open under "and N more", each linked (a hospital lists one title forty times). */
+    static final int LISTINGS_LINKED = 12;
+
+    /** "listed 4 times with this title", for a row that shows one posting listed more than once (0.8.5); "" for any other row. */
+    static String listedSaid(Row r) { return r.also().isEmpty() ? "" : Chrome.now().t("listed {0} times with this title", r.also().size() + 1); }
+
+    private static String folded(String s) { return CareerFind.folded(s); }
+
+    static String posted(Opening o) {
+        String said = CareerSources.postedSaid(o);
+        return said.isEmpty() ? "no posting date given" : said;
+    }
+
+    static String card(LibraryStore store, Row r, Career.Seeker s, Map<String, String> from, Map<String, ObjectNode> companies, boolean writer) {
         StringBuilder b = new StringBuilder("<div class=\"card\" id=\"o-").append(r.opening().id()).append("\"><p>").append(line(r, from)).append("</p>");
         if (r.read()) {
             JsonNode rd = r.reading();
@@ -307,7 +383,7 @@ public final class CareerOpeningsPage {
         String listed = r.kept() == null ? "" : r.kept().path("listed").asText("");
         ObjectNode co = companies == null ? null : companies.get(CareerSearch.key(listed.isEmpty() ? r.opening().company() : listed));
         if (co != null) {
-            String needs = CareerCompany.needs(co);
+            String needs = CareerCompany.needs(store, co);
             if (!needs.isEmpty()) {
                 b.append("<p class=\"k\"><b>").append(Pages.esc(needs)).append(".</b>");
                 if (writer && !needs.startsWith("The ")) {
@@ -334,8 +410,40 @@ public final class CareerOpeningsPage {
                 + "<button class=\"lnk\">undo</button></form>";
     }
 
+    /**
+     * Which of two towns of one name the person means, at the top of the page (0.8.5): the question for each town placed in neither
+     * country, with a button for each country for those who may write; and for a town answered, what waits for the next search, with a
+     * button for the other town of the name, so a wrong answer is changed where it was given.
+     */
+    static String town(Cut c, Career.Seeker s, boolean writer) {
+        StringBuilder b = new StringBuilder();
+        for (CareerCut.Asked a : CareerCut.asked(c)) {
+            b.append("<p class=\"notice\" id=\"town\">").append(Pages.esc(CareerCut.question(a)));
+            if (writer) {
+                b.append(" <form method=\"post\" action=\"/career/openings\" class=\"inline\">").append(hidden("op", "town")).append(hidden("seeker", s.slug())).append(hidden("town", a.town()));
+                for (String country : List.of(a.firstCountry(), a.secondCountry()))
+                    b.append("<button name=\"country\" value=\"").append(Pages.esc(country)).append("\">").append(Pages.esc(t("The one in {0}", CareerCut.countrySaid(country)))).append("</button> ");
+                b.append("</form>");
+            }
+            b.append("</p>");
+        }
+        if (c != null) c.townsAt().forEach((town, at) -> {   // an answer given, while the towns near it wait for the next search: and the one step that changes it
+            if (at.later().isEmpty()) return;
+            String other = CareerCut.countryIn(at.other());
+            b.append("<p class=\"notice\">").append(Pages.esc(CareerCut.townLater(town, at.later())));
+            if (writer && !other.isEmpty())
+                b.append(" <form method=\"post\" action=\"/career/openings\" class=\"inline\">").append(hidden("op", "town")).append(hidden("seeker", s.slug())).append(hidden("town", town))
+                        .append("<button name=\"country\" value=\"").append(Pages.esc(other)).append("\">").append(Pages.esc(t("It is the one in {0}", CareerCut.countrySaid(other)))).append("</button></form>");
+            b.append("</p>");
+        });
+        return b.toString();
+    }
+
     static String cut(Cut c, Career.Seeker s, boolean writer) {
-        StringBuilder b = new StringBuilder("<h2>What counts as a fit</h2><p>").append(Pages.esc(Career.cap(CareerCut.summary(c)))).append(".</p><p class=\"k\">");
+        StringBuilder b = new StringBuilder("<h2>What counts as a fit</h2><p>").append(Pages.esc(Career.cap(CareerCut.summary(c)))).append(".</p>");
+        String taken = CareerCut.remoteTaken(c);   // remote work with no place named for it, taken to be in the person's own country (0.8.5)
+        if (!taken.isEmpty()) b.append("<p class=\"notice\">").append(Pages.esc(taken + (writer ? " " + t("To see remote jobs anywhere, write anywhere in \"Remote, based in any of\" below and save.") : ""))).append("</p>");
+        b.append("<p class=\"k\">");
         if (c.at().isEmpty()) b.append("Set by the first search, from what you decided.");
         else if (c.by().equals("you")) b.append("Set by you on ").append(Pages.esc(c.at())).append(". A change in what you want leaves it as you set it, until you have the library set it again.");
         else b.append("Set by the library on ").append(Pages.esc(c.at())).append(" from what you decided; set again when what you want changes.");
@@ -354,7 +462,7 @@ public final class CareerOpeningsPage {
         field(b, "titles_not", "Titles without", c.titlesNot(), "Intern, Junior");
         field(b, "areas", "A VP, Director or Head of must be of", c.areas(), "Engineering, Technology, Product");
         b.append("<tr><td>Company size, people</td><td>at most <input name=\"max_people\" value=\"").append(c.maxPeople() > 0 ? String.valueOf(c.maxPeople()) : "").append("\" size=\"7\" aria-label=\"at most this many people\"> at least <input name=\"min_people\" value=\"")
-                .append(c.minPeople() > 0 ? String.valueOf(c.minPeople()) : "").append("\" size=\"7\" aria-label=\"at least this many people\"> <span class=\"k\">cuts a company the library knows to be far outside; the rest pass, and the reading says what is known</span></td></tr>");
+                .append(c.minPeople() > 0 ? String.valueOf(c.minPeople()) : "").append("\" size=\"7\" aria-label=\"at least this many people\"> <span class=\"k\">sets aside a company the library knows to be far outside; the rest pass, and the reading says what is known</span></td></tr>");
         field(b, "places", "Places, any of", c.places(), "Boston, MA, Massachusetts");
         b.append("<tr><td>Remote</td><td><select name=\"remote\" aria-label=\"remote\">");
         for (String[] o : new String[][]{{"", "not decided"}, {"fine", "remote counts"}, {"only", "remote only"}, {"no", "not remote"}})
@@ -414,7 +522,7 @@ public final class CareerOpeningsPage {
             else b.append("not read yet");
             if (!c.path("note").asText("").isBlank() && c.has("feed")) b.append(". ").append(Pages.esc(c.path("note").asText("")));
             b.append(c.has("read_at") ? " Read " + Pages.esc(c.path("read_at").asText("")) + "." : "").append("</td>");
-            String cardState = CareerCompany.state(store, c), needs = CareerCompany.needs(c);
+            String cardState = CareerCompany.state(store, c), needs = CareerCompany.needs(store, c);
             b.append("<td class=\"k\">").append(cardState.isEmpty() ? "none yet" : Pages.esc(cardState)).append(needs.isEmpty() || needs.startsWith("The ") || needs.startsWith("No card") ? "" : ". <b>" + Pages.esc(needs) + "</b>");
             if (CareerCompany.onShelves(c)) b.append(" · <a href=\"/dossier?subject=").append(Pages.enc(name)).append("\">open</a>");
             if (writer) {

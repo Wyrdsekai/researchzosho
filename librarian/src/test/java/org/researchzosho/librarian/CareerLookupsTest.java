@@ -10,6 +10,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.researchzosho.librarian.CareerSources.Feed;
 import org.researchzosho.librarian.CareerSources.Found;
 import org.researchzosho.librarian.CareerSources.Hit;
+import org.researchzosho.tools.ExaSearchTool;
 import org.researchzosho.tools.SearchTally;
 import org.researchzosho.tools.WebSearchTool;
 
@@ -194,10 +195,40 @@ class CareerLookupsTest {
             assertEquals("it was not looked up in this search: its paid look-ups were made and no free search engine answered, so the next search looks it up", late.note());
             assertNull(CareerLookups.of(store, "Late Co"), "nothing kept: the next search looks it up");
             CareerSources.openingsByName("Acme", List.of());
-            assertEquals("Web searches this time: 20, 20 of them paid (Brave 20); a career search pays for at most 47. Looking up the employers took 20 searches, 20 paid (at most 20)."
-                    + " 1 look-up was not made, since the paid ones were used and no free search engine answered; the next search makes them."
-                    + " With a free search engine of the library's own (researchzosho search start), the look-ups cost nothing.", CareerLookups.line(all, r));
+            // the summary says what was paid and the look-up left, in one line; the whole account is the search's report (0.8.5)
+            assertEquals("This search paid for 20 web searches (it can pay for 47 at most); the detail is on the Career page, under Searches."
+                    + " 1 look-up was not made, since the paid ones were used and no free search engine answered; the next search makes it.", CareerLookups.line(all, r));
+            ObjectNode spent = CareerLookups.record(all, r);
+            assertEquals(20, spent.path("searches").asInt()); assertEquals(20, spent.path("paid_searches").asInt()); assertEquals(47, spent.path("paid_most").asInt());
+            assertEquals("{\"Brave\":20}", spent.path("paid").toString()); assertEquals("{}", spent.path("free").toString());
+            assertEquals("{\"searches\":20,\"paid\":20,\"paid_most\":20,\"known\":0,\"left\":1}", spent.path("lookups").toString());
+            assertEquals(List.of("The search made 20 web searches, all paid (Brave 20). It could pay for 47 at most.",
+                    "Looking up the employers (their careers pages, websites and sizes) took 20 of these searches, 20 paid (at most 20).",
+                    "1 look-up was not made, since the paid ones were used and no free search engine answered; the next search makes it.",
+                    "With a free search engine of the library's own (researchzosho search start), the look-ups cost nothing."), CareerLookups.reported(spent));
+            // Exa's searches and what they cost, and a free engine's: by the engine that answered, the dollars as Exa said them
+            SearchTally.during(all, () -> { SearchTally.count(ExaSearchTool.TALLY, 0, 0.022); SearchTally.count(ExaSearchTool.TALLY, 0, 0.022); SearchTally.count("SearXNG", 0); return null; });
+            spent = CareerLookups.record(all, r);
+            assertEquals("{\"Brave\":20,\"Exa\":2}", spent.path("paid").toString()); assertEquals("{\"SearXNG\":1}", spent.path("free").toString());
+            assertEquals(0.044, spent.path("dollars").path("Exa").asDouble(), 1e-9);
+            assertEquals(List.of("The search made 23 web searches: 22 paid (Brave 20, Exa 2) and 1 free (SearXNG 1). It could pay for 47 at most.", "Exa's 2 searches cost $0.044.",
+                    "Looking up the employers (their careers pages, websites and sizes) took 20 of these searches, 20 paid (at most 20).",
+                    "1 look-up was not made, since the paid ones were used and no free search engine answered; the next search makes it."), CareerLookups.reported(spent), "a free engine of its own answered: no advice to start one");
+            assertTrue(CareerLookups.line(spent).startsWith("This search paid for 22 web searches (it can pay for 47 at most);"), CareerLookups.line(spent));
         } finally { SearchTally.end(all); }
         assertEquals("lever", CareerLookups.of(store, "Acme").path("board").path("kind").asText(), "a look-up that found its board is kept as ever");
+    }
+
+    @Test void theSearchsReportSaysItsWebSearchesFromItsRecordAndAnOlderRecordSaysNothing() throws Exception {
+        ObjectNode none = (ObjectNode) M.readTree("{\"searches\":0,\"paid_searches\":0,\"paid_most\":37,\"paid\":{},\"free\":{},\"dollars\":{},\"lookups\":{\"searches\":0,\"paid\":0,\"paid_most\":20,\"known\":4,\"left\":0}}");
+        assertEquals(List.of("The search made no web search. It could pay for 37 at most.", "Looking up the employers (their careers pages, websites and sizes) took no search: what the library already knew of the employers answered 4 look-ups."),
+                CareerLookups.reported(none));
+        assertEquals("This search paid for no web search; the detail is on the Career page, under Searches.", CareerLookups.line(none), "none paid, and none left for the next search");
+        ObjectNode free = (ObjectNode) M.readTree("{\"searches\":36,\"paid_searches\":0,\"paid_most\":47,\"paid\":{},\"free\":{\"SearXNG\":36},\"dollars\":{},\"lookups\":{\"searches\":25,\"paid\":0,\"paid_most\":20,\"known\":0,\"left\":0}}");
+        assertEquals(List.of("The search made 36 web searches, all free (SearXNG 36). It could pay for 47 at most.", "Looking up the employers (their careers pages, websites and sizes) took 25 of these searches, 0 paid (at most 20)."),
+                CareerLookups.reported(free));
+        assertEquals(List.of(), CareerLookups.reported(M.readTree("{\"at\":\"2026-11-26T09:00:00\"}").path("web_searches")), "a record from before 0.8.5 keeps no account, and none is made up");
+        assertEquals("", CareerOpeningsPage.spent(M.readTree("{\"at\":\"2026-11-26T09:00:00\"}")), "and its page has no heading for it");
+        assertTrue(CareerOpeningsPage.spent(M.createObjectNode().set("web_searches", free)).startsWith("<h2>Web searches and what they cost</h2><p class=\"k\">The search made 36 web searches"));
     }
 }

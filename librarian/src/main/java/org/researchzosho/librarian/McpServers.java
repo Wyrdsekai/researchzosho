@@ -154,7 +154,7 @@ public final class McpServers {
      * Servers known by the name they give themselves, with the tools of theirs that only read: everything else of theirs stays off research
      * tables. A ResearchZosho library is one: its tools that shelve, file, tell or send are written as nouns, which no rule of words reads.
      */
-    static final Map<String, Set<String>> ONLY_READS = Map.of("researchzosho", Set.of("library_ask", "library_search", "library_get", "library_read", "library_established",
+    static final Map<String, Set<String>> ONLY_READS = Map.of("researchzosho", Set.of("library_ask", "library_search", "library_reports", "library_get", "library_read", "library_established",
             "library_subjects", "library_status", "library_changes", "library_map", "library_perspectives", "library_explain", "library_sharpen", "library_help",
             "library_dossier", "library_holdings", "library_look", "library_candidates", "library_sift", "library_records", "library_board", "library_patents", "library_patent_abstracts", "library_patent_claims"));
 

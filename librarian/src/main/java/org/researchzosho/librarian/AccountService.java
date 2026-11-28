@@ -624,7 +624,8 @@ public final class AccountService {
             // the person's own key for the host of the model the use runs on: their work, counted as theirs and not against the operator's dollars
             String payer = kind.equals(CapsSpending.ADD) || kind.equals(CapsSpending.UPLOAD) ? "operator" : OwnKeys.payerFor(store, account, args.path("entry").asText(""));
             u = Uses.start(store, spending, account, lib.id(), kind, args.path("entry").asText(""), payer,
-                    Math.round(args.path("estimate_dollars").asDouble(0) * 1_000_000), args.path("estimate_minutes").asLong(0), args.path("job").asText(""));
+                    Math.round(args.path("estimate_dollars").asDouble(0) * 1_000_000), args.path("estimate_minutes").asLong(0), args.path("job").asText(""),
+                    Math.round(args.path("next_step_dollars").asDouble(0) * 1_000_000));
         } finally { Chrome.clear(); }
         ObjectNode o = Statement.M.createObjectNode();
         o.put("use", u.id()); o.put("state", u.state()); o.put("said", u.said());

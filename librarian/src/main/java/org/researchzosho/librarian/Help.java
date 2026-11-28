@@ -395,12 +395,16 @@ public final class Help {
                 default -> "";
             };
             if (!meaning.isEmpty()) b.append(' ').append(meaning);
+            IndexUpkeep.Standing ix = IndexUpkeep.standing(store);   // the search index brought to this version's shape (0.8.5): said while it is under way
+            if (ix != null && ix.tells()) b.append(' ').append(ix.sentence(c));
         } catch (Exception ignored) { }
         String drive = Config.get("RESEARCHZOSHO_DRIVE", "http://localhost:8200"), model = Config.get("RESEARCHZOSHO_MODEL", "local-model");
         KeptLook.Seen<Boolean> up = model(drive);   // what the last look found, at once; a look started when one is due
         b.append('\n').append(up == null ? c.t("The model it talks to by default is {0} at {1}; whether it answers is not known yet: the library is looking now, so ask again in a few seconds.", model, drive)
                 : up.value() ? c.t("The model it talks to by default is {0} at {1}, and it answers.", model, drive)
                 : c.t("The model it talks to by default is {0} at {1}, and it does not answer now: research runs and the chat need it.", model, drive) + " " + lastLooked(c, up));
+        String waits = Jobs.waitingSaid(store, c);   // runs whose model is away keep their work and go on when it answers (0.8.5)
+        if (!waits.isEmpty()) b.append(' ').append(waits);
         List<String> named = new ArrayList<>(ModelEntries.all().keySet());
         if (!named.isEmpty()) b.append(' ').append(c.t("Named models it can also use: {0}.", String.join(c.sep(), named)));
         b.append('\n').append(webSearch(c));
@@ -408,11 +412,11 @@ public final class Help {
         List<String> fields = new ArrayList<>();
         for (Profile p : Fields.enabled(store)) fields.add(c.tc("{0} ({1})", FIELD_ITEM, c.english() ? p.name() : c.tc(p.name(), Fields.NAME_MEANING), c.t(p.description())));
         if (!fields.isEmpty()) b.append('\n').append(c.t("Fields that are on: {0}.", String.join(semi, fields)));
-        List<String> cmds = new ArrayList<>(List.of(c.t("/help, and words after it to look something up in the documentation"), "/model", c.t("/interview and a name"), "/suggest"));
+        List<String> cmds = new ArrayList<>(List.of(c.t("/help, and words after it to look something up in the documentation"), c.t("/reports, and words after it to find the reports that hold them"), "/model", c.t("/interview and a name"), "/suggest"));
         for (Profile p : Fields.enabled(store)) if (!p.chatCommandHelp().isBlank()) cmds.add(c.t(p.chatCommandHelp().strip()));
         b.append('\n').append(c.t("The chat's own commands: {0}.", String.join(semi, cmds)));
         List<String> pages = new ArrayList<>();
-        for (String page : List.of("Home", "Ask", "Search", "Subjects", "Map", "Dossiers", "Inbox", "Open questions", "Runs", "Research", "Suggested", "Changes", "Chat", "Help", "Settings")) pages.add(c.t(page));
+        for (String page : List.of("Home", "Ask", "Search", "Reports", "Subjects", "Map", "Dossiers", "Inbox", "Open questions", "Runs", "Research", "Suggested", "Changes", "Chat", "Help", "Settings")) pages.add(c.t(page));
         b.append('\n').append(c.t("The pages: {0}.", c.and(pages)));
         List<String> own = new ArrayList<>(); for (Profile p : Fields.enabled(store)) for (Profile.Link l : p.menu()) own.add(c.t(l.label()));
         if (!own.isEmpty()) b.append(' ').append(c.t("The fields' own pages: {0}.", String.join(c.sep(), own)));

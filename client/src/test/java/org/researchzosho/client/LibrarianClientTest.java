@@ -2,6 +2,7 @@ package org.researchzosho.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import org.researchzosho.librarian.Finding;
+import org.researchzosho.librarian.Investigation;
 import org.researchzosho.librarian.LibrarianDaemon;
 import org.researchzosho.librarian.LibrarianIndex;
 import org.researchzosho.librarian.LibraryStore;
@@ -77,6 +78,25 @@ class LibrarianClientTest {
         JsonNode ch = lib.changes("0", 100);
         assertTrue(ch.get("changes").size() >= 2, "the seed and the submission are in the feed");
         assertEquals("added", ch.get("changes").get(0).get("event").asText());
+    }
+
+    @Test void theReportsTheirPassagesAndASearchKeptToReports() throws Exception {
+        LibrarianClient lib = client(token);
+        Investigation inv = new Investigation("I-0001-how-is-keigo-subtitled", "How is keigo subtitled?", Finding.State.draft, "model:test", "2026-11-20T10:00:00Z",
+                List.of(), List.of(), "## Answer\n\nSubtitlers dissolve keigo into neutral English.\n\n## Caveats\n\nA register with no English equivalent is lost.\n");
+        store.write(inv);
+        new LibrarianIndex(store).upsert(inv);
+        JsonNode r = lib.reports("keigo subtitled", null, null, 10, null);
+        assertEquals(1, r.get("total").asInt(), r.toString());
+        assertEquals(inv.id(), r.get("reports").get(0).get("id").asText());
+        assertEquals("Answer", r.get("reports").get(0).get("section").asText());
+        assertEquals(0, lib.reports(null, null, "2026-11-01", 10, null).get("total").asInt(), "written after the day it ends before");
+        JsonNode hits = lib.search("keigo subtitled", 10, null, null, "report").get("hits");
+        assertEquals(inv.id(), hits.get(0).get("id").asText());
+        assertEquals("words", hits.get(0).get("match").asText());
+        JsonNode found = lib.get(inv.id(), "equivalent");
+        assertEquals("Caveats", found.get("passages").get(0).get("section").asText(), found.toString());
+        assertTrue(lib.jobs(5, null, "research").get("finished").isArray());
     }
 
     @Test void errorsCarryStableCodesAndStatuses() {

@@ -323,7 +323,7 @@ public final class WebSearchTool implements Tool {
             if (resp.statusCode() != 200) return null;   // 401/429/5xx → SearXNG carries on
             made = true;   // Brave answered: the call counts against the plan, results or none
             JsonNode rs = M.readTree(resp.body()).path("web").path("results");
-            if (!rs.isArray() || rs.isEmpty()) return null;
+            if (!rs.isArray() || rs.isEmpty()) { PAID_EMPTY.set(BRAVE); return null; }   // an answer with nothing: the next rung is asked, and the caller can tell it from a failure
             BRAVE_USED.incrementAndGet();
             StringBuilder sb = new StringBuilder("results for \"" + query + "\":\n" + Fence.open("SEARCH RESULTS") + "\n");
             int shown = 0, refused = 0, listed = 0;
@@ -376,7 +376,7 @@ public final class WebSearchTool implements Tool {
             JsonNode answer = M.readTree(resp.body());
             made = true; credits = answer.path("credits").asInt(1);   // Serper answered and charged, results or none
             JsonNode rs = answer.path("organic");
-            if (!rs.isArray() || rs.isEmpty()) return null;
+            if (!rs.isArray() || rs.isEmpty()) { PAID_EMPTY.set(SERPER); return null; }   // an answer with nothing: the next rung is asked, and the caller can tell it from a failure
             List<String> urls = new ArrayList<>();
             for (JsonNode r : rs) urls.add(r.path("link").asText(""));
             List<String> gotos = new ArrayList<>();
@@ -480,7 +480,7 @@ public final class WebSearchTool implements Tool {
             if (j.has("error")) return null;
             made = true;   // a search SerpApi made and counts, results or none
             JsonNode rs = j.path("organic_results");
-            if (!rs.isArray() || rs.isEmpty()) return null;
+            if (!rs.isArray() || rs.isEmpty()) { PAID_EMPTY.set(SERPAPI); return null; }   // an answer with nothing: the next rung is asked, and the caller can tell it from a failure
             SERPAPI_USED.incrementAndGet();
             StringBuilder sb = new StringBuilder("results for \"" + query + "\" (Google, through SerpApi):\n" + Fence.open("SEARCH RESULTS") + "\n");
             int shown = 0, refused = 0, listed = 0, unresolved = 0;
@@ -602,10 +602,19 @@ public final class WebSearchTool implements Tool {
      */
     public static final ThreadLocal<String> ANSWERED = ThreadLocal.withInitial(() -> "");
 
+    /**
+     * The paid engine that answered this thread's last search with no result at all ("Serper", "SerpApi", "Brave"), "" when none did
+     * (0.8.5): an answer that nothing matches, not a failure of the engine, though the ladder goes on to the next rung for it as it does
+     * for a failure. The career search's search by site reads it after each search.
+     */
+    public static final ThreadLocal<String> PAID_EMPTY = ThreadLocal.withInitial(() -> "");
+
     @Override public String execute(JsonNode args) throws Exception {
         ANSWERED.set("");
+        PAID_EMPTY.set("");
         List<String> said = new ArrayList<>();
-        String out = ladder(args, said);
+        String out;
+        try { out = ladder(args, said); } finally { SearchTally.searchDone(); }
         return said.isEmpty() ? out : out + (out.endsWith("\n") ? "" : "\n") + "(" + String.join(" ", said) + ")\n";
     }
 
@@ -619,8 +628,8 @@ public final class WebSearchTool implements Tool {
                     + "Use a DIFFERENT query, web_fetch one of the results you have not read yet, or write your "
                     + "answer and call task_done.";
         boolean paid = endpointOverride == null && !keyless;   // a test's local server and a keyless search never reach the paid rungs
-        boolean freeAsked = paid && lookingUp();
-        if (freeAsked) {   // a look-up: the free engine first, the paid places only for what it leaves empty
+        boolean freeAsked = paid && (lookingUp() || freeFirstOn());
+        if (freeAsked) {   // a look-up, or work that asks the free engine first: the paid places only for what it leaves empty
             String free = searxFirst(query, limit);
             if (free != null) return steered(query, free);
         }
@@ -629,6 +638,7 @@ public final class WebSearchTool implements Tool {
         if (brave == null && paid) { brave = serperSearch(query, limit, said); by = "Google, through Serper"; }   // Google first, through the key the person set: Serper, else SerpApi
         if (brave == null && paid) { brave = serpApiSearch(query, limit, said); by = "Google, through SerpApi"; }
         if (brave == null && paid) { brave = braveSearch(query, limit, said); by = "Brave"; }
+        if (brave == null && !PAID_EMPTY.get().isEmpty()) SearchTally.sameSearch();   // a paid engine answered with nothing: what answers it now is the same search, counted once (0.8.5)
         if (brave != null) {
             ANSWERED.set(by);
             if (!sweepNoted && looksBatched(query)) {
@@ -640,7 +650,8 @@ public final class WebSearchTool implements Tool {
             }
             return steered(query, brave);
         }
-        if (freeAsked) {   // SearXNG was asked above and no paid place answered: nothing. Never the fallback: Wikipedia and the papers hold no employer's careers page, and their answer would be taken for a search that found none
+        if (freeAsked) {   // SearXNG was asked above and no paid place answered: nothing. Never the fallback for a look-up: Wikipedia and the papers hold no employer's careers page, and their answer would be taken for a search that found none
+            if (!lookingUp()) { String fb = fallbackSearch(query, limit); if (fb != null) { ANSWERED.set(FALLBACK_NAME); return steered(query, fb); } }   // other free-first work reads them as any search does
             queried.remove(query.strip().toLowerCase());
             return "no results for: " + query;
         }
@@ -753,6 +764,23 @@ public final class WebSearchTool implements Tool {
     }
 
     static boolean lookingUp() { return Boolean.TRUE.equals(LOOKUP.get()); }
+
+    /**
+     * Whether the work on this thread, and on the threads it starts, asks the free engine first in every web search, as a look-up does,
+     * with the built-in fallback last (0.8.5): the research of a career search's decided field, which made up to ten of a search's paid
+     * searches for questions a free engine answers as well (the employers in a field near a place). Its workers run on threads the
+     * run starts, so they carry it; a thread started by anything else does not.
+     */
+    private static final InheritableThreadLocal<Boolean> FREE_FIRST = new InheritableThreadLocal<>();
+
+    /** {@code work} run asking the free engine first, on this thread and the threads it starts. */
+    public static <T> T freeFirst(Supplier<T> work) {
+        Boolean was = FREE_FIRST.get();
+        FREE_FIRST.set(Boolean.TRUE);
+        try { return work.get(); } finally { if (was == null) FREE_FIRST.remove(); else FREE_FIRST.set(was); }
+    }
+
+    static boolean freeFirstOn() { return Boolean.TRUE.equals(FREE_FIRST.get()); }
 
     /** SearXNG's answer to a look-up, its results as the tool gives them; null when it is down, refuses, or gives nothing. Never the fallback. */
     private String searxFirst(String query, int limit) {

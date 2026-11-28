@@ -123,18 +123,19 @@ class UseEndingTest {
      */
     @Test
     void anEndLeftForAServiceThatIsGoneHoldsBackNoOtherEnd(@TempDir Path tmp) throws Exception {
-        ServiceUses.RETRY_MS = 200;
+        long first = 100;   // the first wait after a refusal; the waits below are counted in it, as the back-off doubles it each time
+        ServiceUses.RETRY_MS = first;
         ServiceUses.ENDING.set(null);
         ServiceAccess.service = "http://127.0.0.1:1";   // the earlier service: nobody there now
         ServiceUses.end("use_left_behind", "done");
-        Thread.sleep(1_700);   // told and refused a few times: its back-off has grown
+        Thread.sleep(first * 17 / 2);   // told and refused a few times (at 0, 1, 3 and 7 waits): its back-off has grown
         AtomicInteger asked = new AtomicInteger();
         List<String> taken = new CopyOnWriteArrayList<>();
         ServiceAccess.service = standIn(4, asked, taken);
         ServiceUses.end("use_turn_1", "done");
         long until = System.currentTimeMillis() + 20_000;
         while (taken.isEmpty() && System.currentTimeMillis() < until) Thread.sleep(50);
-        Thread.sleep(4_000);   // longer than the end left behind waits between its tries now: it would have been told here by now
+        Thread.sleep(first * 20);   // longer than the end left behind waits for its next try now (16 waits): it would have been told here by now
         assertEquals(1, taken.size(), "taken in the end, after " + asked.get() + " asks: " + taken);
         assertTrue(taken.get(0).contains("use_turn_1"), "this service is told its own end, and no other: " + taken);
         assertEquals(5, asked.get(), "four refused, the fifth taken, nothing else asked");
@@ -155,7 +156,7 @@ class UseEndingTest {
         up.start();
         ServiceAccess.service = "http://127.0.0.1:" + up.getAddress().getPort();
         Path dir = tmp.resolve("library").resolve("catalog").resolve(ServiceUses.ENDING_DIR);
-        ServiceUses.RETRY_MS = 200;
+        ServiceUses.RETRY_MS = 100;
         ServiceUses.ENDING.set(dir);
         ServiceUses.end("use_turn_1", "done");
         long until = System.currentTimeMillis() + 20_000;

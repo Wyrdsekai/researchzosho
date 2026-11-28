@@ -16,6 +16,7 @@ import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -193,15 +194,7 @@ class GenealogyIsolationDifferentialTest {
         Finding first = store.finding("F-0001-claim");
         out.put("triple prompt", Triples.prompt(first.body(), LibrarianReview.extractionRule(store, Fields.ofClaim(store, first))));
         // the pages
-        Explain.DRIVES = () -> null;
-        LibrarianDaemon d = LibrarianDaemon.start(store, "127.0.0.1", 0, "http://127.0.0.1:1", "none", -1);
-        try {
-            HttpClient c = HttpClient.newHttpClient();
-            String base = "http://127.0.0.1:" + d.port();
-            for (String path : List.of("/", "/research", "/research?q=" + URLEncoder.encode(QUESTIONS.get(6), StandardCharsets.UTF_8), "/questions", "/inbox", "/subjects"))
-                out.put("page " + path, mask(PagesTest.get(c, base + path, null).body(), root).replaceAll("Last change [^.]*\\.", "Last change <when>.")
-                        .replaceAll("<label class=\"choice\">.*?</label>", ""));   // genealogy's own way in, checked on its own
-        } finally { d.stop(); Explain.DRIVES = Explain::configuredDrive; }
+        out.putAll(pages(store));
         // what a filed run carries, for every question, on every way in that nobody answers: the protocol (MCP and HTTP), the research
         // command in a script, a list of questions sent as runs, the nightly research of the open questions, and the chat when the person
         // leaves without answering
@@ -237,6 +230,34 @@ class GenealogyIsolationDifferentialTest {
         List<String> chatArgs = new ArrayList<>();
         for (ObjectNode j : jobs.active()) if (j.path("args").path("question").asText().length() > 0) chatArgs.add(mask(j.path("job_id").asText() + " " + j.path("state").asText() + " " + j.path("args").toString(), root));
         out.put("every filed run, as it stands", String.join("\n", chatArgs));
+        return out;
+    }
+
+    /**
+     * The pages of one library, by address. Whether the chat's home opens with "Connect a model" is decided by a look at the model that
+     * the process makes once a minute and keeps for every library in it (Pages.DRIVE_UP): a home asked for before that look has ended
+     * shows the chat, one asked for after it shows what the look found. Left alone, the first library taken here was shown the chat and
+     * the next ones Connect, or all of them whatever a class run before this one in the same process had left. So the look is made here
+     * first, to the answer the daemon's closed port gives (no model answers), and forgotten after.
+     */
+    static Map<String, String> pages(LibraryStore store) throws Exception {
+        Map<String, String> out = new LinkedHashMap<>();
+        Path root = store.root();
+        BooleanSupplier answers = Pages.DRIVE_ANSWERS;
+        Explain.DRIVES = () -> null;
+        Pages.DRIVE_UP.settle(Duration.ofSeconds(60)); Pages.DRIVE_UP.forget();
+        Pages.DRIVE_ANSWERS = () -> false;
+        try {
+            Pages.DRIVE_UP.lookAndWait(Duration.ofSeconds(60));
+            LibrarianDaemon d = LibrarianDaemon.start(store, "127.0.0.1", 0, "http://127.0.0.1:1", "none", -1);
+            try {
+                HttpClient c = HttpClient.newHttpClient();
+                String base = "http://127.0.0.1:" + d.port();
+                for (String path : List.of("/", "/research", "/research?q=" + URLEncoder.encode(QUESTIONS.get(6), StandardCharsets.UTF_8), "/questions", "/inbox", "/subjects"))
+                    out.put("page " + path, mask(PagesTest.get(c, base + path, null).body(), root).replaceAll("Last change [^.]*\\.", "Last change <when>.")
+                            .replaceAll("<label class=\"choice\">.*?</label>", ""));   // genealogy's own way in, checked on its own
+            } finally { d.stop(); }
+        } finally { Explain.DRIVES = Explain::configuredDrive; Pages.DRIVE_ANSWERS = answers; Pages.DRIVE_UP.settle(Duration.ofSeconds(60)); Pages.DRIVE_UP.forget(); }
         return out;
     }
 
@@ -342,6 +363,33 @@ class GenealogyIsolationDifferentialTest {
         checks.add(() -> assertFalse(where.stream().anyMatch(k -> k.matches("(protocol result|filed args|known|run) [a-f].*")), "and no ordinary one is: " + where));
         System.out.println("surfaces where the suggestion shows: " + where);
         assertAll(checks);
+    }
+
+    /**
+     * The pages of a library are the same pages whatever the process had looked at before they were taken: nothing yet, a model that
+     * answered, or none. The comparison above failed whenever this class ran alone (its first library shown the chat, the next ones
+     * Connect) and passed after any class that had shown a home in the same process.
+     */
+    @Test
+    void theHomeIsTakenTheSameWhateverTheProcessLookedAtBefore(@TempDir Path tmp) throws Exception {
+        BooleanSupplier real = Pages.DRIVE_ANSWERS;
+        Map<String, String> homes = new LinkedHashMap<>();
+        try {
+            for (String before : List.of("nothing looked at yet", "a model answered", "no model answered")) {
+                Pages.DRIVE_UP.settle(Duration.ofSeconds(60)); Pages.DRIVE_UP.forget();
+                if (!before.equals("nothing looked at yet")) {
+                    boolean up = before.equals("a model answered");
+                    Pages.DRIVE_ANSWERS = () -> up;
+                    Pages.DRIVE_UP.lookAndWait(Duration.ofSeconds(60));
+                    Pages.DRIVE_ANSWERS = real;
+                }
+                LibraryStore s = fixture(tmp.resolve("l" + homes.size()).resolve("lib"), true);
+                homes.put(before, pages(s).get("page /"));
+            }
+        } finally { Pages.DRIVE_ANSWERS = real; Pages.DRIVE_UP.settle(Duration.ofSeconds(60)); Pages.DRIVE_UP.forget(); }
+        String first = homes.get("nothing looked at yet");
+        for (Map.Entry<String, String> e : homes.entrySet()) assertTrue(e.getValue().equals(first), "the home after " + e.getKey() + " differs:" + firstDifference(first, e.getValue()));
+        assertTrue(first.contains("<h2 class=\"plain\">Connect a model</h2>"), "no model answers at the daemon's closed port: the home opens with Connect: " + first);
     }
 
     @Test

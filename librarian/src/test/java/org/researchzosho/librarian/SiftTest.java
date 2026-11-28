@@ -19,6 +19,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -49,7 +50,7 @@ class SiftTest {
     String realHome;
     final Sift.Pictures realPictures = Sift.PICTURES;
     final Sift.Sheets realSheets = Sift.SHEETS;
-    final long realPace = Sift.paceMs;
+    final long realPace = Sift.paceMs, realFill = Sift.SHEET_FILL_MS;
     final VideoRecall.Vision realVision = VideoRecall.VISION;
     final VideoRecall.Words realWords = VideoRecall.WORDS;
     final Video.Runner realFfmpeg = VideoRecall.FFMPEG;
@@ -71,6 +72,7 @@ class SiftTest {
         VideoRecall.EMBEDDER = Embeddings::none;
         VideoRecall.UNANSWERED = () -> false;
         Sift.paceMs = 0;
+        Sift.SHEET_FILL_MS = 200;   // the stand-ins keep their thumbnails within milliseconds: a fifth of a second still gathers them into one call
         Sift.PICTURES = url -> {
             fetched.add(url);
             String id = url.replaceAll(".*/vi/([A-Za-z0-9_-]{11})/.*", "$1");
@@ -98,7 +100,7 @@ class SiftTest {
 
     @AfterEach void back() {
         System.setProperty("user.home", realHome); Config.invalidate();
-        Sift.PICTURES = realPictures; Sift.SHEETS = realSheets; Sift.paceMs = realPace;
+        Sift.PICTURES = realPictures; Sift.SHEETS = realSheets; Sift.paceMs = realPace; Sift.SHEET_FILL_MS = realFill;
         VideoRecall.VISION = realVision; VideoRecall.WORDS = realWords; VideoRecall.FFMPEG = realFfmpeg; VideoRecall.EMBEDDER = realEmbedder; VideoRecall.workDir = realWork; VideoRecall.UNANSWERED = realUnanswered;
         VideoRecall.forgetVision(); Instruments.SIFT = null;
     }
@@ -475,5 +477,39 @@ class SiftTest {
         assertEquals(30, jobs.get(p.research(own).path("job_id").asText()).path("args").path("max_minutes").asInt(), "the person's own ceiling stands");
         ObjectNode channels = ask.deepCopy().put("question", "Which channels make videos about sewing aprons and still post?");
         assertEquals(0, jobs.get(p.research(channels).path("job_id").asText()).path("args").path("max_minutes").asInt(), "a question about channels keeps no ceiling");
+    }
+
+    /**
+     * The sheet pass's wait for the fetcher ends when the fetcher has dealt with the sheet, long before its limit, and at its limit when
+     * nothing comes: the fetcher rings the wait at each change, and the wait's limit still holds.
+     */
+    @Test
+    void theWaitForASheetEndsWhenTheFetcherHasItAndAtItsLimitWhenNothingComes() throws Exception {
+        CountDownLatch answer = new CountDownLatch(1);
+        Sift.SHEETS = ids -> {
+            try { answer.await(20, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            Map<String, Sift.FirstSheet> out = new LinkedHashMap<>();
+            for (String id : ids) out.put(id, null);   // no storyboard: dealt with all the same
+            return out;
+        };
+        Sift.SheetFetcher f = new Sift.SheetFetcher(() -> false);
+        try {
+            f.offer(V1);
+            // nothing comes: the wait ends at its limit
+            long t0 = System.nanoTime();
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> f.await(V1, Duration.ofMillis(400)));
+            long waited = (System.nanoTime() - t0) / 1_000_000;
+            assertFalse(f.done(V1), "nothing came");
+            assertTrue(waited >= 390, "the wait ran to its limit: " + waited + " ms");
+            // the sheet comes 300 ms on: a wait with a limit of twenty seconds ends with it
+            Thread later = new Thread(() -> { try { Thread.sleep(300); } catch (InterruptedException e) { return; } answer.countDown(); });
+            later.start();
+            t0 = System.nanoTime();
+            f.await(V1, Duration.ofSeconds(20));
+            waited = (System.nanoTime() - t0) / 1_000_000;
+            assertTrue(f.done(V1), "dealt with");
+            assertTrue(waited < 5_000, "the wait ended when the fetcher had the sheet, not at its limit: " + waited + " ms");
+            later.join();
+        } finally { answer.countDown(); f.quit(); }
     }
 }

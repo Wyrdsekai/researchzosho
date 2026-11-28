@@ -13,12 +13,18 @@ import org.researchzosho.librarian.Researcher.CannotCheck;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.researchzosho.Stopping;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.LinkedHashMap;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -72,6 +78,74 @@ public final class Crews {
     private Crews() { }
 
     public record Step(String name, String outcome, long ms) { }
+
+    /** What a step a cap or the provider's credit stopped begins with, in its outcome. */
+    /** A step a refusal stopped (0.8.5): "not done (cap): …", its kind ({@link Gated.Refused#kind}) and its sentence. */
+    static final String NOT_DONE = "not done (";
+
+    /** What a step a refusal stopped writes as its outcome: the kind of the no, then its sentence. */
+    static String notDone(Gated.Refused r) { return NOT_DONE + r.kind + "): " + r.getMessage(); }
+
+    /** The night's word on a cap that stopped part of it (0.8.5): kept beside the crews log until a night completes. */
+    static Path cappedFile(LibraryStore store) { return store.root().resolve("catalog").resolve("crews-capped.json"); }
+
+    static final String NIGHT_CAPPED = "The nightly work of {0} was not all done: {1} stopped at a cap. {2}";
+    static final String NIGHT_CREDIT = "The nightly work of {0} was not all done: {1} stopped because the model's provider has no credit left. {2}";
+    static final String NIGHT_STORE = "The nightly work of {0} was not all done: {1} stopped because the library could not check its spending caps. {2}";
+    static final String NIGHT_WAITED = "The nightly work of {0} was not all done: {1} waited for room under a cap and was not made. {2}";
+    static final String NIGHT_GATE = "The nightly work of {0} was not all done: the service refused {1}. {2}";
+    static final String NIGHT_OTHER = "The nightly work of {0} was not all done: {1} was not done. {2}";
+
+    /** The night's sentence for one kind of no. */
+    static String nightSaid(String kind, String day, String steps, String said) {
+        return (switch (kind) {
+            case Gated.Refused.CAP -> Pages.t(NIGHT_CAPPED, day, steps, said);
+            case Gated.Refused.CREDIT -> Pages.t(NIGHT_CREDIT, day, steps, said);
+            case Gated.Refused.STORE -> Pages.t(NIGHT_STORE, day, steps, said);
+            case Gated.Refused.WAITED -> Pages.t(NIGHT_WAITED, day, steps, said);
+            case Gated.Refused.GATE -> Pages.t(NIGHT_GATE, day, steps, said);
+            default -> Pages.t(NIGHT_OTHER, day, steps, said);
+        }).strip();
+    }
+
+    /**
+     * The night's steps as they ended: when a refusal stopped any (a cap, the provider's credit, the caps' store, a wait for room, the
+     * service), which, by the kind of no, with the first one's sentence, kept for {@code status} and the Runs page; when the night ran to
+     * its end with none stopped, what an earlier night left is gone. A night that was itself stopped before its end leaves the word as it was.
+     */
+    static void nightEnded(LibraryStore store, List<Step> steps, boolean wholeNight) {
+        Map<String, List<String>> names = new LinkedHashMap<>();
+        Map<String, String> said = new LinkedHashMap<>();
+        for (Step s : steps) {
+            String o = s.outcome();
+            if (!o.startsWith(NOT_DONE) || o.indexOf("): ") < 0) continue;
+            String kind = o.substring(NOT_DONE.length(), o.indexOf("): "));
+            names.computeIfAbsent(kind, k -> new ArrayList<>()).add(s.name());
+            said.putIfAbsent(kind, o.substring(o.indexOf("): ") + 3));
+        }
+        try {
+            Path f = cappedFile(store);
+            if (!names.isEmpty()) {
+                ObjectNode o = new ObjectMapper().createObjectNode().put("day", LocalDate.now().toString());
+                ArrayNode parts = o.putArray("parts");
+                for (Map.Entry<String, List<String>> e : names.entrySet()) parts.addObject().put("kind", e.getKey()).put("steps", String.join(", ", e.getValue())).put("said", said.get(e.getKey()));
+                Files.writeString(f, o.toString(), StandardCharsets.UTF_8);
+            } else if (wholeNight) Files.deleteIfExists(f);
+        } catch (IOException | RuntimeException e) { /* a word for the person, never a reason to fail the night */ }
+    }
+
+    /** The sentences a person reads of a night a refusal stopped part of, one for each kind of no, in their language; "" when the last night ran whole. */
+    static String cappedSaid(LibraryStore store) {
+        try {
+            Path f = cappedFile(store);
+            if (!Files.isRegularFile(f)) return "";
+            JsonNode o = new ObjectMapper().readTree(Files.readString(f, StandardCharsets.UTF_8));
+            String day = Chrome.now().day(o.path("day").asText(""));
+            List<String> out = new ArrayList<>();
+            for (JsonNode p : o.path("parts")) out.add(nightSaid(p.path("kind").asText(""), day, p.path("steps").asText(""), p.path("said").asText("")));
+            return String.join(" ", out);
+        } catch (IOException | RuntimeException e) { return ""; }
+    }
 
     /** How the explorer researches one open question, or a bundle of related ones: returns the investigation id, or null when refused. */
     public interface Researcher {
@@ -249,6 +323,8 @@ public final class Crews {
             store.regenerateIndex();
             return n + (cadence.monthly() ? " entries indexed (full, monthly)" : idx.said().contains("indexed again") ? " entries indexed (full). " + idx.said() : " changed entr(ies) re-indexed (incremental)" + (idx.said().isEmpty() ? "" : ". " + idx.said()));
         }));
+        // the vectors of the reports' questions and sections that wait: at most an hour a night, newest report first, waking the search model
+        steps.add(step(store, "search by meaning", () -> IndexUpkeep.night(store)));
         steps.add(step(store, "backup", () -> "wrote " + Backup.run(store, Backup.dir(store), Backup.KEEP) + " (keeping " + Backup.KEEP + ")"));
         return steps;
     }
@@ -330,7 +406,7 @@ public final class Crews {
 
     interface Work { String run() throws Exception; }
 
-    private static Step step(LibraryStore store, String name, Work work) {
+    static Step step(LibraryStore store, String name, Work work) {
         Checkpoint cp = kept();
         int[] done = DONE.get();
         JsonNode was = cp.get("step|" + name);
@@ -341,6 +417,7 @@ public final class Crews {
         long t0 = System.currentTimeMillis();
         String outcome;
         try { outcome = work.run(); }
+        catch (Gated.Refused no) { outcome = notDone(no); }   // a cap, the provider's credit, the caps' store, a wait, a gate stopped the step's call (0.8.5): said as what it was, and the night says so after it
         catch (Exception e) { outcome = "FAILED: " + e; }
         long ms = System.currentTimeMillis() - t0;
         log(store, name, outcome, ms);
@@ -449,15 +526,33 @@ public final class Crews {
             // a hosted API wants the key on the probe too (OpenRouter, OpenAI, Gemini answered 401 to a probe without it, 2026-10-15)
             String key = DriveClient.keyFor(driveUrl);
             if (key != null) rb.header("Authorization", "Bearer " + key);
-            var res = client.send(rb.build(), HttpResponse.BodyHandlers.ofString());
+            // a hosted API's probe costs: held and settled as every paid send is (0.8.5); a local one costs nothing and holds nothing
+            String sent = body.toString(), probed = model == null || model.isBlank() ? "local-model" : model;
+            HttpRequest req = rb.build();
+            boolean was = Holds.PROBING.get();
+            Holds.PROBING.set(true);   // a cap that refuses the probe does not stop the job: its first real step does
+            HttpResponse<String> res;
+            try {
+                res = DriveClient.billed(driveUrl, probed, sent, timeout, () -> Stopping.send(client, req, HttpResponse.BodyHandlers.ofString(), timeout, "the probe of " + driveUrl),
+                        r -> new DriveClient.Sent(r == null ? 0 : r.statusCode(), r == null ? "" : r.body(), r == null ? "" : r.headers().firstValue("content-type").orElse("")));
+            } finally { Holds.PROBING.set(was); }
             if (res.statusCode() == 200 && res.body().contains("\"choices\"")) return DriveState.ANSWERS;
+            if (gateSaid(res.statusCode(), res.body())) return DriveState.ANSWERS;   // a node's gate's own no (a cap): the server answers, and the run says the cap
             return res.statusCode() == 503 ? DriveState.STARTING : DriveState.DOWN;
+        } catch (Gated.Refused capped) {
+            return DriveState.ANSWERS;   // the caps did not let the probe go (a cap reached, the store not to be asked): the run starts and stops with that sentence
         } catch (HttpTimeoutException e) {
             return e instanceof HttpConnectTimeoutException ? DriveState.DOWN : DriveState.STARTING;
         } catch (Exception e) {
             return DriveState.DOWN;
         }
     }
+
+    /**
+     * Whether an answer is a node's gate's own no (a cap reached, the room full, a call that is no use's: 402, 403, 409 with its mark): the
+     * server behind it answers, and the run starts and stops as the gate says (0.8.5), never "No model is answering".
+     */
+    static boolean gateSaid(int status, String body) { return (status == 402 || status == 403 || status == 409) && body != null && body.contains(Gated.MARK); }
 
     /**
      * A model server behind the node's gate (a library under an account service, 0.8.0): asked for its models list, which costs nothing
@@ -470,7 +565,7 @@ public final class Crews {
             if (Anthropic.is(driveUrl)) base = Anthropic.base(driveUrl) + "/v1";
             if (OpenAI.is(driveUrl)) base = OpenAI.base(driveUrl) + "/v1";
             var res = PROBE_HTTP.send(Gated.request(base + "/models").timeout(timeout).GET().build(), HttpResponse.BodyHandlers.ofString());
-            if (res.statusCode() == 200) return DriveState.ANSWERS;
+            if (res.statusCode() == 200 || gateSaid(res.statusCode(), res.body())) return DriveState.ANSWERS;
             return res.statusCode() == 503 ? DriveState.STARTING : DriveState.DOWN;
         } catch (HttpTimeoutException e) {
             return e instanceof HttpConnectTimeoutException ? DriveState.DOWN : DriveState.STARTING;

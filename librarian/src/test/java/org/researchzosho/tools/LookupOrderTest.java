@@ -94,6 +94,19 @@ class LookupOrderTest {
         assertEquals(3, hits.get("/brave/search").get());
     }
 
+    @Test void workThatAsksTheFreeEngineFirstCarriesItToTheThreadsItStarts() throws Exception {
+        String[] got = new String[1];
+        WebSearchTool.freeFirst(() -> {   // a field's research: its workers run on threads the run starts
+            Thread t = new Thread(() -> got[0] = search("employers in the field of hardware near Boston"));
+            t.start();
+            try { t.join(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return null;
+        });
+        assertTrue(got[0].contains("https://acme.example/careers") && !got[0].contains("From Brave"), got[0]);
+        assertEquals(0, hits.get("/brave/search").get(), "no paid search where the free engine answered");
+        assertTrue(search("security engineer jobs").contains("From Brave"), "outside it, the paid place first as before");
+    }
+
     @Test void aWorkCountsItsSearchesByEngineAndHoldsToItsMostOfPaidOnesAndAWorkInsideItToItsOwn() {
         SearchTally.Work run = SearchTally.begin("this career search", 3);
         SearchTally.Work lookups = SearchTally.within("this career search's look-ups of employers", 1);

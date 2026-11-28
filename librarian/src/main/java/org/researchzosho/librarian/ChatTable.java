@@ -320,7 +320,8 @@ final class ChatTable {
      */
     static final Map<String, String> ONE = Map.ofEntries(
             Map.entry("library_ask", "a question to the shelves: the entries that answer it"),
-            Map.entry("library_search", "search the shelves for a term: hits with ids"),
+            Map.entry("library_search", "search the shelves for a term: hits with ids; kind=report keeps to the reports"),
+            Map.entry("library_reports", "the person's reports, newest first or by words: day, id, question, the passage that matches"),
             Map.entry("library_get", "open one entry by its id (F-…, I-…, A-…, a raw file)"),
             Map.entry("library_established", "whether the shelves establish a claim: the verdict and the entries behind it"),
             Map.entry("library_submit", "file a claim with its sources as a draft"),
@@ -353,7 +354,7 @@ final class ChatTable {
             Map.entry("library_serials", "saved searches run again on a schedule: list, add, every, park, unpark, remove"),
             Map.entry("library_changes", "what is new on the shelves"),
             Map.entry("library_research", "file a research run on a question"),
-            Map.entry("library_job", "a research run by its id: read how it goes, stop, pause, resume, choose (answer its question), allow, decline, limit (a time limit)"),
+            Map.entry("library_job", "a research run by its id: read how it goes, stop, pause, resume, take_up (resume a run that failed or was stopped), choose (answer its question), allow, decline, limit (a time limit)"),
             Map.entry("library_status", "the library's counts and the version running"),
             Map.entry("library_help", "questions about ResearchZosho itself, from its own documentation"),
             Map.entry("library_sharpen", "turn a vague question into precise ones"),

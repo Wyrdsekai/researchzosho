@@ -275,17 +275,38 @@ public final class CareerCompany {
     }
 
     /**
-     * What the person should know of the company's record, in one sentence: that there is no card yet, that one is running, that the card
-     * gives no size or stage and a full run would, or that even the full run found none; "" when the record says what the wants ask.
+     * What the person should know of the company's record, in one sentence: that there is no card yet, where the run of its card stands
+     * by the run's own state (waits to start, is running, failed, was stopped, ended with nothing on the shelves), that the card gives no
+     * size or stage and a full run would, or that even the full run found none; "" when the record says what the wants ask. A card filed in
+     * a library used from the terminal with no service only waits: it is never said to run (0.8.5).
      */
-    public static String needs(ObjectNode c) {
+    public static String needs(LibraryStore store, ObjectNode c) {
         JsonNode card = c.path("card");
         boolean full = card.path("full").asBoolean(false), built = card.isObject() && !card.path("built").asText("").isEmpty();
-        if (card.isObject() && !built && !card.path("job_id").asText("").isEmpty() && card.path("failed").asText("").isEmpty()) return (full ? "The full dossier" : "The card") + " is running (" + card.path("job_id").asText() + ")";
+        String id = card.path("job_id").asText("");
+        if (card.isObject() && !built && !id.isEmpty() && card.path("failed").asText("").isEmpty()) {
+            String what = full ? "The full dossier" : "The card";
+            return switch (jobState(store, id)) {
+                case "running" -> what + " is running (" + id + ")";
+                case "queued", Jobs.OFFERED -> what + " waits to start (" + id + ")";
+                case "done" -> what + "'s run ended with nothing on the shelves (" + id + ")";
+                case "stopped" -> what + "'s run was stopped (" + id + ")";
+                case "" -> what + " is filed (" + id + ")";   // no record of the run: where it stands is not known
+                default -> what + "'s run failed (" + id + ")";
+            };
+        }
         if (!onShelves(c)) return "No card yet";
         List<String> g = gaps(c);
         if (g.isEmpty()) return "";
         return (full && built ? "Even the full run found no " : "Needs a full run to get its ") + Career.and(g);
+    }
+
+    /** A run's state as the runs catalogue keeps it: queued, running, done, failed, stopped…; "" when there is no record of it. */
+    static String jobState(LibraryStore store, String id) {
+        try {
+            ObjectNode job = new Jobs(store, j -> { throw new IllegalStateException("read only"); }).get(id);
+            return job == null ? "" : job.path("state").asText("");
+        } catch (IOException | RuntimeException e) { return ""; }
     }
 
     /** Whether the company's shelves hold a card or more, by the record; the shelves themselves are read only when a run lands. */

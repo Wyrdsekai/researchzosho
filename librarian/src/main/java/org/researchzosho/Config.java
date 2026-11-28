@@ -29,7 +29,7 @@ import java.util.TreeMap;
  *       then {@code CODEZAIKU_DRIVE}) — ResearchZosho lived inside CodeZaiku until 2026-09-06 and every
  *       install from that time is configured in those names;</li>
  *   <li>{@code $RESEARCHZOSHO_CONFIG} if set, else {@code <home>/config} — see {@link #home()};</li>
- *   <li>{@code /etc/researchzosho/config} — the system-wide file a package can drop.</li>
+ *   <li>{@code /etc/researchzosho/config} — the system-wide file a package can drop ({@link #systemConfigPath()}).</li>
  * </ol>
  *
  * <p>File format: {@code key = value}, {@code #} comments, blank lines ignored. Keys may be written in
@@ -266,6 +266,15 @@ public final class Config {
     }
 
     /**
+     * The settings file for every user of the machine, {@code /etc/researchzosho/config}, read only when the user's own file is not there.
+     * The property {@code researchzosho.etc} names another folder in the place of {@code /etc}: the test tasks name a folder of their
+     * scratch home, so that no test reads the settings of a machine where the program is installed for everyone.
+     */
+    public static Path systemConfigPath() {
+        return Paths.get(System.getProperty("researchzosho.etc", "/etc")).resolve("researchzosho").resolve("config");
+    }
+
+    /**
      * The per-user state directory: {@code $RESEARCHZOSHO_HOME} when set; else {@code ~/.researchzosho} — or {@code ~/.codezaiku} when that is the one
      * that exists and the new one does not. An install from before the split keeps its config, its logs
      * and its service script rather than silently starting empty. The library itself is a separate
@@ -357,7 +366,7 @@ public final class Config {
             long mtime = mtime(userConfigPath());
             Map<String, String> file = new LinkedHashMap<>();
             Path from = null;
-            for (Path p : new Path[]{userConfigPath(), Paths.get("/etc/researchzosho/config")}) {
+            for (Path p : new Path[]{userConfigPath(), systemConfigPath()}) {
                 // a folder is no config file: said once, and the settings stay as they are without one, instead of every command ending in an error
                 if (p != null && Files.isDirectory(p)) {
                     System.err.println("The config file " + p + " is a folder, so no settings are read from it. If you set RESEARCHZOSHO_CONFIG, it names the file itself.");

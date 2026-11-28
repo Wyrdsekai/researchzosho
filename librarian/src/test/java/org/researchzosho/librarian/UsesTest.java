@@ -116,7 +116,7 @@ class UsesTest {
             assertTrue(a.yes());
             assertEquals(1_500_000, a.ceilingMicros(), "a job: its own cap, less than the month's $5");
             assertEquals(30, a.ceilingMinutes());
-            assertEquals("About $0.40 on frontier; $5.00 left this month.", a.said());
+            assertEquals("This run is expected to cost about $0.40 on frontier. Left this month: $5.00 of $5.00. One run may spend at most $1.50.", a.said(), "what it may cost and what is left, told before it starts (0.8.5)");
             s.addUsage(List.of(model("acct_a", "lib_a", "use_0", "operator", 4_200_000, false)));
             a = caps.mayStart(use(SpendPurse.CHAT, "operator", 10_000));
             assertTrue(a.yes()); assertEquals(800_000, a.ceilingMicros(), "a chat turn: what is left of the month"); assertEquals(-1, a.ceilingMinutes());

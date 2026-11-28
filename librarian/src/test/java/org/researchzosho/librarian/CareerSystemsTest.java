@@ -75,7 +75,7 @@ class CareerSystemsTest {
                 "a row whose record did not answer shows its first place, as its address spells it, and how many more");
         assertEquals("Illinois", f.openings().stream().filter(o -> o.title().equals("Principal Engineer")).findFirst().orElseThrow().location());
         assertTrue(f.note().contains("2 of its openings are in several places, and the library read the places of 1"), f.note());
-        assertEquals(2, asked.stream().filter(u -> u.startsWith(api + "/job/")).count(), "one record a row in several places, none for a row in one");
+        assertEquals(3, asked.stream().filter(u -> u.startsWith(api + "/job/")).count(), "one record a row in several places, and one for the row posted \"30+ Days Ago\" for its day (0.8.5)");
         CareerSources.reset();
         answers.put(api + "/job/Illinois/Software-Engineer_26-0246", new Page("", 403, recorded("workday-refused-429.html")));
         Found refused = CareerSources.read(new Feed("workday", "kcura/wd1/External_Career_Site", "t"), "Relativity", List.of("Engineer"));
@@ -112,7 +112,7 @@ class CareerSystemsTest {
         assertTrue(asked.stream().noneMatch(u -> u.startsWith(api + "/job/")), "a search whose reads past the lists are spent reads none more: " + asked);
         asked.clear(); CareerSources.reset();
         CareerSources.read(new Feed("workday", "kcura/wd1/External_Career_Site", "t"), "Relativity", List.of("Engineer"));
-        assertEquals(2, asked.stream().filter(u -> u.startsWith(api + "/job/")).count(), "outside a search, the reader's own words, as before");
+        assertEquals(3, asked.stream().filter(u -> u.startsWith(api + "/job/")).count(), "outside a search, the reader's own words, as before, and the \"30+ Days Ago\" row's record for its day (0.8.5)");
 
         // SmartRecruiters: the row's place, where its list names one, is judged before its posting is read
         pages.put("https://careers.smartrecruiters.com/EVB", recorded("smartrecruiters-careers-by-location.html"));
@@ -353,6 +353,20 @@ class CareerSystemsTest {
         assertNull(CareerSources.postingAt("https://erni.teamtailor.com/jobs/8637537-embedded-firmware-engineer"));
         assertNull(CareerSources.read(new Feed("teamtailor", "erni", "t"), "ERNI", List.of()));
         assertTrue(asked.stream().noneMatch(u -> u.startsWith("https://erni.teamtailor.com/jobs")), asked.toString());
+    }
+
+    @Test void aTeamtailorBoardOnItsRegionalServersIsReadThere() {
+        // Exa gave a posting on Teamtailor's North American servers (2026-11-27): its board was read at na.teamtailor.com, where there is none (404)
+        String url = "https://miracare.na.teamtailor.com/jobs/738999-app-product-manager";
+        assertEquals(List.of("teamtailor:miracare.na"), CareerSources.boardsIn(url, "t").stream().map(Feed::label).toList());
+        assertTrue(CareerSources.posting(url));
+        pages.put("https://miracare.na.teamtailor.com/robots.txt", recorded("robots-teamtailor-tenant.txt"));
+        pages.put(url, recorded("teamtailor-posting.html"));
+        assertEquals("teamtailor:miracare.na", CareerSources.postingAt(url).feed().label(), "its posting's own page, on its own servers");
+        pages.put("https://miracare.na.teamtailor.com/jobs.rss", recorded("teamtailor-jobs.rss"));
+        assertEquals(3, CareerSources.read(new Feed("teamtailor", "miracare.na", "t"), "Mira", List.of()).openings().size(), "its list, where its servers are");
+        assertTrue(asked.stream().noneMatch(u -> u.startsWith("https://na.teamtailor.com")), asked.toString());
+        assertTrue(CareerSources.boardsIn("https://miracare.na.teamtailor.com.example.net/jobs/738999", "t").isEmpty(), "a host that only looks like Teamtailor's");
     }
 
     @Test void aRipplingPostingIsReadFromRipplingsBoardServiceAndAGoneOneAnswers404() {

@@ -33,24 +33,24 @@ class CareerEmployersTest {
         Career.DRIVE = StandIn::new;   // before the seeker: nothing here reaches for a model of the box's
         Career.Seeker s = CareerInterviewTest.seeker(store, tmp);
         List<String> asked = new ArrayList<>(), phases = new ArrayList<>();
-        CareerEmployers.RESEARCH = (st, ask, title, stop) -> { asked.add(ask.question() + " || " + title + " || " + ask.maxMinutes() + " min, " + ask.subQuestions().size() + " sub-questions"); return "Embark Veterinary (embarkvet.com), in Boston, makes dog DNA tests and hires software engineers [1]. Ethos Veterinary Health, Woburn, runs veterinary hospitals [2]."; };
+        CareerEmployers.RESEARCH = (st, ask, title, steps, stop) -> { asked.add(ask.question() + " || " + title + " || " + ask.maxMinutes() + " min, " + ask.subQuestions().size() + " sub-questions"); return "Embark Veterinary (embarkvet.com), in Boston, makes dog DNA tests and hires software engineers [1]. Ethos Veterinary Health, Woburn, runs veterinary hospitals [2]."; };
         try {
             List<CareerEmployers.Named> named = CareerEmployers.find(store, s, "pets or animals", "senior engineer", "Boston, MA", phases::add, () -> false);
             assertEquals(List.of("Embark Veterinary", "Ethos Veterinary Health"), named.stream().map(CareerEmployers.Named::name).toList(), "each once, the second spelling of a name left out");
             assertEquals("https://embarkvet.com", named.get(0).site()); assertEquals("Woburn, MA", named.get(1).where());
             assertEquals(1, asked.size());
             assertTrue(asked.get(0).startsWith("Which employers in the field of pets or animals, in or near Boston, MA, employ people as senior engineer?") && asked.get(0).contains("|| Employers in the field of pets or animals near Boston, MA || 8 min, 3 sub-questions"), asked.get(0));
-            assertTrue(phases.get(0).startsWith("Researching the employers in the field of pets or animals near Boston, MA, about 8 minutes"), phases.get(0));
+            assertTrue(phases.get(0).startsWith("Researching the employers in the field of pets or animals near Boston, MA, 5 to 15 minutes, as a run of its own"), phases.get(0));
             String log = Files.readString(s.dir(store).resolve("log.jsonl"));
             assertTrue(log.contains("Employers in the field of pets or animals near Boston, MA, by the library's research: Embark Veterinary, Ethos Veterinary Health. Each is checked by its hiring page before its openings are read."), log);
             // the month's answer serves again for the same field, role and place; another field is researched afresh
-            CareerEmployers.RESEARCH = (st, ask, title, stop) -> { throw new IllegalStateException("researched again"); };
+            CareerEmployers.RESEARCH = (st, ask, title, steps, stop) -> { throw new IllegalStateException("researched again"); };
             assertEquals(2, CareerEmployers.find(store, s, "pets or animals", "senior engineer", "Boston, MA", phases::add, () -> false).size());
-            CareerEmployers.RESEARCH = (st, ask, title, stop) -> "";
+            CareerEmployers.RESEARCH = (st, ask, title, steps, stop) -> "";
             assertTrue(CareerEmployers.find(store, s, "oncology nursing", "nurse", "Austin, Texas", phases::add, () -> false).isEmpty(), "an empty answer names nobody");
             assertTrue(Files.readString(s.dir(store).resolve("log.jsonl")).contains("The library's research named no employer in the field of oncology nursing near Austin, Texas."));
             // the run that cannot be made is said, and the search goes on without it
-            CareerEmployers.RESEARCH = (st, ask, title, stop) -> { throw new IllegalStateException("no model answers"); };
+            CareerEmployers.RESEARCH = (st, ask, title, steps, stop) -> { throw new IllegalStateException("no model answers"); };
             assertTrue(CareerEmployers.find(store, s, "vegan kitchens", "chef", "Pune", phases::add, () -> false).isEmpty());
             assertTrue(Files.readString(s.dir(store).resolve("log.jsonl")).contains("could not research the employers in your field this time: no model answers"));
         } finally { Career.DRIVE = Explain::drive; CareerEmployers.RESEARCH = CareerEmployers::research; }

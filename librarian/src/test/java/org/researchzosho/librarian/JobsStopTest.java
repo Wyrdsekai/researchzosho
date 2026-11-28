@@ -50,7 +50,8 @@ class JobsStopTest {
         assertEquals("stopped by the person — " + Jobs.STOPPED_WHILE_AWAY, j.path("result").asText());
         assertFalse(j.path("is_error").asBoolean(true));
         assertFalse(Files.exists(jobs.stopMarker(stopped)), "the marker is taken away with it");
-        assertFalse(Files.exists(Checkpoint.dir(store, stopped)), "its kept work goes as a stopped job's does");
+        // since 0.8.5 a stopped run keeps its work for thirty days, as every stopped run does, to be taken up again only when the person names it
+        assertTrue(Files.exists(Checkpoint.dir(store, stopped)) && j.hasNonNull("kept_until"), "its kept work is kept as a stopped job's is: " + j);
         assertEquals("queued", jobs.get(going).path("state").asText(), "a job nobody stopped resumes as before");
         assertEquals(1, jobs.queued(), "only the one nobody stopped is in line");
     }

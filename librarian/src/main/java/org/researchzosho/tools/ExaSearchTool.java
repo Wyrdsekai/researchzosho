@@ -16,9 +16,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * {@code exa_search}: the exa place, the web searched by meaning through Exa (exa.ai), each hit with the passages of its page that match.
- * Paid from the account's credits: $7 per 1,000 searches with up to ten results and their passages, as read on Exa's pricing page on
- * 2026-11-04, so only a key the keeper set turns it on, and the library stops at a monthly limit ({@code exa_monthly_limit}, 714 unless
- * set, which keeps it under $5 a month). The same search answers the general web search first when the keeper sets
+ * Paid from the account's credits: $7 per 1,000 searches with up to ten results and their passages, and $1 per 1,000 results past ten, as
+ * read on Exa's pricing page on 2026-11-27, so only a key the keeper set turns it on, and the library stops at a monthly limit
+ * ({@code exa_monthly_limit}, 714 searches unless set: under $5 a month at ten results a search; the career search's searches ask for
+ * 25 results, $0.022 each). The same search answers the general web search first when the keeper sets
  * {@code web_first=exa}. The key is sent only to Exa.
  */
 public final class ExaSearchTool implements Tool {
@@ -29,8 +30,13 @@ public final class ExaSearchTool implements Tool {
     /** The name the tally and the monthly limit count these calls under. */
     public static final String TALLY = "Exa";
     public static final String SIGN_UP = "https://dashboard.exa.ai/api-keys";
-    /** A search's price when the answer does not say: an auto search with up to ten results, $7 per 1,000, as read on 2026-11-04. */
+    /** A search's price when the answer does not say: an auto search with up to ten results, $7 per 1,000, as read on 2026-11-04 and again on 2026-11-27. */
     static final double PRICE = 0.007;
+    /** Each result past ten: $1 per 1,000 results, as read on Exa's pricing page on 2026-11-27. */
+    public static final double PRICE_PER_RESULT_PAST_TEN = 0.001;
+
+    /** What a search costs at that price: the search, and each result it asks for past ten. */
+    static double priceOf(ObjectNode body) { return PRICE + PRICE_PER_RESULT_PAST_TEN * Math.max(0, body.path("numResults").asInt(10) - 10); }
     /** The service's address; a test points it at its own server. */
     public static final Map<String, String> BASE = new HashMap<>();
     static { BASE.put("search", "https://api.exa.ai/search"); }
@@ -67,11 +73,12 @@ public final class ExaSearchTool implements Tool {
 
     /**
      * One search for job postings, for the career search (0.8.4): by meaning, only on the hosts given (the hiring systems' own job pages,
-     * a "*." host for every employer's own part of it), published on or after {@code since}, ten results, no passages asked for. The
-     * request carries the query, the hosts, the day and the safe-search flag, and nothing else. Counted and limited as every Exa search.
+     * a "*." host for every employer's own part of it), published on or after {@code since}, {@code results} results (at most 100), no
+     * passages asked for. The request carries the query, the hosts, the day, the number and the safe-search flag, and nothing else.
+     * Counted and limited as every Exa search.
      */
-    public static Answer postings(String query, List<String> hosts, LocalDate since, boolean safe) {
-        ObjectNode body = M.createObjectNode().put("query", query).put("type", "auto").put("numResults", 10);
+    public static Answer postings(String query, List<String> hosts, LocalDate since, boolean safe, int results) {
+        ObjectNode body = M.createObjectNode().put("query", query).put("type", "auto").put("numResults", Math.min(Math.max(results, 1), 100));
         ArrayNode in = body.putArray("includeDomains");
         for (String h : hosts) if (h != null && !h.isBlank()) in.add(h.strip());
         if (since != null) body.put("startPublishedDate", since + "T00:00:00.000Z");
@@ -91,7 +98,7 @@ public final class ExaSearchTool implements Tool {
             if (!r.ok()) return new Answer(List.of(), r.status(), why(r.status()));
             made = true;
             JsonNode j = M.readTree(r.body());
-            cost = j.path("costDollars").path("total").asDouble(PRICE);
+            cost = j.path("costDollars").path("total").asDouble(priceOf(body));   // Exa's own figure; else its price as read, results past ten too
             lastCost = cost;
             USED.incrementAndGet();
             List<PlaceRows.Hit> hits = new ArrayList<>();

@@ -59,7 +59,7 @@ class CareerVariationTest {
             Cut own = CareerCut.make(store, s, var.wants(), var.keepOut(), "this search", false);
             assertEquals(List.of("Boston", "MA", "New Hampshire", "NH"), own.places());
             assertEquals(List.of("Boston", "MA"), CareerCut.kept(store, s).places(), "the standing cut stands");
-            assertTrue(Files.readString(s.dir(store).resolve("log.jsonl")).contains("The library made this search's own cut from what you decided and what you said for this search: "));
+            assertTrue(Files.readString(s.dir(store).resolve("log.jsonl")).contains("The library made this search's own filter from what you decided and what you said for this search: "));
             assertEquals(own, CareerCut.fromJson(CareerCut.json(own)), "a cut kept with a run reads back whole");
             // words that change nothing: the record as it stands, said so
             CareerVariation.Variation same = CareerVariation.read(store, s, "");

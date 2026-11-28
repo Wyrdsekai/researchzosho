@@ -15,6 +15,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -25,6 +26,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -34,6 +36,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.TimeUnit;
@@ -41,6 +44,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 import org.researchzosho.Config;
 import org.researchzosho.Version;
+import org.researchzosho.drive.ModelWait;
 import org.researchzosho.tools.ContentPolicy;
 import java.time.Duration;
 /**
@@ -629,6 +633,21 @@ public final class Jobs {
         return out;
     }
 
+    /** The kinds of the jobs in the ledger, queued, running and finished, with how many of each, the most first (0.8.5: the Runs page's choice). */
+    public Map<String, Integer> kinds() throws IOException {
+        Map<String, Integer> n = new TreeMap<>();
+        for (ObjectNode j : active()) n.merge(j.path("kind").asText(""), 1, Integer::sum);
+        for (Path month : months()) {
+            List<Path> files;
+            try (var s = Files.list(month)) { files = s.filter(p -> p.toString().endsWith(".json")).toList(); }
+            for (Path p : files) { try { n.merge(read(p).path("kind").asText(""), 1, Integer::sum); } catch (IOException unreadable) { /* not counted */ } }
+        }
+        n.remove("");
+        Map<String, Integer> out = new LinkedHashMap<>();
+        n.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).forEach(e -> out.put(e.getKey(), e.getValue()));
+        return out;
+    }
+
     /** How many finished jobs there are — a count of files, for the "and N more" line. */
     public long finishedCount() throws IOException {
         long n = 0;
@@ -741,7 +760,8 @@ public final class Jobs {
      * is the service's sentence, and nothing is filed. The use is told ended when the job is ({@link #finish}).
      */
     private void asked(ObjectNode j, String kind, ObjectNode args, String id) {
-        String named = args == null ? "" : args.path("model").asText("");
+        String named = args == null ? "" : args.path("model_entry").asText(args.path("model").asText(""));   // a research run names its model as model_entry
+        if (named.equalsIgnoreCase(Auto.NAME)) named = "";   // best judgement chooses when it starts: estimated on the library's model
         String entry = ServiceUses.entryName(named);
         double[] est = Hosted.on(store) ? ServiceUses.estimate(store, entry, SpendPurse.purposeOfJob(kind)) : new double[]{0, 0};
         ServiceUses.Granted g = ServiceUses.start(store, SpendPurse.purposeOfJob(kind), entry, est[0], est[1], id);
@@ -758,13 +778,17 @@ public final class Jobs {
         ended.incrementAndGet();
         if (j.hasNonNull("use")) ServiceUses.end(j.path("use").asText(), j.path("state").asText("done"));   // the service is told the use ended
         String id = j.get("job_id").asText();
+        // a failed or stopped run keeps its work a while, to be taken up again where it stopped (0.8.5); a run that ended done keeps none
+        boolean keep = takesUp(j);
+        if (keep) j.put("kept_until", Instant.parse(j.path("ended_at").asText(Instant.now().toString())).plus(Duration.ofDays(KEEP_DAYS)).toString());
+        else j.remove("kept_until");
         String month = Instant.parse(j.path("ended_at").asText(Instant.now().toString())).atZone(ZoneId.systemDefault()).toLocalDate().toString().substring(0, 7);
         Path target = doneDir().resolve(month);
         Files.createDirectories(target);
         Files.writeString(target.resolve(id + ".json"), M.writerWithDefaultPrettyPrinter().writeValueAsString(j), StandardCharsets.UTF_8);
         Files.deleteIfExists(activeDir().resolve(id + ".json"));
         Files.deleteIfExists(dir().resolve(id + ".json"));
-        Checkpoint.discard(store, id);   // the job is over: the work it kept to resume from goes
+        if (!keep) Checkpoint.discard(store, id);   // the job is over: the work it kept to resume from goes
         if ("research".equals(j.path("kind").asText()) && !j.path("acknowledged").asBoolean(false)) {
             Files.createDirectories(landedDir());
             Files.writeString(landedDir().resolve(id), "", StandardCharsets.UTF_8);
@@ -819,6 +843,12 @@ public final class Jobs {
 
     /** Why the service stops: a restart, or an update to {@code to}. */
     public static final String RESTART = "restart", UPDATE = "update", UNCLEAN = "unclean", CAP = "cap";
+    /** Why a run left its worker and waits in line: its model was away longer than a short wait (0.8.5). */
+    public static final String MODEL = "model";
+    /** Why a run that had failed or been stopped is in line again: the person took it up again (0.8.5). */
+    public static final String RESUME = "resume";
+    /** How long a failed or stopped run keeps its work to be taken up again, in days. */
+    public static final int KEEP_DAYS = 30;
 
     /** The service is stopping, for {@code why} ({@link #RESTART} or {@link #UPDATE} with the version {@code to}): the jobs it leaves running say so when they resume. */
     public void stopping(String why, String to) {
@@ -869,8 +899,13 @@ public final class Jobs {
         i.put("seq", cp == null ? -1 : cp.path("seq").asLong(-1));
         j.put("restarted", j.path("restarted").asInt(0) + 1);
         j.remove("started_over"); j.remove("progress");
+        Files.deleteIfExists(awayMarker(id));   // a park the last service had begun: the job resumes as any interrupted job does
         int same = 1;
-        for (int k = list.size() - 2; k >= 0 && list.get(k).path("seq").asLong(-2) == i.path("seq").asLong(-3); k--) same++;
+        for (int k = list.size() - 2; k >= 0; k--) {
+            if (MODEL.equals(list.get(k).path("why").asText()) || RESUME.equals(list.get(k).path("why").asText())) continue;   // a wait for the model, a person's resume: no stop of the service
+            if (list.get(k).path("seq").asLong(-2) != i.path("seq").asLong(-3)) break;
+            same++;
+        }
         if (same >= STALLS) {
             j.put("state", "failed"); j.put("is_error", true); j.put("ended_at", Instant.now().toString());
             j.put("result", "The service stopped " + STALLS + " times in a row while this job ran, and the job kept nothing new between those stops, so it is not started again. It may be what stopped the service; the service's log says more.");
@@ -901,6 +936,178 @@ public final class Jobs {
     /** What a job stopped that way says after the person's stop. */
     static final String STOPPED_WHILE_AWAY = "the service ended before the run did, and the stop holds: it was not started again";
 
+    /**
+     * Whether a job that ends now can be taken up again: it failed or was stopped after it had started, and it was no request a person
+     * stopped before it began. Every kind can: one that keeps its work goes on from it, the others begin again ({@link #resume}).
+     */
+    static boolean takesUp(JsonNode j) {
+        String st = j.path("state").asText();
+        return ("failed".equals(st) || "stopped".equals(st)) && j.hasNonNull("started_at") && !OFFERED.equals(j.path("kind").asText());
+    }
+
+    /**
+     * Whether a job's kept work stays, asked at the moment of the sweep: the job is in the active set (in line, running, waiting, or taken up
+     * again a moment ago, which writes it there before it leaves its month), or it ended and can still be taken up again.
+     */
+    boolean keepsWork(String id) { return Files.exists(activeDir().resolve(id + ".json")) || keptToTakeUp(id); }
+
+    /** How often a running service clears the kept work whose days are over; a test shortens it. */
+    static volatile long KEPT_SWEEP_MS = 60 * 60_000L;
+    private volatile long keptSweptAt = System.currentTimeMillis();
+
+    /** What the work kept for taking runs up again weighs: how many runs, the bytes, and the first day one of them goes. */
+    public record KeptForTakingUp(int runs, long bytes, String firstGoes) { }
+
+    public static KeptForTakingUp keptForTakingUp(LibraryStore store) {
+        Jobs jobs = new Jobs(store, x -> { throw new IllegalStateException("read only"); });
+        Path work = store.root().resolve("catalog").resolve("jobs").resolve("work");
+        int n = 0; long bytes = 0; String first = "";
+        if (!Files.isDirectory(work)) return new KeptForTakingUp(0, 0, "");
+        try (var ds = Files.list(work)) {
+            for (Path d : ds.toList()) {
+                String id = d.getFileName().toString();
+                if (Files.exists(jobs.activeDir().resolve(id + ".json")) || !jobs.keptToTakeUp(id)) continue;
+                n++; bytes += Checkpoint.kept(store, id).bytes();
+                try { String until = jobs.get(id).path("kept_until").asText(""); if (first.isEmpty() || until.compareTo(first) < 0) first = until; } catch (IOException ignored) { }
+            }
+        } catch (IOException unreadable) { return new KeptForTakingUp(0, 0, ""); }
+        return new KeptForTakingUp(n, bytes, first);
+    }
+
+    /**
+     * The size from which the status says what is kept: 100 MB. A research run keeps about half a megabyte to a megabyte and a half (its
+     * answers and the pages and searches it was shown, each at most 6,000 characters), a translation about its text and its translation, so
+     * a month of the runs a person leaves failed or stopped stays well under it and is not worth a line. A test lowers it.
+     */
+    static volatile long KEPT_SAY_BYTES = 100_000_000L;
+
+    /**
+     * The sentence a person reads before the service restarts for an update: the runs of a kind that keeps no work, running or waiting, which
+     * begin again after it; "" when there are none. Said, never a refusal: the update goes on as before.
+     */
+    public static String beginsAgainOnUpdate(LibraryStore store, Chrome c) {
+        List<String> ids = new ArrayList<>();
+        try {
+            for (ObjectNode j : new Jobs(store, x -> { throw new IllegalStateException("read only"); }).active())
+                if (BEGINS_AGAIN.contains(j.path("kind").asText("")) && ("running".equals(j.path("state").asText()) || "queued".equals(j.path("state").asText()))) ids.add(j.path("job_id").asText());
+        } catch (IOException | RuntimeException noLibrary) { return ""; }   // an update run where no library is: nothing to say
+        if (ids.isEmpty()) return "";
+        return ids.size() == 1 ? c.t("{0} is a career search, a home search or a video search that is running or waiting: it begins again from the start when the update restarts the service.", ids.get(0))
+                : c.t("{0} are career searches, home searches or video searches that are running or waiting: they begin again from the start when the update restarts the service.", String.join(c.sep(), ids));
+    }
+
+    /** The sentence the status says of that work; "" when none is kept, or too little to be worth a line ({@link #KEPT_SAY_BYTES}). */
+    public static String keptSaid(LibraryStore store, Chrome c) {
+        KeptForTakingUp k = keptForTakingUp(store);
+        if (k.runs() == 0 || k.bytes() < KEPT_SAY_BYTES) return "";   // said only once it is a size worth knowing
+        String size = k.bytes() >= 1_000_000 ? String.format(Locale.ROOT, "%.1f MB", k.bytes() / 1e6) : Math.max(1, k.bytes() / 1000) + " KB";
+        String day;
+        try { day = c.day(Instant.parse(k.firstGoes()).atZone(ZoneId.systemDefault()).toLocalDate().toString()); } catch (RuntimeException unreadable) { day = ""; }
+        return k.runs() == 1 ? c.t("The work of a run that failed or was stopped is kept, {0}, so it can be resumed until {1}.", size, day)
+                : c.t("The work of {0} runs that failed or were stopped is kept, {1}, so they can be resumed; the first of them is cleared on {2}.", k.runs(), size, day);
+    }
+
+    /** Whether the work a finished job kept is still to be kept: it can be taken up again, and its days are not over. */
+    private boolean keptToTakeUp(String id) {
+        try {
+            ObjectNode j = get(id);
+            if (j == null || !takesUp(j)) return false;
+            return Instant.now().isBefore(Instant.parse(j.path("kept_until").asText("")));
+        } catch (Exception unreadable) { return false; }
+    }
+
+    /** What taking a run up again did: its state now, the state it was in, where it goes on from ("" for the start), and whether it begins again. */
+    public record TakenUp(String state, String from, String said, boolean again, String kind, String endedAt) { }
+
+    /**
+     * The person takes a run up again that failed or was stopped (0.8.5): back in line, at the front, to go on where its kept work ends, by
+     * the same path a restart of the service takes; a kind that keeps no work, or a run whose work is no longer kept, begins again with the
+     * same ask. Under an account service the service is asked for a new use first (a no is its sentence, thrown, and the run stays as it
+     * was). A run that ended done, or that is in line or running, is not touched: the answer says its state. Null when there is no such run.
+     */
+    public TakenUp resume(String id, String who) throws IOException {
+        return underFilingLock(id, () -> {
+            synchronized (this) {
+                ObjectNode j = get(id);
+                if (j == null) return null;
+                String st = j.path("state").asText(), kind = j.path("kind").asText();
+                if (!"failed".equals(st) && !"stopped".equals(st)) return new TakenUp(st, st, "", false, kind, j.path("ended_at").asText(""));
+                ObjectNode cp = Checkpoint.stateOf(store, id);
+                String said = cp == null ? "" : cp.path("said").asText("");
+                String ended = j.path("ended_at").asText("");
+                ObjectNode back = j.deepCopy();
+                asked(back, kind, back.path("args").isObject() ? (ObjectNode) back.get("args") : M.createObjectNode(), id);   // a no throws, and nothing has moved
+                ArrayNode list = back.path("interruptions").isArray() ? (ArrayNode) back.get("interruptions") : back.putArray("interruptions");
+                ObjectNode i = list.addObject();
+                i.put("at", Instant.now().toString()); i.put("why", RESUME); i.put("from", st); i.put("by", who == null ? "" : who);
+                i.put("ended_at", ended); i.put("result", Acquisitions.compress(j.path("result").asText(""), 400));
+                i.put("said", said); i.put("seq", cp == null ? -1 : cp.path("seq").asLong(-1));
+                for (String f : List.of("result", "is_error", "ended_at", "acknowledged", "filing_since", "model_away", "kept_until", "progress", "started_over", "declined", "checks"))
+                    back.remove(f);
+                back.put("state", "queued");
+                writeActive(back);
+                for (Path month : months()) Files.deleteIfExists(month.resolve(id + ".json"));
+                Files.deleteIfExists(landedDir().resolve(id));
+                Files.deleteIfExists(stopMarker(id));
+                if (!queue.contains(id)) { ModelsAwake.intent(kind); queue.addFirst(id); }   // the person asked for it now: it goes first
+                return new TakenUp("queued", st, said, cp == null, kind, ended);
+            }
+        });
+    }
+
+    /** The kinds that keep no work to go on from: taken up again, they begin again with the same ask. */
+    static final Set<String> BEGINS_AGAIN = Set.of("career-search", "career-read", HomeFind.JOB_KIND, VideoRecall.JOB_KIND);
+
+    /** A time a run ended, as a sentence says it: "27 November at 16:44"; "" when it is not known. */
+    static String endedSaid(String instant) {
+        try { return Instant.parse(instant).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("d MMMM 'at' HH:mm", Locale.ENGLISH)); }
+        catch (RuntimeException unreadable) { return ""; }
+    }
+
+    /** A day a run's work is kept until, as a sentence says it: "27 December". */
+    static String daySaid(String instant) {
+        try { return Instant.parse(instant).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("d MMMM", Locale.ENGLISH)); }
+        catch (RuntimeException unreadable) { return ""; }
+    }
+
+    /** Where a run taken up again goes on from, in words: "from turn 14", "from the work it kept", or from the start and why. */
+    static String fromSaid(TakenUp t) {
+        if (BEGINS_AGAIN.contains(t.kind())) return "from the start, with the same ask: this kind of job begins again";
+        if (t.again()) return "from the start, with the same ask: its work was not kept (a run that ended before version 0.8.5 kept none, and a run's work is kept " + KEEP_DAYS + " days)";
+        return t.said().isEmpty() ? "from the work it kept" : "from " + t.said();
+    }
+
+    /**
+     * What a person is told when they take a run up again: "Taking J-0007 up again: it failed on 27 November at 16:44; it goes on from turn
+     * 14." or "You stopped J-0007 on 27 November at 16:44; taking it up again from turn 14."
+     */
+    public static String takenUpSaid(String id, TakenUp t) {
+        String when = endedSaid(t.endedAt());
+        String on = when.isEmpty() ? "" : " on " + when;
+        String head = "stopped".equals(t.from()) ? "You stopped " + id + on + "; resuming it " + fromSaid(t) + "."
+                : "Resuming " + id + ": it failed" + on + "; it goes on " + fromSaid(t) + ".";
+        return head + " It runs when a worker is free.";
+    }
+
+    /**
+     * The line of a failed run that can be taken up again, for the person: why it failed in plain words when the library knows, what it kept,
+     * and the command, until when. "" for a run that cannot be taken up.
+     */
+    public static String takeUpLine(LibraryStore store, JsonNode j) {
+        String until = j.hasNonNull("kept_until") ? j.get("kept_until").asText() : j.path("take_up").path("until").asText("");   // the record, or its view
+        if (until.isEmpty() || !takesUp(j)) return "";
+        String id = j.path("job_id").asText();
+        String reason = plainReason(j.path("result").asText(""));
+        Checkpoint.KeptWork k = Checkpoint.kept(store, id);
+        ObjectNode cp = Checkpoint.stateOf(store, id);
+        String said = cp == null ? "" : cp.path("said").asText("");
+        String kept = BEGINS_AGAIN.contains(j.path("kind").asText()) ? "This kind of job begins again when it is taken up."
+                : k.answers() + k.steps() == 0 && said.isEmpty() ? "It had kept nothing yet, so it begins again when it is taken up."
+                : "It kept its work" + (said.isEmpty() ? "" : " up to " + said) + (k.answers() + k.steps() > 0 ? " (" + k.answers() + " answers from the model, " + k.steps() + " searches, pages and other steps)" : "") + ".";
+        boolean fixable = !reason.isEmpty() && !reason.equals("The model did not answer.");
+        return ((reason.isEmpty() ? "" : reason + " ") + kept + " " + (fixable ? "Once that is put right, " : "") + "researchzosho jobs " + id + " --resume resumes it, until " + daySaid(until) + ".").strip();
+    }
+
     /** What a job says about its last interruption: "Resumed after a restart, at unit 4,312 of 11,637."; "" for a job never interrupted. */
     public static String resumedSentence(JsonNode j) {
         JsonNode list = j.path("interruptions");
@@ -910,9 +1117,13 @@ public final class Jobs {
             case RESTART -> "a restart";
             case UPDATE -> "an update" + (i.hasNonNull("to") ? " to " + i.get("to").asText() : "");
             case CAP -> "its cap stopped it";
+            case MODEL -> "its model answered again";
+            case RESUME -> "failed".equals(i.path("from").asText()) ? "it failed" : "it was stopped";
             default -> "a stop the service did not finish (a crash, or the computer went off)";
         };
         String said = i.path("said").asText(""), state = j.path("state").asText();
+        if (MODEL.equals(i.path("why").asText()) && "queued".equals(state))
+            return said.isEmpty() ? "Waits in line for its model; it starts again when the model answers." : "Waits in line for its model; it goes on from " + said + " when the model answers.";
         if (CAPPED.equals(state)) return said.isEmpty() ? "Stopped by its cap before it had kept anything; it starts again when it is resumed." : "Stopped by its cap at " + said + "; it resumes from there.";
         if (j.hasNonNull("started_over")) return "Started again after " + why + ". " + j.get("started_over").asText();
         if (said.isEmpty()) return ("queued".equals(state) ? "Starts again after " : "Started again after ") + why + "; nothing had been kept yet.";
@@ -958,13 +1169,13 @@ public final class Jobs {
             if ("queued".equals(st)) {
                 enqueue(j);
             } else if ("running".equals(st)) {
-                if (stopRequested(j.path("job_id").asText())) { stoppedWhileAway(j); active.remove(j.path("job_id").asText()); continue; }
+                if (personStopped(j.path("job_id").asText())) { stoppedWhileAway(j); active.remove(j.path("job_id").asText()); continue; }
                 if (why == null) why = whyStopped(before);
                 interrupted(j, why);
             }
         }
         if (why == null) whyStopped(before);   // read once either way: the next start must not take this stop's reason for its own
-        Checkpoint.sweep(store, active);   // the kept work of a job that ended in a process that did not live to tidy it
+        Checkpoint.sweep(store, this::keepsWork);   // the kept work of a job that ended in a process that did not live to tidy it, or whose days to be taken up are over
     }
 
     /** Set by {@link #stop()}: the loops take no further job. */
@@ -1055,10 +1266,33 @@ public final class Jobs {
     }
 
     /**
-     * The run of a job a cap stopped has ended: the job waits as {@link #CAPPED}, its kept work kept, its use told stopped, with the
-     * sentence the person is told and where it stood.
+     * A running job a cap stopped by its own id (0.8.5, a library of one's own: a model entry's or a phone's month): a job of a kind that
+     * keeps its work stops after the call it is making, for {@code said}; true when it does. Any other (a nightly round, a job that begins
+     * again from the start) is not stopped here: the refused call's sentence is its error.
      */
-    private void capStopped(String id, String said) throws IOException {
+    public synchronized boolean capJob(String id, String said) {
+        if (id == null || id.isBlank() || !running.contains(id)) return false;
+        try {
+            ObjectNode j = get(id);
+            if (j == null || !PARKS.contains(j.path("kind").asText())) return false;
+            if (!Files.exists(capMarker(id))) Files.writeString(capMarker(id), said == null ? "" : said, StandardCharsets.UTF_8);
+            return true;
+        } catch (IOException e) { Crews.log(store, "jobs", "a cap's stop of " + id + " could not be written: " + e, 0); return false; }
+    }
+
+    /**
+     * The run of a job a cap stopped has ended: the job waits as {@link #CAPPED}, its kept work kept, its use told stopped, with the
+     * sentence the person is told, where it stood, and which cap stopped it (for its resume). A run that a cap stopped before anything of
+     * it was kept did not start: it ends failed, with the second line of the cap's sentence when it has one (one step of it could cost more
+     * than is left, with the figures), and is never left waiting with nothing kept (0.8.5).
+     */
+    private void capStopped(String id, String marker) throws IOException {
+        // the marker: the sentence; then, when the cap said them, what the run is told if no step of it ran, what its next step could cost,
+        // and which cap it was ("entry:<name>", "phone:<id>", "provider:<who>")
+        String[] lines = (marker == null ? "" : marker).split("\n", -1);
+        String said = lines[0], first = lines.length > 1 ? lines[1].strip() : "", which = lines.length > 3 ? lines[3].strip() : "";
+        long next = -1;
+        if (lines.length > 2) { try { next = Long.parseLong(lines[2].strip()); } catch (NumberFormatException unread) { next = -1; } }
         synchronized (this) {
             ObjectNode j = get(id);
             if (j == null) return;
@@ -1066,12 +1300,21 @@ public final class Jobs {
             Files.deleteIfExists(stopMarker(id));
             Files.deleteIfExists(activeDir().resolve(id + ".lock"));
             ObjectNode cp = Checkpoint.stateOf(store, id);
+            // nothing of it kept (no position said and nothing kept: a Seeks merge says no position but keeps its steps): it did not start, and says why with the figures
+            if ((cp == null || cp.path("said").asText("").isEmpty() && cp.path("seq").asLong(0) <= 0) && !first.isEmpty()) {
+                j.remove("progress");
+                j.put("state", "failed"); j.put("result", first); j.put("is_error", true); j.put("ended_at", Instant.now().toString());
+                finish(j);
+                return;
+            }
             ArrayNode list = j.path("interruptions").isArray() ? (ArrayNode) j.get("interruptions") : j.putArray("interruptions");
             ObjectNode i = list.addObject();
             i.put("at", Instant.now().toString()); i.put("why", CAP);
             i.put("said", cp == null ? "" : cp.path("said").asText("")); i.put("seq", cp == null ? -1 : cp.path("seq").asLong(-1));
             j.remove("progress");
             j.put("state", CAPPED); j.put("waiting", said); j.put("capped_at", Instant.now().toString());
+            if (next >= 0) j.put("cap_next_step", next); else j.remove("cap_next_step");   // a resume waits until there is room for the step it stopped before
+            if (!which.isEmpty()) j.put("cap_of", which); else j.remove("cap_of");   // which cap stopped it: the resume looks at that one
             if (j.hasNonNull("use")) ServiceUses.end(j.path("use").asText(), "stopped");
             j.remove("use");
             writeActive(j);
@@ -1087,7 +1330,12 @@ public final class Jobs {
             synchronized (this) {
                 ObjectNode j = get(id);
                 if (j == null || !CAPPED.equals(j.path("state").asText())) return false;
-                asked(j, j.path("kind").asText(), (ObjectNode) j.get("args"), id);   // a no throws the service's sentence
+                long next = j.path("cap_next_step").asLong(-1);   // what the step it stopped before could cost: it goes on only with room for it
+                String still = Holds.stillAtCap(store, j.path("cap_of").asText(null), next);   // a library of one's own: the month of the cap that stopped it
+                if (still != null) throw ProtocolError.budgetExceeded(still);
+                ServiceUses.NEXT_STEP.set(next);
+                try { asked(j, j.path("kind").asText(), (ObjectNode) j.get("args"), id); }   // a no throws the service's sentence
+                finally { ServiceUses.NEXT_STEP.remove(); }
                 j.put("state", "queued"); j.remove("waiting");
                 writeActive(j);
                 if (!queue.contains(id)) enqueue(j);
@@ -1096,8 +1344,188 @@ public final class Jobs {
         });
     }
 
-    /** Whether a stop was asked for {@code id}, or this process gave the library up. */
-    public boolean stopRequested(String id) { return gaveUp != null || Files.exists(stopMarker(id)); }
+    /**
+     * Whether the run of {@code id} is to end now: a person asked for it to stop, this process gave the library up, or the run is being
+     * parked for its model ({@link #awayMarker}). Every wait of the run looks at it.
+     */
+    public boolean stopRequested(String id) { return personStopped(id) || Files.exists(awayMarker(id)); }
+
+    /** Whether a person asked for {@code id} to stop, or this process gave the library up: what decides that a run ended stopped. */
+    boolean personStopped(String id) { return gaveUp != null || Files.exists(stopMarker(id)); }
+
+    // ---- a run whose model is away (0.8.5): it waits where it is, then in line, and goes on when the model answers ----
+
+    /** The marker a run's long wait for its model leaves: the run ends as a stop ends it, and the job goes back in line to wait ({@link #parked}). */
+    Path awayMarker(String id) { return activeDir().resolve(id + ".away"); }
+
+    /** The kinds that keep their work and resume from it, so a long wait for the model parks them; the others wait where they are, since they would begin again. */
+    static final Set<String> PARKS = Set.of("research", CareerEmployers.JOB_KIND, Translation.JOB_KIND, "translate", Collection.JOB_KIND, Seeks.KIND_MERGE);
+
+    /** The job's wait for its model ({@link ModelWait}), for its run in this process: what the wait says goes on the job's record. */
+    public ModelWait.Job waitFor(ObjectNode job) {
+        String id = job.path("job_id").asText("");
+        String kind = job.path("kind").asText("");
+        // the wait ends with the service: this line stopped or given up, or the job's record gone (a library removed under it)
+        return new ModelWait.Job(id, PARKS.contains(kind), () -> personStopped(id), () -> stopped || !Files.exists(activeDir().resolve(id + ".json")), new ModelWait.Listener() {
+            @Override public void waiting(long since, String drive, String seen) { modelAway(id, since, drive, seen); }
+            @Override public void back(long waitedMs) { modelBack(id, waitedMs); }
+            @Override public void park(long since, String drive, String seen) { Jobs.this.park(id, since, drive, seen); }
+            @Override public void ended() { endedWaiting.add(id); }
+        });
+    }
+
+    /** The jobs whose wait ended because this line stopped: their records stay running, for the next start to resume them waiting. */
+    private final Set<String> endedWaiting = ConcurrentHashMap.newKeySet();
+
+    /** The run began to wait for its model: on its record, for every view of it, and on the log. */
+    synchronized void modelAway(String id, long since, String drive, String seen) {
+        try {
+            Path a = activeDir().resolve(id + ".json");
+            if (!Files.exists(a)) return;
+            ObjectNode j = read(a);
+            if (!"running".equals(j.path("state").asText())) return;
+            ObjectNode w = j.putObject("model_away");
+            w.put("since", Instant.ofEpochMilli(since).toString()); w.put("drive", drive == null ? "" : drive); w.put("seen", seen == null ? "" : seen);
+            writeActive(j);
+        } catch (IOException e) { /* the wait goes on; only its line on the record is missing */ }
+        Crews.log(store, logName(id), "the model server " + (drive == null || drive.isEmpty() ? "" : "at " + drive + " ") + "is away (" + seen + "); the run keeps what it has and waits for it", 0);
+    }
+
+    /** The model answered again: the run's record no longer waits, and keeps how long it waited, for its report and its line. */
+    synchronized void modelBack(String id, long waitedMs) {
+        try {
+            Path a = activeDir().resolve(id + ".json");
+            if (!Files.exists(a)) return;
+            ObjectNode j = read(a);
+            if (!j.has("model_away")) return;
+            j.remove("model_away");
+            waited(j, waitedMs);
+            writeActive(j);
+        } catch (IOException ignored) { }
+        Crews.log(store, logName(id), "the model answered again after " + Math.max(1, waitedMs / 1000) + " s; the run goes on", 0);
+    }
+
+    private static String logName(String id) { return "job " + id; }
+
+    /** How long a job waited for its model, added up over its waits. */
+    private static void waited(ObjectNode j, long ms) {
+        j.put("model_waited_ms", j.path("model_waited_ms").asLong(0) + Math.max(0, ms));
+        j.put("model_waits", j.path("model_waits").asInt(0) + 1);
+    }
+
+    /** The run is to be parked: the marker its waits end on. Not once the run has begun filing its report: what follows that needs no wait. */
+    void park(String id, long since, String drive, String seen) {
+        try {
+            ObjectNode j = get(id);
+            if (j == null || !"running".equals(j.path("state").asText()) || j.hasNonNull("filing_since")) return;
+            ObjectNode m = M.createObjectNode(); m.put("since", Instant.ofEpochMilli(since).toString()); m.put("drive", drive == null ? "" : drive); m.put("seen", seen == null ? "" : seen);
+            Files.createDirectories(activeDir());
+            AtomicWrite.text(awayMarker(id), M.writeValueAsString(m) + "\n");
+        } catch (IOException e) { Crews.log(store, logName(id), "the run could not be parked for its model (" + e.getMessage() + "); it waits where it is", 0); }
+    }
+
+    /**
+     * The run of a parked job has ended: the job goes back in line, at its front, as queued, its kept work kept and the wait on its record;
+     * the loop holds it until its model answers ({@link #loop}) and it resumes from its kept work, as after a restart.
+     */
+    private void parked(String id) throws IOException {
+        synchronized (this) {
+            ObjectNode j = get(id);
+            if (j == null) return;
+            ObjectNode m = M.createObjectNode();
+            try { JsonNode n = M.readTree(Files.readString(awayMarker(id), StandardCharsets.UTF_8)); if (n != null && n.isObject()) m = (ObjectNode) n; } catch (IOException | RuntimeException unreadable) { }
+            Files.deleteIfExists(awayMarker(id));
+            Files.deleteIfExists(activeDir().resolve(id + ".lock"));
+            ObjectNode cp = Checkpoint.stateOf(store, id);
+            ArrayNode list = j.path("interruptions").isArray() ? (ArrayNode) j.get("interruptions") : j.putArray("interruptions");
+            ObjectNode i = list.addObject();
+            i.put("at", Instant.now().toString()); i.put("why", MODEL);
+            i.put("said", cp == null ? "" : cp.path("said").asText("")); i.put("seq", cp == null ? -1 : cp.path("seq").asLong(-1));
+            j.remove("progress");
+            ObjectNode w = j.putObject("model_away");
+            w.put("since", m.path("since").asText(Instant.now().toString())); w.put("drive", m.path("drive").asText(j.path("drive").asText(""))); w.put("seen", m.path("seen").asText(""));
+            w.put("in_line_since", Instant.now().toString());
+            j.put("state", "queued");
+            writeActive(j);
+            if (!queue.contains(id)) queue.addFirst(id);   // its place: first, so it goes on before what came after it
+        }
+        Crews.log(store, logName(id), "the model has not answered for " + PARK_SAID + "; the run keeps its work, leaves its worker to other work, and goes on when the model answers", 0);
+    }
+
+    /**
+     * Why a run failed, in plain words, for the failures a person can put right or wait out; "" for any other, whose result says it as it is.
+     * A model that did not answer; a key the model's server refused; an account with no credit; a model name the server does not know; a
+     * request too large for the model.
+     */
+    public static String plainReason(String result) {
+        String r = result == null ? "" : result.toLowerCase(Locale.ROOT);
+        if (r.contains("insufficient_quota") || r.contains("credit") || r.contains("billing") || r.contains("http 402") || r.contains("payment required")) return "The model's account has no credit left.";
+        if (r.contains("http 401") || r.contains("http 403") || r.contains("needs a key") || r.contains("invalid api key") || r.contains("incorrect api key")) return "The model's server refused the key.";
+        if (r.contains("exceed") && r.contains("context") || r.contains("context size") || r.contains("context length") || r.contains("too long for the model")) return "The request was too large for the model.";
+        if (r.contains("http 404") && r.contains("model") || r.contains("model not found") || r.contains("unknown model") || r.contains("does not exist")) return "The model's server does not know the model's name.";
+        if (r.contains("no model server is answering") || r.contains("no model is answering") || r.contains("chat() failed against") || r.contains("could not be reached")
+                || r.contains("no longer working on the request") || r.contains("http 502") || r.contains("http 503") || r.contains("http 504") || r.contains("connection refused")) return "The model did not answer.";
+        return "";
+    }
+
+    /** A length of time as a sentence says it: "40 seconds", "25 minutes", "2 hours 10 minutes", "3 days 4 hours". */
+    public static String durationSaid(long ms) {
+        long s = Math.max(0, ms / 1000), m = s / 60, h = m / 60, d = h / 24;
+        if (s < 60) return s == 1 ? "1 second" : s + " seconds";
+        if (m < 60) return m == 1 ? "1 minute" : m + " minutes";
+        if (h < 24) return (h == 1 ? "1 hour" : h + " hours") + (m % 60 == 0 ? "" : " " + (m % 60 == 1 ? "1 minute" : m % 60 + " minutes"));
+        return (d == 1 ? "1 day" : d + " days") + (h % 24 == 0 ? "" : " " + (h % 24 == 1 ? "1 hour" : h % 24 + " hours"));
+    }
+
+    /** The runs that wait for their model now: how many, since when the first of them waits, and its model server. */
+    public record Waiting(int runs, long since, String drive, boolean beginsAgain) { }
+
+    /** The runs of this library that wait for their model now, read from the ledger; none waits: zero runs. */
+    public static Waiting waiting(LibraryStore store) {
+        int n = 0; long since = 0; String drive = ""; boolean again = false;
+        try {
+            for (ObjectNode j : new Jobs(store, x -> { throw new IllegalStateException("read only"); }).active()) {
+                if (!j.path("model_away").isObject()) continue;
+                long at; try { at = Instant.parse(j.path("model_away").path("since").asText("")).toEpochMilli(); } catch (Exception e) { at = System.currentTimeMillis(); }
+                n++;
+                again |= BEGINS_AGAIN.contains(j.path("kind").asText(""));
+                if (since == 0 || at < since) { since = at; drive = j.path("model_away").path("drive").asText(""); }
+            }
+        } catch (IOException unreadable) { return new Waiting(0, 0, "", false); }
+        return new Waiting(n, since, drive, again);
+    }
+
+    /** A time a run began to wait, as a person reads it: the time of day when it is today, else the date and the time. */
+    public static String sinceSaid(long since) {
+        var at = Instant.ofEpochMilli(since).atZone(ZoneId.systemDefault());
+        String time = at.toLocalTime().toString().substring(0, 5);
+        return at.toLocalDate().equals(LocalDate.now(ZoneId.systemDefault())) ? time : at.toLocalDate() + " " + time;
+    }
+
+    /** The sentence a person reads where they look at the library (the status, the Help, the home page): "" when no run waits for its model. */
+    public static String waitingSaid(LibraryStore store, Chrome c) {
+        Waiting w = waiting(store);
+        if (w.runs() == 0) return "";
+        String again = w.beginsAgain() ? " " + c.t("A career search, a home search or a video search that waits begins again if the service restarts meanwhile, as it does for an update.") : "";
+        return again.isEmpty() ? waitingWords(w, c) : waitingWords(w, c) + again;
+    }
+
+    private static String waitingWords(Waiting w, Chrome c) {
+        return w.runs() == 1 ? c.t("A run waits for the model since {0}; it goes on when the model answers.", sinceSaid(w.since()))
+                : c.t("{0} runs wait for the model since {1}; they go on when the model answers.", w.runs(), sinceSaid(w.since()));
+    }
+
+    /** How long a run waits where it is before it waits in line, as a sentence says it. */
+    static final String PARK_SAID = "five minutes";
+
+    /** What a job that waits for its model says, in words: "waiting for the model since 16:38 (25 minutes); it goes on when the model answers"; "" when it does not wait. */
+    public static String waitingSentence(JsonNode j, long now) {
+        JsonNode w = j.path("model_away");
+        if (!w.isObject()) return "";
+        long since;
+        try { since = Instant.parse(w.path("since").asText("")).toEpochMilli(); } catch (Exception e) { return "waiting for the model; it goes on when the model answers"; }
+        return "waiting for the model since " + sinceSaid(since) + " (" + durationSaid(Math.max(0, now - since)) + "); it goes on when the model answers";
+    }
 
     /**
      * Stop a job. A queued one is finished at once as {@code stopped}; a running one gets the marker and ends within seconds, also in the
@@ -1121,7 +1549,8 @@ public final class Jobs {
                 String st = j.path("state").asText(), kind = j.path("kind").asText();
                 if ("queued".equals(st) || OFFERED.equals(st)) {
                     queue.remove(id);
-                    j.put("state", "stopped"); j.put("result", "stopped by " + who + " before it started"); j.put("is_error", false);
+                    j.put("state", "stopped"); j.put("result", "stopped by " + who + (j.path("model_away").isObject() ? " while it waited for its model" : " before it started")); j.put("is_error", false);
+                    j.remove("model_away");
                     j.put("ended_at", Instant.now().toString());
                     finish(j);
                     return new Stop("stopped", kind, false);
@@ -1172,6 +1601,8 @@ public final class Jobs {
     }
 
     private void pickUpFiled() {
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - keptSweptAt >= KEPT_SWEEP_MS) { keptSweptAt = nowMs; Checkpoint.sweep(store, this::keepsWork); }   // the work kept for taking runs up again goes when its days are over (0.8.5)
         List<ObjectNode> ended = new ArrayList<>();
         synchronized (this) {
             try {
@@ -1232,22 +1663,28 @@ public final class Jobs {
                     entry = named.isEmpty() ? null : named.equalsIgnoreCase(Auto.NAME) ? Auto.choose(store, Auto.Job.research(j.path("args").path("quick").asBoolean(false))).entry() : ModelEntries.get(named);
                     if (entry != null && entry.name().equals(ModelEntries.DEFAULT)) entry = null;
                     String waitOn = entry != null ? entry.drive() : drive;
-                    boolean answers = entry != null ? Crews.driveState(entry.drive(), entry.model(), Duration.ofSeconds(20)) == Crews.DriveState.ANSWERS : drive.isEmpty() || Crews.driveAnswersNow(drive);
-                    if ("research".equals(kind) && !waitOn.isEmpty() && !answers) {
-                        defer = true; wait = 30_000;
+                    // a research run, and a run parked for its model (0.8.5), start only when their model answers
+                    boolean parkedRun = j.path("model_away").isObject();
+                    boolean needsModel = ("research".equals(kind) || parkedRun) && !waitOn.isEmpty();
+                    boolean model = false;
+                    if (needsModel && !answersNow(waitOn, entry)) {
+                        defer = true; model = true; wait = MODEL_LOOK_MS;
                         // say so on the record: a model server that sleeps between uses (llama-swap, Ollama) answers after a
                         // start, and a run that sits a minute after a quiet night should read as waiting, not stuck
-                        if (!j.has("waiting")) { j.put("waiting", "no model answers at " + waitOn + (entry != null ? " for " + entry.name() : "") + " yet; asked again every 30 s, the run starts the moment it does"); writeActive(j); }
+                        if (!parkedRun && !j.has("waiting")) { j.put("waiting", "no model answers at " + waitOn + (entry != null ? " for " + entry.name() : "") + " yet; asked again every 30 s, the run starts the moment it does"); writeActive(j); }
+                    } else if (needsModel && !parkedRun && parkedAhead(waitOn, id)) {
+                        defer = true; model = true; wait = 0;   // a run parked for this model goes on first, before what came after it
                     }
                     boolean held = "research".equals(kind) && (ResearchSettings.paused() || !ResearchSettings.openNow());
                     if (held) { defer = true; wait = 30_000; }   // the person's pause or window: the ask waits, the crews still run
                     if (defer) {
                         queue.add(id);                          // back to the tail; whatever else is waiting runs first
                         DEFERRED.accept(id, held ? "held" : "crews".equals(kind) && index != 0 ? "crews" : "model");
-                        if (queue.size() > 1) wait = held ? 5_000 : 0;   // something else to do: no wait — unless it is all held asks
+                        // something else to do: no wait, unless it is all held asks, or runs that wait for a model (its look is kept a while, so no server is asked twice in a row)
+                        if (queue.size() > 1) wait = held ? 5_000 : model && wait > 0 ? MODEL_STEP_MS : 0;
                         j = null;
                     }
-                    if (j != null && stopRequested(id)) {   // stopped while it waited: never starts
+                    if (j != null && personStopped(id)) {   // stopped while it waited: never starts
                         Files.deleteIfExists(stopMarker(id));
                         j.put("state", "stopped"); j.put("result", "stopped before it started"); j.put("is_error", false); j.put("ended_at", Instant.now().toString());
                         finish(j); j = null; wait = 0;
@@ -1268,20 +1705,30 @@ public final class Jobs {
                 try (ModelsAwake.Hold awake = ModelsAwake.hold(j.path("kind").asText(""), entry != null ? entry.drive() : drive, entry != null ? entry.model() : null)) { result = runner.run(j, drive); }
                 catch (Hold h) { hold(id, h); continue; }   // the run waits for the person's yes; the finally takes it off the running set
                 catch (Failure f) { result = f.getMessage(); error = true; }   // the runner's own statement, in plain words
-                catch (Throwable t) { result = "job error: " + t; error = true; }
+                catch (Throwable t) {
+                    result = "job error: " + t; error = true;
+                    // a model that was away, met outside the wait the calls make (a runner's own check of its model): parked as a long wait is, when the kind resumes
+                    String away = ModelWait.away(t);
+                    if (away != null && PARKS.contains(j.path("kind").asText()) && !personStopped(id)) park(id, System.currentTimeMillis(), drive, away);
+                }
                 // the bookkeeping must never depend on the file still being where it was: another
                 // process may have moved it (a client migrating the layout under a running daemon,
                 // 2026-09-03 — the worker thread died on the null and took the queue with it)
                 if (gaveUp != null) continue;   // another process holds the library: the job's record stays running, for it to resume
-                if (Files.exists(capMarker(id)) && !stopRequested(id)) { capStopped(id, Files.readString(capMarker(id), StandardCharsets.UTF_8)); continue; }   // a cap: kept, to resume
+                if (stopped && endedWaiting.remove(id)) continue;   // it waited for its model when the service stopped: its record stays running, and the next start resumes it waiting (0.8.5)
+                if (Files.exists(awayMarker(id)) && !personStopped(id)) { parked(id); continue; }   // its model is away: it waits in line, its work kept
+                if (Files.exists(capMarker(id)) && !personStopped(id)) { capStopped(id, Files.readString(capMarker(id), StandardCharsets.UTF_8)); ENDED.accept(id); continue; }   // a cap: kept, to resume
                 ObjectNode after = get(id);
                 if (after != null) j = after;
-                boolean stopped = stopRequested(id);
+                boolean stopped = personStopped(id);
                 Files.deleteIfExists(stopMarker(id));
+                Files.deleteIfExists(awayMarker(id));
                 Files.deleteIfExists(activeDir().resolve(id + ".lock"));
+                if (j.path("model_away").isObject()) j.remove("model_away");
                 j.put("state", stopped ? "stopped" : error ? "failed" : "done"); j.put("result", stopped ? "stopped by the person" + (result == null || result.isBlank() ? "" : " — " + result) : result == null ? "" : result);
                 j.put("is_error", error && !stopped); j.put("ended_at", Instant.now().toString());
                 finish(j);
+                ENDED.accept(id);
             } catch (InterruptedException e) {
                 return;
             } catch (Throwable e) {
@@ -1294,8 +1741,88 @@ public final class Jobs {
         }
     }
 
+    /**
+     * One queued job run in this process now, by {@code work}, as a worker runs one (0.8.5: the research of a decided field, run in the
+     * terminal after a search made there when no service runs the library's jobs). It is taken as a worker takes a job, under the job's
+     * own lock, so that a service started meanwhile cannot take it too, and its record ends as a worker's does: done, failed or stopped.
+     * A process that dies in the middle leaves it running, for the next service to resume. The result's text; null when the job was not
+     * queued any more.
+     */
+    public String runHere(String id, Function<ObjectNode, String> work) throws IOException {
+        ObjectNode j = claim(id, null, "");
+        if (j == null) return null;
+        String result;
+        boolean error = false;
+        Thread back = new Thread(() -> { try { putBackHere(id); } catch (IOException ignored) { } }, "librarian-job-put-back");   // the terminal closed while it ran: back in line, for the next one to run
+        Runtime.getRuntime().addShutdownHook(back);
+        try { result = work.apply(j); }
+        catch (RuntimeException e) { result = e.getMessage() == null || e.getMessage().isBlank() ? e.toString() : e.getMessage(); error = true; }
+        finally {
+            running.remove(id);
+            try { Runtime.getRuntime().removeShutdownHook(back); } catch (IllegalStateException exiting) { /* the process is ending: the hook puts it back */ }
+        }
+        ObjectNode after = get(id);
+        if (after != null) j = after;
+        boolean stopped = personStopped(id);
+        Files.deleteIfExists(stopMarker(id));
+        Files.deleteIfExists(activeDir().resolve(id + ".lock"));
+        j.put("state", stopped ? "stopped" : error ? "failed" : "done");
+        j.put("result", stopped ? "stopped by the person" + (result == null || result.isBlank() ? "" : " — " + result) : result == null ? "" : result);
+        j.put("is_error", error && !stopped);
+        j.put("ended_at", Instant.now().toString());
+        finish(j);
+        return result;
+    }
+
+    /** A job this process ran with {@link #runHere} and did not finish, at the process's end: back in line, as a service's own after a stop. */
+    synchronized void putBackHere(String id) throws IOException {
+        Path a = activeDir().resolve(id + ".json");
+        if (!Files.exists(a)) return;
+        ObjectNode j = read(a);
+        if (!"running".equals(j.path("state").asText())) return;
+        interrupted(j, M.createObjectNode().put("why", "the terminal that ran it was closed before it ended"));
+    }
+
+    /** How often a run that waits in line for its model, alone in the line, is looked at again; a test shortens it. */
+    static volatile long MODEL_LOOK_MS = 30_000;
+
+    /** The pause between two passes over a line whose runs all wait for a model; a test shortens it. */
+    static volatile long MODEL_STEP_MS = 1_000;
+
+    /** How long a look at whether a model answers is kept, for the loop: two runs in line that wait for one model do not ask it twice a second. A test shortens it. */
+    static volatile long PROBE_KEPT_MS = 15_000;
+    private final Map<String, long[]> probed = new ConcurrentHashMap<>();
+
+    /** Whether the model a job runs on answers now, by a look kept {@link #PROBE_KEPT_MS}. */
+    private boolean answersNow(String drive, ModelEntries.Entry entry) {
+        String key = drive + "|" + (entry == null ? "" : entry.model());
+        long now = System.currentTimeMillis();
+        long[] had = probed.get(key);
+        if (had != null && now - had[0] < PROBE_KEPT_MS) return had[1] == 1;
+        boolean answers = entry != null ? Crews.driveState(entry.drive(), entry.model(), Duration.ofSeconds(20)) == Crews.DriveState.ANSWERS : PROBE.test(drive);
+        probed.put(key, new long[]{now, answers ? 1 : 0});
+        return answers;
+    }
+
+    /** The look the loop takes at a drive; a test puts its own stand-in's state there. */
+    static volatile Predicate<String> PROBE = Crews::driveAnswersNow;
+
+    /** Whether the line holds a job parked for its model on {@code drive}, other than {@code id}: it goes on first. */
+    private boolean parkedAhead(String drive, String id) throws IOException {
+        for (String other : List.copyOf(queue)) {
+            if (other.equals(id)) continue;
+            ObjectNode o = get(other);
+            if (o != null && "queued".equals(o.path("state").asText()) && o.path("model_away").isObject()
+                    && drive.equals(o.path("drive").asText(drive))) return true;   // the drive the worker gave it, as this one's
+        }
+        return false;
+    }
+
     /** Called between a worker's look at a queued job and its claim of it; a test puts another process's step there. */
     static volatile Consumer<String> CLAIMING = id -> { };
+
+    /** Told of each job whose run a worker has ended and written down (done, failed, stopped, stopped at a cap): a test waits on it. */
+    static volatile Consumer<String> ENDED = id -> { };
 
     /**
      * Called when a worker looked at a queued job and put it back in the line, with why: {@code held} (the person's pause or hours),
@@ -1317,6 +1844,12 @@ public final class Jobs {
                 ObjectNode j = get(id);
                 if (j == null || !"queued".equals(j.path("state").asText()) || running.contains(id) || !Files.exists(activeDir().resolve(id + ".json"))) return null;
                 j.remove("waiting");
+                Files.deleteIfExists(awayMarker(id));
+                if (j.path("model_away").isObject()) {   // a parked job: its model answered, and its wait ends here
+                    try { waited(j, System.currentTimeMillis() - Instant.parse(j.path("model_away").path("since").asText("")).toEpochMilli()); } catch (Exception unreadable) { }
+                    j.remove("model_away");
+                    Crews.log(store, logName(id), "the model answers again; the run goes on from its kept work", 0);
+                }
                 j.put("state", "running");
                 // a job that resumes keeps the time it first started; the time it resumed is when its progress is measured from
                 if (j.path("interruptions").isArray() && j.hasNonNull("started_at")) j.put("resumed_at", Instant.now().toString());
@@ -1382,6 +1915,10 @@ public final class Jobs {
         if (j.hasNonNull("drive")) r.put("drive", j.get("drive").asText());
         if (j.path("args").hasNonNull("model_entry")) r.put("model", j.path("args").path("model_entry").asText());
         if (j.path("args").hasNonNull("model_why")) r.put("model_why", j.path("args").path("model_why").asText());
+        if (j.path("args").hasNonNull("cost_said")) r.put("cost_said", j.path("args").path("cost_said").asText());   // what the person was told of its cost before it started (0.8.5)
+        if (j.path("args").path("cost_over").asBoolean(false)) r.put("cost_over", true);
+        if (j.has("cap_next_step")) r.put("next_step_dollars", j.path("cap_next_step").asLong() / 1_000_000.0);   // stopped at a cap: what its next step could cost, which a resume waits to have room for
+        else if (j.hasNonNull("use_said")) r.put("cost_said", j.get("use_said").asText());   // under an account service: the service's own sentence
         long start = j.hasNonNull("started_at") ? Instant.parse(j.get("started_at").asText()).toEpochMilli() : Instant.parse(j.path("queued_at").asText()).toEpochMilli();
         long end = j.hasNonNull("ended_at") ? Instant.parse(j.get("ended_at").asText()).toEpochMilli() : System.currentTimeMillis();
         r.put("elapsed_s", Math.max(0, (end - start) / 1000));
@@ -1393,12 +1930,25 @@ public final class Jobs {
             ObjectNode o = r.putObject("resume");
             o.put("why", last.path("why").asText(UNCLEAN)); if (last.hasNonNull("to")) o.put("to", last.get("to").asText());
             o.put("said", last.path("said").asText("")); o.put("at", last.path("at").asText(""));
+            if (last.hasNonNull("from")) o.put("from", last.get("from").asText());   // taken up again (0.8.5): the state it was taken up from
             if (j.hasNonNull("started_over")) o.put("started_over", j.get("started_over").asText());
         }
         if (j.has("progress") && j.get("progress").isObject()) r.set("progress", j.get("progress"));
         String stalled = noProgressSince(j, System.currentTimeMillis());
         if (stalled != null) r.put("no_progress_since", stalled);
         if (j.hasNonNull("waiting")) r.put("waiting", j.get("waiting").asText());
+        if (j.path("model_away").isObject()) {   // waiting for its model (0.8.5): since when, the server, what it did, and the sentence a person reads
+            ObjectNode w = r.putObject("waiting_for_model");
+            w.setAll((ObjectNode) j.get("model_away").deepCopy());
+            w.put("said", waitingSentence(j, System.currentTimeMillis()));
+        }
+        if (j.path("model_waited_ms").asLong(0) > 0) r.put("waited_for_model_s", j.path("model_waited_ms").asLong() / 1000);
+        if (j.hasNonNull("kept_until") && takesUp(j)) {   // a failed or stopped run that can be taken up again (0.8.5): until when, and how
+            ObjectNode t = r.putObject("take_up");
+            t.put("until", j.get("kept_until").asText());
+            t.put("command", "researchzosho jobs " + j.path("job_id").asText() + " --resume");
+            t.put("reason", plainReason(j.path("result").asText("")));
+        }
         JsonNode ja = j.path("args");
         if (ja.hasNonNull("title")) r.put("title", ja.get("title").asText());
         if (Translation.JOB_KIND.equals(j.path("kind").asText()) && ja.hasNonNull("notes")) r.put("notes", ja.get("notes").asText());   // a document's translation: where what its checks still doubt goes, as filed

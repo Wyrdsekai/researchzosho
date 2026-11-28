@@ -43,7 +43,7 @@ public final class SearchTally {
 
     /** The same, with the dollars the service said the call cost (0 when it says nothing). */
     public static synchronized void count(String service, int credits, double dollars) {
-        countInWork(service);
+        countInWork(service, dollars);
         try {
             Path f = file();
             ObjectNode all = Files.isRegularFile(f) ? (ObjectNode) M.readTree(f.toFile()) : M.createObjectNode();
@@ -125,7 +125,7 @@ public final class SearchTally {
 
     /**
      * Exa: 714 searches keep it under $5 a month at $7 per 1,000, the price of a search with up to ten results and their passages as read
-     * on Exa's pricing page on 2026-11-04. Tavily: 1,000, its free monthly credits as read on Tavily's pricing page the same day, one a
+     * on Exa's pricing page on 2026-11-04 and 2026-11-27; a career search's searches ask for 25 results, $1 per 1,000 past ten, $0.022 each. Tavily: 1,000, its free monthly credits as read on Tavily's pricing page the same day, one a
      * search. The keeper's own search service, the Google keys (Serper, SerpApi), Brave and Firecrawl: none, unless one is set, so a
      * library whose keeper set nothing searches as it did before the limits.
      */
@@ -204,7 +204,8 @@ public final class SearchTally {
         private final String what;
         private final int paidMost;
         private final Work outer;
-        private final Map<String, Integer> calls = new TreeMap<>();
+        private final Map<String, Integer> calls = new TreeMap<>(), paidCalls = new TreeMap<>();
+        private final Map<String, Double> dollars = new TreeMap<>();
         private int paid, underWay;
         private volatile boolean ended;
 
@@ -219,6 +220,12 @@ public final class SearchTally {
         /** The calls made for this work through the paid search places. */
         public synchronized int paid() { return paid; }
 
+        /** The calls made for this work through the paid search places, by the service that answered (0.8.5). */
+        public synchronized Map<String, Integer> paidCalls() { return new TreeMap<>(paidCalls); }
+
+        /** The dollars this work's calls cost, by service, where the service said what a call cost (Exa does); none for the others (0.8.5). */
+        public synchronized Map<String, Double> dollars() { return new TreeMap<>(dollars); }
+
         /** The most paid calls it may make; -1 for no most. */
         public int paidMost() { return paidMost; }
 
@@ -227,7 +234,11 @@ public final class SearchTally {
 
         private synchronized boolean full() { return paidMost >= 0 && paid + underWay >= paidMost; }
         private synchronized void hold(int n) { underWay = Math.max(0, underWay + n); }
-        private synchronized void add(String service, boolean paidPlace) { calls.merge(service, 1, Integer::sum); if (paidPlace) paid++; }
+        private synchronized void add(String service, boolean paidPlace, double cost) {
+            calls.merge(service, 1, Integer::sum);
+            if (paidPlace) { paid++; paidCalls.merge(service, 1, Integer::sum); }
+            if (cost > 0) dollars.merge(service, cost, Double::sum);
+        }
     }
 
     private static final InheritableThreadLocal<Work> WORK = new InheritableThreadLocal<>();
@@ -278,9 +289,23 @@ public final class SearchTally {
         for (Work w = current(); w != null; w = w.outer) if (!w.ended) w.hold(n);
     }
 
-    private static void countInWork(String service) {
-        for (Work w = current(); w != null; w = w.outer) if (!w.ended) w.add(service, searchPaid(service));
+    private static void countInWork(String service, double dollars) {
+        if (SAME_SEARCH.get()) return;   // the same search, counted already under the paid engine that answered it with nothing (0.8.5)
+        for (Work w = current(); w != null; w = w.outer) if (!w.ended) w.add(service, searchPaid(service), dollars);
     }
+
+    /**
+     * Whether this thread's calls are the same web search going on down the ladder after a paid engine answered it with nothing (0.8.5):
+     * the month's tally counts each call, the work counts the search once, as the paid one. A career search counted a search Serper
+     * answered with nothing twice, once as Serper's and once as the built-in fallback's, whose answer it then dropped.
+     */
+    private static final ThreadLocal<Boolean> SAME_SEARCH = ThreadLocal.withInitial(() -> false);
+
+    /** The calls on this thread from now are the same web search, until {@link #searchDone}. */
+    public static void sameSearch() { SAME_SEARCH.set(true); }
+
+    /** The web search on this thread is done: its next calls are a search of their own. */
+    public static void searchDone() { SAME_SEARCH.set(false); }
 
     /** Whether this month's calls through a service have reached its limit, the run on this thread asked for no paid service, or the work on it made the paid searches it may make. */
     public static boolean reached(String service) {

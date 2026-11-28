@@ -36,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -111,7 +112,7 @@ public final class OutsideServices {
             new Service("Semantic Scholar", "papers in every field in the semantic-scholar place, with how often each is cited and a free PDF where there is one",
                     "free, with no key needed; without a key the calls share 1,000 a second with every other program that has none and are slowed when it is busy; a free key, sent by email on request, gives one call a second of your own", "https://www.semanticscholar.org/product/api#api-key-form", READ_PLACES, List.of(SemanticScholarTool.KEY), SemanticScholarTool.TALLY),
             new Service("Exa", "the web searched by meaning in the exa place, each page with the passages that match; first in web search when web_first is exa",
-                    "paid from credits bought in advance: $7 per 1,000 searches with up to ten results and their passages (0.7 cents each), $4 per 1,000 for the lighter search; on Exa's free tier a user's first team gets $10 of credits a month; the library stops at 714 searches a month, under $5, unless exa_monthly_limit is raised", ExaSearchTool.SIGN_UP, READ_PLACES, List.of(ExaSearchTool.KEY), ExaSearchTool.TALLY),
+                    "paid from credits bought in advance: $7 per 1,000 searches with up to ten results and their passages (0.7 cents each), and $1 per 1,000 results past ten (a career search's searches ask for 25: 2.2 cents each), $4 per 1,000 for the lighter search; on Exa's free tier a user's first team gets $10 of credits a month; the library stops at 714 searches a month, under $5 at ten results a search, unless exa_monthly_limit is raised", ExaSearchTool.SIGN_UP, READ_PLACES, List.of(ExaSearchTool.KEY), ExaSearchTool.TALLY),
             new Service("Tavily", "the web in the tavily place, each page with the passages that answer the query; first in web search when web_first is tavily",
                     "free: 1,000 credits a month, no card, one credit a search; then $0.008 a credit pay as you go, or plans from $30 a month for 4,000; the library stops at 1,000 searches a month unless tavily_monthly_limit is raised", TavilySearchTool.SIGN_UP, READ_PLACES, List.of(TavilySearchTool.KEY), TavilySearchTool.TALLY),
             new Service("Your own search service", "a search service you point the library at, as a place of its own that a run can pick",
@@ -139,19 +140,50 @@ public final class OutsideServices {
 
     /** The HTTP the checks use; a test puts its own here. */
     static volatile Function<Req, Res> HTTP = OutsideServices::send;
-    static final HttpClient CLIENT = Outbound.client(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).followRedirects(HttpClient.Redirect.NORMAL).build());
+    // redirects are followed here, not by the client (0.8.5): to the same host (and port) as before, the way the client followed them; to
+    // another host only by a request that carries no key, so a key goes to the host it was written for and nowhere else. A check its
+    // service sends to another host with a key is said as the answer it is (HTTP 3xx). Never from https to http.
+    static final HttpClient CLIENT = Outbound.client(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).followRedirects(HttpClient.Redirect.NEVER).build());
+
+    /** The most redirects one check follows. */
+    static final int REDIRECTS_MOST = 5;
 
     static Res send(Req r) {
         try {
-            HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(r.url())).timeout(Duration.ofSeconds(25)).header("User-Agent", Fetch.USER_AGENT);
-            for (Map.Entry<String, String> h : r.headers().entrySet()) b.header(h.getKey(), h.getValue());
-            if (r.method().equals("POST")) b.POST(HttpRequest.BodyPublishers.ofString(r.body() == null ? "" : r.body())); else b.GET();
-            HttpResponse<String> res = CLIENT.send(b.build(), HttpResponse.BodyHandlers.ofString());
-            Map<String, String> headers = new HashMap<>();
-            res.headers().map().forEach((k, v) -> headers.put(k.toLowerCase(Locale.ROOT), String.join(", ", v)));
-            return new Res(res.statusCode(), headers, res.body());
+            URI at = URI.create(r.url());
+            String method = r.method(), body = r.body();
+            for (int hop = 0; ; hop++) {
+                HttpRequest.Builder b = HttpRequest.newBuilder(at).timeout(Duration.ofSeconds(25)).header("User-Agent", Fetch.USER_AGENT);
+                for (Map.Entry<String, String> h : r.headers().entrySet()) b.header(h.getKey(), h.getValue());
+                if (method.equals("POST")) b.POST(HttpRequest.BodyPublishers.ofString(body == null ? "" : body)); else b.GET();
+                HttpResponse<String> res = CLIENT.send(b.build(), HttpResponse.BodyHandlers.ofString());
+                int st = res.statusCode();
+                String location = res.headers().firstValue("location").orElse("");
+                if (hop < REDIRECTS_MOST && Set.of(301, 302, 303, 307, 308).contains(st) && !location.isBlank()) {
+                    URI next = at.resolve(location.strip());
+                    boolean down = "https".equalsIgnoreCase(at.getScheme()) && !"https".equalsIgnoreCase(next.getScheme());
+                    if (!down && (sameHost(at, next) || !carriesKey(r))) {
+                        if (st == 303 || (st == 301 || st == 302) && method.equals("POST")) { method = "GET"; body = null; }   // as the client did
+                        at = next;
+                        continue;
+                    }
+                }
+                Map<String, String> headers = new HashMap<>();
+                res.headers().map().forEach((k, v) -> headers.put(k.toLowerCase(Locale.ROOT), String.join(", ", v)));
+                return new Res(st, headers, res.body());
+            }
         } catch (Exception e) { return new Res(0, Map.of(), ""); }
     }
+
+    /** Whether two addresses are the same host and port. */
+    static boolean sameHost(URI a, URI b) {
+        return a.getHost() != null && a.getHost().equalsIgnoreCase(b.getHost()) && port(a) == port(b);
+    }
+
+    private static int port(URI u) { return u.getPort() >= 0 ? u.getPort() : "https".equalsIgnoreCase(u.getScheme()) ? 443 : 80; }
+
+    /** Whether a check's request carries a key: in a header, or in its address's query (where some services take it). */
+    static boolean carriesKey(Req r) { return !r.headers().isEmpty() || URI.create(r.url()).getRawQuery() != null; }
 
     static Path file(LibraryStore store) { return store.root().resolve("catalog").resolve("services-check.json"); }
 
@@ -187,6 +219,27 @@ public final class OutsideServices {
 
     static String key(Service s, int i) { String v = Config.get(s.settings().get(i)); return v == null ? "" : v.strip(); }
 
+    /** What OpenRouter's key address says of a key: what it has used, its spending limit (null when none is set on it), and what is left of that limit. */
+    public record OpenRouterKey(double usage, Double limit, double remaining) { }
+
+    /** The question to OpenRouter's key address, about the key {@code key}: free, and it costs no credit (the check and a run's start ask it). */
+    static Req openRouterKeyAsked(String key) { return new Req("GET", "https://openrouter.ai/api/v1/auth/key", Map.of("Authorization", "Bearer " + key), null); }
+
+    /** The key address's answer read: its {@code data}'s {@code usage}, {@code limit} and {@code limit_remaining}; null when it is no answer (refused, silent, not its shape). */
+    static OpenRouterKey openRouterKey(Res r) {
+        if (!ok(r)) return null;
+        try {
+            JsonNode d = M.readTree(r.body()).path("data");
+            if (!d.isObject()) return null;
+            JsonNode lim = d.path("limit");
+            boolean none = lim.isNull() || lim.isMissingNode() || !lim.isNumber();
+            return new OpenRouterKey(d.path("usage").asDouble(0), none ? null : lim.asDouble(), d.path("limit_remaining").asDouble(0));
+        } catch (IOException | RuntimeException notJson) { return null; }
+    }
+
+    /** The model server's entry in the check: what a question about its key counts under. */
+    static Service modelServer() { for (Service s : KNOWN) if (s.name().equals("The model server")) return s; throw new IllegalStateException("no model server service"); }
+
     /** One service's check: a cheap call, or its account's own usage line where it has one; what came back, in words. */
     static Result probe(Service s) {
         String at = Instant.now().toString().replaceFirst("\\.\\d+Z$", "Z");
@@ -197,12 +250,9 @@ public final class OutsideServices {
                 case "The model server" -> {
                     String drive = Config.get("RESEARCHZOSHO_DRIVE", ""), host = drive == null ? "" : drive.toLowerCase(Locale.ROOT);
                     if (DriveClient.openRouter(drive)) {
-                        Res r = call(s, new Req("GET", "https://openrouter.ai/api/v1/auth/key", Map.of("Authorization", "Bearer " + k), null));
-                        if (ok(r)) {
-                            JsonNode d = M.readTree(r.body()).path("data");
-                            double used = d.path("usage").asDouble(0); JsonNode lim = d.path("limit");
-                            return new Result(s.name(), true, "accepted; " + dollars(used) + " used" + (lim.isNull() || lim.isMissingNode() ? ", no spending limit set on the key" : ", " + dollars(d.path("limit_remaining").asDouble(0)) + " left of a " + dollars(lim.asDouble(0)) + " limit"), at);
-                        }
+                        Res r = call(s, openRouterKeyAsked(k));
+                        OpenRouterKey said = openRouterKey(r);
+                        if (said != null) return new Result(s.name(), true, "accepted; " + dollars(said.usage()) + " used" + (said.limit() == null ? ", no spending limit set on the key" : ", " + dollars(said.remaining()) + " left of a " + dollars(said.limit()) + " limit"), at);
                         return refusedOrSilent(s, r, at);
                     }
                     if (host.contains("api.anthropic.com")) return plain(s, new Req("GET", "https://api.anthropic.com/v1/models", Map.of("x-api-key", k, "anthropic-version", "2023-06-01"), null), at);

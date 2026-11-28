@@ -6,10 +6,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 import java.util.Collections;
 /**
@@ -40,18 +43,28 @@ public final class Vocabulary {
     private final Map<String, String> byName = new LinkedHashMap<>();   // normalised name → slug
     private final List<String> preamble = new ArrayList<>();
 
-    /** The normalised form names are matched on: NFKC, lowercase, whitespace collapsed, edge punctuation dropped. */
+    private static final Pattern SPACES = Pattern.compile("\\s+");
+    private static final Pattern EDGE_PUNCTUATION = Pattern.compile("^[\\p{Punct}\\s]+|[\\p{Punct}\\s]+$");
+
+    /**
+     * The normalised form names are matched on: NFKC, lowercase, whitespace collapsed, edge punctuation dropped. Its two patterns are
+     * compiled once: a graph build normalises every name of every vocabulary it reads, and compiling them on each call was most of its cost.
+     */
     public static String norm(String s) {
         if (s == null) return "";
-        String n = Normalizer.normalize(s, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).strip()
-                .replaceAll("\\s+", " ").replaceAll("^[\\p{Punct}\\s]+|[\\p{Punct}\\s]+$", "");
+        String n = Normalizer.normalize(s, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT).strip();
+        n = EDGE_PUNCTUATION.matcher(SPACES.matcher(n).replaceAll(" ")).replaceAll("");
         return n.replace('_', '-');
     }
 
     public static Vocabulary read(Path file) throws IOException {
+        return Files.exists(file) ? read(Files.readAllLines(file, StandardCharsets.UTF_8)) : new Vocabulary();
+    }
+
+    /** A vocabulary from a file's lines, read as {@link #read(Path)} reads the file. */
+    static Vocabulary read(List<String> lines) {
         Vocabulary v = new Vocabulary();
-        if (!Files.exists(file)) return v;
-        for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+        for (String line : lines) {
             if (!line.startsWith("- ")) { if (v.bySlug.isEmpty()) v.preamble.add(line); continue; }
             String body = line.substring(2);
             String[] parts = body.split(" \\| ");
@@ -153,6 +166,18 @@ public final class Vocabulary {
         return v;
     }
 
+    /**
+     * A copy exactly as this one stands: the same terms, the same names leading to them and the same preamble, in the same order, with
+     * nothing normalised again. {@link #copy} puts every term again, which a vocabulary kept between graph builds has already had done.
+     */
+    Vocabulary copyAsIs() {
+        Vocabulary v = new Vocabulary();
+        v.preamble.addAll(preamble);
+        v.bySlug.putAll(bySlug);
+        v.byName.putAll(byName);
+        return v;
+    }
+
     /** The lines above the first entry, as the file had them. */
     public List<String> preamble() { return List.copyOf(preamble); }
 
@@ -184,12 +209,38 @@ public final class Vocabulary {
         return byName.get(n.replace(' ', '-'));
     }
 
-    /** Add variants to a term (creating it when absent). */
+    /**
+     * Add variants to a term (creating it when absent): each one whose normalised form neither the term's slug nor any name it already has
+     * shares, as written less its edge whitespace. Each name is normalised once; comparing every new variant with every name before it,
+     * normalised again each time, made a term's variants cost the square of their number.
+     */
     public void alias(String slug, String description, List<String> variants) {
         Term t = bySlug.get(slug);
         List<String> also = new ArrayList<>(t == null ? List.of() : t.also());
-        for (String v : variants) if (!v.isBlank() && also.stream().noneMatch(x -> norm(x).equals(norm(v))) && !norm(v).equals(norm(slug))) also.add(v.strip());
-        put(new Term(slug, t == null ? description : (description == null || description.isBlank() ? t.description() : description), also, t == null ? "" : t.wikidata()));
+        List<String> normalised = new ArrayList<>(also.size());   // the normalised form of each of also, in its order
+        Set<String> held = new HashSet<>();
+        for (String x : also) { String n = norm(x); normalised.add(n); held.add(n); }
+        String ownName = norm(slug);
+        for (String v : variants) {
+            if (v.isBlank()) continue;
+            String n = norm(v);
+            if (held.contains(n) || n.equals(ownName)) continue;
+            String kept = v.strip();
+            String k = kept.equals(v) ? n : norm(kept);
+            also.add(kept);
+            normalised.add(k);
+            held.add(k);
+        }
+        put(new Term(slug, t == null ? description : (description == null || description.isBlank() ? t.description() : description), also, t == null ? "" : t.wikidata()),
+                ownName, normalised);
+    }
+
+    /** As {@link #put(Term)}, with the normalised forms of the slug and of each other name, in order, already worked out. */
+    private void put(Term t, String normalisedSlug, List<String> normalisedAlso) {
+        bySlug.put(t.slug(), t);
+        byName.put(normalisedSlug, t.slug());
+        byName.put(norm(t.slug().replace('-', ' ')), t.slug());
+        for (String n : normalisedAlso) byName.put(n, t.slug());
     }
 
     public void link(String slug, String wikidata) {

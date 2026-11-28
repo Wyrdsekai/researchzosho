@@ -133,6 +133,9 @@ final class ServiceUses {
     }
     private static final HttpClient HTTP = Outbound.client(HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(5)).build());
 
+    /** What the next step of a run a cap stopped could cost, for the use its resume asks for (millionths), on this thread while it asks. */
+    static final ThreadLocal<Long> NEXT_STEP = new ThreadLocal<>();
+
     /** A use the service let start: its id, the most it may spend (dollars, minutes; -1 for no limit), and what the person is told. */
     record Granted(String id, double ceilingDollars, long ceilingMinutes, String said) { }
 
@@ -155,6 +158,8 @@ final class ServiceUses {
         ObjectNode body = Statement.M.createObjectNode();
         body.put("kind", kind); body.put("entry", entry == null ? "" : entry); body.put("estimate_dollars", Math.max(0, estimateDollars)); body.put("estimate_minutes", Math.max(0, Math.round(estimateMinutes)));
         body.put("job", job == null ? "" : job);
+        Long next = NEXT_STEP.get();   // a run a cap stopped, resumed: what its next step could cost, which the use must leave room for (0.8.5)
+        if (next != null && next > 0) body.put("next_step_dollars", next / 1_000_000.0);
         body.put("lang", Chrome.now().code);   // what the person is told is said in their language
         JsonNode j;
         try {

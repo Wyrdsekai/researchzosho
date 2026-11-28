@@ -57,7 +57,7 @@ final class PhoneRules {
     static final String NOT_COUNTED = "{0} calls on paid models whose prices are unknown are not in that figure.";
 
     /** The tools that only read: allowed with any arguments that name no file of this machine. */
-    static final Set<String> READS = Set.of("library_ask", "library_search", "library_get", "library_map", "library_changes", "library_status", "library_help",
+    static final Set<String> READS = Set.of("library_ask", "library_search", "library_reports", "library_get", "library_map", "library_changes", "library_status", "library_help",
             "library_explain", "library_perspectives", "library_established", "library_holdings", "library_my_shelf", "library_sharpen");
 
     /** The tools allowed to read or list only: the operations that read. */
@@ -126,14 +126,13 @@ final class PhoneRules {
         if (e.prices() == null) return "unpriced:" + e.name();
         if (p == null) return null;
         if (p.cap() == 0) return "nopaid:" + p.name();
-        double spent = Spend.phoneMonth(store, p.id());
-        return spent >= p.cap() ? "atcap:" + e.name() : null;
+        return Holds.spentForPhone(store, p.id()) >= Holds.micros(p.cap()) ? "atcap:" + e.name() : null;   // the cap's own figure (0.8.5)
     }
 
     /** What a phone has spent on models this month, in a line for the phone and the list; with no limit, what could not be counted. */
     static String monthSaid(LibraryStore store, Phones.Phone p) {
         Chrome c = Chrome.now();
-        double spent = Spend.phoneMonth(store, p.id());
+        double spent = Holds.phoneMonthSaid(store, p);
         if (p.cap() >= 0) return c.t(MONTH, Spend.dollars(spent), Phones.capSaid(p.cap(), c));
         long unpriced = Spend.phoneUnpriced(store, p.id());
         return c.t(MONTH_NO_LIMIT, Spend.dollars(spent)) + (unpriced == 0 ? "" : " " + c.t(NOT_COUNTED, unpriced));
@@ -206,7 +205,7 @@ final class PhoneRules {
         if (why.startsWith("nopaid:")) return c.t(NO_PAID, what);
         if (why.startsWith("atcap:")) {
             Phones.Phone p = phoneOf(phone);
-            return p == null || store == null ? c.t(SAID) : c.t(AT_CAP, Spend.dollars(Spend.phoneMonth(store, p.id())), Spend.dollars(p.cap()), what, p.name());
+            return p == null || store == null ? c.t(SAID) : c.t(AT_CAP, Spend.dollars(Holds.phoneMonthSaid(store, p)), Spend.dollars(p.cap()), what, p.name());
         }
         return c.t(SAID);
     }

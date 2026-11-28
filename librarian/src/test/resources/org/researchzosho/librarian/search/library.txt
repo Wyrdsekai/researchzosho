@@ -1,0 +1,961 @@
+# A made-up library for the labelled searches (labels.tsv beside it; SearchLabelsTest builds it and runs them).
+# Every name, place, brand and text here is invented for this file; the addresses are under example.org, example.com and example.net.
+#
+# A block starts with "=== <kind> <key>": kind is report, claim or page; the key is what labels.tsv names it by.
+# Its head lines ("name: value") end at "---"; the body runs to the next block.
+#   report: id, title (the question), at (when written), language (optional)
+#   claim:  id, title, subjects (comma-separated), at
+#   page:   url, title
+# A word a row depends on is said in the comment above its block, so a change here can be checked against the rows.
+
+# holds "ferries", never "ferry"
+=== report ferries
+id: I-0001-why-are-the-island-ferries-cancelled-so-often
+title: Why are the island ferries cancelled so often in winter?
+at: 2026-10-01T10:00:00Z
+---
+## Question
+
+Why are the island ferries cancelled so often in winter?
+
+## Answer
+
+Most winter cancellations on the island routes come from an ageing fleet with no spare vessels: when one ship breaks down, its sailings are cancelled because nothing can take its place. Storms add a smaller share.
+
+## Causes
+
+The fleet's average age is twenty-four years, and four of its largest vessels are over thirty. Breakdowns in December and January left the northern harbours without a sailing for days.
+
+## What was done
+
+The operator chartered a catamaran for the busiest crossing and paid compensation to travellers whose sailings were cancelled.
+
+# holds "ferry", never "ferries"
+=== report oldest-ferry
+id: I-0002-which-ferry-is-the-oldest-still-sailing
+title: Which ferry is the oldest one still sailing on the west coast?
+at: 2026-10-02T10:00:00Z
+---
+## Question
+
+Which ferry is the oldest one still sailing on the west coast?
+
+## Answer
+
+The oldest is a small car ferry built in 1979 that still crosses the narrows at Skellan Sound every summer. It carries twelve cars and a crew of three.
+
+# "heat pump" together; "defrost", "efficiency", "cost", "cold-climate"
+=== report heat-pump
+id: I-0003-how-well-do-heat-pumps-work-in-freezing-weather
+title: How well do air-source heat pumps work in freezing weather?
+at: 2026-10-03T10:00:00Z
+---
+## Question
+
+How well do air-source heat pumps work in freezing weather?
+
+## Answer
+
+A cold-climate heat pump keeps most of its output down to about minus fifteen degrees; below that its efficiency falls and a backup element may be needed.
+
+## Defrost cycles
+
+In wet, freezing weather the outdoor coil frosts over, and the unit reverses for a few minutes to melt it. Each defrost cycle costs some efficiency.
+
+## Running cost
+
+Over a winter the running cost was lower than an oil boiler's in every home measured.
+
+=== report fasting
+id: I-0004-is-intermittent-fasting-better-than-counting-calories
+title: Is intermittent fasting better than counting calories?
+at: 2026-10-04T10:00:00Z
+---
+## Question
+
+Is intermittent fasting better than counting calories?
+
+## Answer
+
+In the trials read here, intermittent fasting and ordinary calorie counting gave about the same weight loss after a year. People who found a fixed eating window easier kept to it longer.
+
+## The trials
+
+The largest trial followed 140 adults for twelve months at a university hospital; a second compared alternate-day fasting with a daily calorie limit.
+
+# "battery", never "batteries"
+=== report battery
+id: I-0005-is-a-home-battery-safe-in-a-garage
+title: Is a home battery safe to keep in an attached garage?
+at: 2026-10-05T10:00:00Z
+---
+## Question
+
+Is a home battery safe to keep in an attached garage?
+
+## Answer
+
+A battery with lithium iron phosphate (LFP) cells is the safer choice for a garage: these cells resist thermal runaway better than nickel-rich ones. The installer's manual and the local fire code set the clearances.
+
+## Fire safety
+
+Keep the unit away from the car's path, off the floor and clear of fuel cans; a smoke alarm in the garage is required in some places.
+
+# "security deposit" together; "landlord", "deduct"
+=== report deposit
+id: I-0006-what-may-a-landlord-deduct-from-a-security-deposit
+title: What may a landlord deduct from a tenant's security deposit?
+at: 2026-10-06T10:00:00Z
+---
+## Question
+
+What may a landlord deduct from a tenant's security deposit?
+
+## Answer
+
+A landlord may keep part of the security deposit for unpaid rent and for damage beyond ordinary wear, and must send an itemised list within fourteen days of the end of the tenancy.
+
+## What counts as wear
+
+Faded paint and worn carpet are ordinary wear; a broken door or burns in the worktop are damage.
+
+# "security" and "deposit", never side by side
+=== report door-locks
+id: I-0007-which-door-lock-should-a-tenant-fit
+title: Which door lock should a tenant fit in a rented flat?
+at: 2026-10-07T10:00:00Z
+---
+## Question
+
+Which door lock should a tenant fit in a rented flat?
+
+## Answer
+
+A tenant may change the cylinder of the lock if the old one is kept and put back at the end; ask first, since the deposit may be held back for a change nobody agreed to. A cylinder graded for security against snapping and drilling is worth the extra money.
+
+# "tip-over switch", "heaters" and "heater", "recalled"
+=== report heaters
+id: I-0008-which-space-heaters-switch-off-when-tipped-over
+title: Which space heaters switch off when they are tipped over?
+at: 2026-10-08T10:00:00Z
+---
+## Question
+
+Which space heaters switch off when they are tipped over?
+
+## Answer
+
+All six heaters tested carry a tip-over switch that cuts the power when the heater leans past about forty-five degrees. Two models were recalled in 2025 because the switch failed in the cold.
+
+## Overheating
+
+Each model also has an overheating cut-out, which trips at a set temperature.
+
+# "bookbinding", "case binding", "tools"
+=== report bookbinding
+id: I-0009-which-tools-does-a-beginner-need-for-bookbinding
+title: Which tools does a beginner need for bookbinding by hand?
+at: 2026-10-09T10:00:00Z
+---
+## Question
+
+Which tools does a beginner need for bookbinding by hand?
+
+## Answer
+
+A bone folder, an awl, a needle, linen thread and a steel ruler are enough for a first pamphlet; case binding adds boards, book cloth and a press.
+
+## Paper
+
+Paper is folded with its grain running along the spine, or the pages cockle.
+
+# "lighthouse" in the question; "novels", "keeper"
+=== report lighthouse
+id: I-0010-which-novels-are-set-in-a-lighthouse
+title: Which novels are set in a lighthouse?
+at: 2026-10-10T10:00:00Z
+---
+## Question
+
+Which novels are set in a lighthouse?
+
+## Answer
+
+Eleven novels were found in which the place is more than a backdrop; in most of them the keeper tells the story, and in three the keeper's family does.
+
+## How they were found
+
+Library catalogues by subject, two reading lists and the publishers' own descriptions.
+
+# "lighthouse" only in the text, three times, in a short report
+=== report keeper-log
+id: I-0011-what-did-the-keepers-log-say-of-the-storm-of-1898
+title: What did the keepers' log say of the storm of 1898?
+at: 2026-10-11T10:00:00Z
+---
+## Question
+
+What did the keepers' log say of the storm of 1898?
+
+## Answer
+
+The lighthouse log records three nights of gale; the lighthouse lamp stayed lit, and the lighthouse boat was lost.
+
+=== report sourdough
+id: I-0012-why-does-a-sourdough-starter-stop-rising
+title: Why does a sourdough starter stop rising?
+at: 2026-10-12T10:00:00Z
+---
+## Question
+
+Why does a sourdough starter stop rising?
+
+## Answer
+
+A starter stops rising when it is too cold, fed too rarely, or fed with flour that has little left for the yeast; warmth and two feeds a day bring most back within a week.
+
+# Japanese: 国民年金, 脱退一時金
+=== report pension-ja
+id: I-0013-entry
+title: 外国人が日本に住む場合、国民年金への加入義務はどうなっているか？
+at: 2026-10-13T10:00:00Z
+language: ja
+---
+## 質問
+
+外国人が日本に住む場合、国民年金への加入義務はどうなっているか？
+
+## 回答
+
+日本に住所を有する20歳以上60歳未満の外国人は、国籍にかかわらず国民年金に加入する義務がある。帰国する場合は脱退一時金を請求できる。
+
+# Korean: 국민연금에, 국민연금은 (never 국민연금을)
+=== report pension-ko
+id: I-0014-entry
+title: 외국인도 국민연금에 가입해야 하나요?
+at: 2026-10-14T10:00:00Z
+language: ko
+---
+## 질문
+
+외국인도 국민연금에 가입해야 하나요?
+
+## 답변
+
+한국에 사는 18세 이상 60세 미만의 외국인은 원칙적으로 국민연금에 가입합니다. 국민연금은 본국과의 협정에 따라 달라지며, 출국할 때 반환일시금이 지급됩니다.
+
+# "Hale" (a made-up family)
+=== report family
+id: I-0015-who-were-the-parents-of-tom-hale
+title: Who were the parents of Tom Hale, a weaver baptised in 1841?
+at: 2026-10-15T10:00:00Z
+---
+## Question
+
+Who were the parents of Tom Hale, a weaver baptised in 1841?
+
+## Answer
+
+The parish register names his parents as Sam Hale, a weaver, and Ann his wife. The census of 1851 lists the household on Tenter Row.
+
+# "telegraph cable"
+=== report cable
+id: I-0016-how-is-a-broken-telegraph-cable-mended-at-sea
+title: How is a broken telegraph cable mended at sea?
+at: 2026-10-16T10:00:00Z
+---
+## Question
+
+How is a broken telegraph cable mended at sea?
+
+## Answer
+
+A cable ship grapples the broken telegraph cable from the sea floor, splices it on deck and lays it again.
+
+# "cable" but never "telegraph"
+=== report usb-hub
+id: I-0017-which-usb-c-hub-to-buy
+title: Which USB-C hub to buy?
+at: 2026-10-17T10:00:00Z
+---
+## Question
+
+Which USB-C hub to buy?
+
+## Answer
+
+A hub with power pass-through; check the cable, since a short cable carries the full current and a long cable may not.
+
+# two of "pottery kiln schedule": "pottery" and "kiln", each only in the question, of a long report
+=== report kiln
+id: I-0018-how-hot-should-a-pottery-kiln-get-for-a-glaze
+title: How hot should a pottery kiln get for a stoneware glaze?
+at: 2026-10-18T10:00:00Z
+---
+## Question
+
+How hot should a pottery kiln get for a stoneware glaze?
+
+## Answer
+
+Stoneware glazes mature between 1,200 and 1,300 degrees. An electric one reaches that in eight to ten hours; the last hundred degrees are climbed slowly, and it is left closed while it cools so the glaze does not craze.
+
+## Cones
+
+Witness cones on a shelf show the heat the ware actually received, which can differ from the controller's reading by thirty degrees or more.
+
+## Loading
+
+Pieces stand a finger's width apart, on shelves washed against drips, with the tallest at the back.
+
+# one of "pottery kiln schedule": "schedule", four times, in a short report
+=== report night-buses
+id: I-0019-what-schedule-do-the-night-buses-keep
+title: What schedule do the night buses keep?
+at: 2026-10-19T10:00:00Z
+---
+## Question
+
+What schedule do the night buses keep?
+
+## Answer
+
+The winter schedule runs every forty minutes; the summer schedule every twenty; the holiday schedule hourly.
+
+# holds "ferry", never "ferries"
+=== claim ferry-age
+id: F-0001-the-average-ferry-is-twenty-four-years-old
+title: The average ferry on the island routes is twenty-four years old
+subjects: transport--shipping
+at: 2026-10-01T11:00:00Z
+---
+Four of the ten largest vessels are over thirty years old, and the oldest ferry still in service was built in 1979.
+
+=== claim ferry-pay
+id: F-0002-compensation-for-cancelled-sailings-doubled
+title: Compensation paid for cancelled sailings doubled in 2025
+subjects: transport--shipping
+at: 2026-10-01T11:01:00Z
+---
+Travellers whose sailings were cancelled at short notice were paid twice as much in compensation as the year before.
+
+# "heat" and "pump", never side by side
+=== claim pump-apart
+id: F-0003-a-cold-snap-lowers-what-an-outdoor-unit-delivers
+title: A cold snap lowers what an outdoor unit delivers
+subjects: energy--heating
+at: 2026-10-03T11:00:00Z
+---
+In a cold snap the circulation pump keeps running while the heat delivered to the rooms falls by a third.
+
+# "heat pump" together
+=== claim pump-cost
+id: F-0004-fitting-a-heat-pump-costs-about-nine-thousand-dollars
+title: Fitting a heat pump costs about nine thousand dollars
+subjects: energy--heating
+at: 2026-10-03T11:01:00Z
+---
+Quotes for an air-source heat pump in a three-bedroom house ranged from seven to eleven thousand dollars.
+
+# "battery", never "batteries"
+=== claim garage-battery
+id: F-0005-a-battery-in-an-unheated-garage-loses-capacity
+title: A battery kept in an unheated garage loses capacity in winter
+subjects: energy--storage
+at: 2026-10-05T11:00:00Z
+---
+Below freezing, a lithium battery charges slowly and its usable capacity drops by a fifth.
+
+# "recall" and "heater", never "recalled" or "heaters"
+=== claim heater-recall
+id: F-0006-the-thermello-th-15-heater-is-subject-to-a-recall
+title: The Thermello TH-15 heater is subject to a recall
+subjects: safety--heating
+at: 2026-10-08T11:00:00Z
+---
+The maker announced a recall of the TH-15 after owners found that its tip-over switch could stick.
+
+# "García" (accented)
+=== claim garcia-trial
+id: F-0007-a-trial-led-by-marta-garcia-found-no-difference
+title: A trial led by Marta García found no difference in weight loss
+subjects: health--diet
+at: 2026-10-04T11:00:00Z
+---
+García's group followed adults who ate within an eight-hour window and adults who counted calories, for twelve months.
+
+# "Montréal" (accented)
+=== claim montreal
+id: F-0008-heat-pumps-in-montreal-kept-homes-warm
+title: Heat pumps in Montréal kept homes warm at minus twenty-five
+subjects: energy--heating
+at: 2026-10-03T11:02:00Z
+---
+A study of forty homes in Montréal found that cold-climate units met the whole heating load on all but three nights.
+
+# "baked", never "baking"
+=== claim bake
+id: F-0009-bread-baked-from-a-ripe-starter-rises-higher
+title: Bread baked from a ripe starter rises higher
+subjects: food--bread
+at: 2026-10-12T11:00:00Z
+---
+Loaves baked when the starter had doubled rose a quarter higher than loaves from a starter fed an hour before.
+
+# "Kestrelle" once, in the title, of a long claim
+=== claim kestrelle-title
+id: F-0010-kestrelle-fans-are-quieter-than-most
+title: Kestrelle fans are quieter than most desk fans
+subjects: home--appliances
+at: 2026-10-20T11:00:00Z
+---
+In a test of twelve desk fans at their middle setting, measured one metre away in a quiet room, the quietest gave 31 decibels and the loudest 48. Blade shape mattered more than motor size: wide, slow blades moved as much air as small fast ones with half the noise. Every fan in the test had a timer and a tilting head, and all but two could be wall-mounted.
+
+# "Kestrelle" three times in the text of a short claim, never in its title
+=== claim kestrelle-body
+id: F-0011-three-desk-fans-compared
+title: Three desk fans compared
+subjects: home--appliances
+at: 2026-10-20T11:01:00Z
+---
+The Kestrelle was quietest; the Kestrelle cost most; the Kestrelle tilted furthest.
+
+# Chinese: 养老金
+=== claim pension-zh
+id: F-0012-foreigners-working-in-china-pay-pension
+title: 外国人在中国工作需要缴纳养老保险
+subjects: law--pensions
+at: 2026-10-13T11:00:00Z
+---
+在中国就业的外国人应当参加基本养老保险，离境时可以申请领取养老金账户的余额。
+
+# "news", never "new"
+=== claim news
+id: F-0013-news-of-the-recall-reached-owners-late
+title: News of the heater recall reached owners late
+subjects: safety--heating
+at: 2026-10-08T11:01:00Z
+---
+Most owners heard the news from a shop, weeks after the maker's notice.
+
+# "tenant's", never "tenant" or "tenants"
+=== claim tenancy
+id: F-0014-a-tenant-s-deposit-must-be-protected
+title: A tenant's deposit must be protected within thirty days
+subjects: law--renting
+at: 2026-10-06T11:00:00Z
+---
+The money is held in a protection scheme, and the receipt goes to the person renting within thirty days.
+
+# "café" (accented)
+=== claim cafe
+id: F-0015-the-cafe-on-the-pier-opens-in-may
+title: The café on the pier opens in May
+subjects: travel--islands
+at: 2026-10-02T11:00:00Z
+---
+It closes in October, when the last summer sailing leaves.
+
+# holds "ferries", never "ferry"
+=== page timetable
+url: https://example.org/island-ferries/winter-timetable
+title: Winter timetable of the island ferries
+---
+From November the island ferries keep a reduced timetable: two crossings a day on weekdays and one on Sundays. Crossings in storms are confirmed on the morning of travel.
+
+# holds "ferry", never "ferries"
+=== page ferry-history
+url: https://example.net/skellan/history
+title: The old Skellan Sound crossing
+---
+The ferry at Skellan Sound has crossed the narrows since 1979. It carries twelve cars and runs from April to October.
+
+# "heaters", "recalled"; never "heater" or "recall"
+=== page heaters-recalled
+url: https://example.com/notices/two-models-withdrawn-2025
+title: Two space heaters recalled for overheating
+---
+Two models of space heaters were recalled in March 2025 after reports of overheating. Owners should stop using them and ask the maker for a refund.
+
+# "tip-over switch" together
+=== page tipover
+url: https://example.com/guides/tip-over-switch
+title: How a tip-over switch works
+---
+A tip-over switch is a small ball or pendulum inside the base. When the unit leans, the ball rolls away from the contact and the tip-over switch cuts the power.
+
+# "tip", "over" and "switch", never together
+=== page tip-apart
+url: https://example.org/guides/cleaning-the-grille
+title: Cleaning the grille safely
+---
+Switch it off at the wall and unplug it. Tip it gently over onto a towel and brush the dust from the grille.
+
+# "Zürich" (accented)
+=== page zurich
+url: https://example.org/heating/apartment-blocks
+title: Heat pumps in Zürich apartment blocks
+---
+In Zürich, most apartment blocks built since 2015 are heated by ground-source heat pumps.
+
+# "Garcia" (no accent)
+=== page garcia
+url: https://example.net/interviews/a-bookbinder
+title: An interview with a bookbinder, Pablo Garcia
+---
+Pablo Garcia learned bookbinding in his uncle's workshop and now teaches case binding to small groups.
+
+# Spanish: "informe", "Málaga"
+=== page malaga
+url: https://example.org/es/clima-de-la-costa
+title: Informe sobre el clima de Málaga
+---
+Este informe resume las temperaturas de Málaga entre 1990 y 2020. Los inviernos son suaves y las lluvias se concentran en noviembre.
+
+# German: "Buch", "Seite" (never "seit"), "Bücher" never
+=== page buch
+url: https://example.org/de/buchbinden
+title: Ein Buch von Hand binden
+---
+Für das erste Buch genügen Falzbein, Ahle, Nadel und Leinenzwirn. Jede Seite wird entlang der Laufrichtung gefalzt.
+
+# German: "Übersetzungen", "seit", "Bericht"
+=== page briefe
+url: https://example.org/de/alte-briefe
+title: Übersetzungen alter Briefe
+---
+Die Übersetzungen der Briefe aus dem Jahr 1850 liegen seit 2019 im Archiv. Jeder Bericht nennt den Absender und den Ort.
+
+# French: "journal", "études", "château"
+=== page journal
+url: https://example.org/fr/gardien-de-phare
+title: Le journal du gardien de phare
+---
+Le journal du gardien décrit chaque tempête de l'hiver 1898. Les études récentes citent ce journal comme une source sûre sur le château voisin.
+
+# Italian: "relazione", "famiglia"
+=== page relazione
+url: https://example.org/it/faro
+title: Relazione annuale del faro
+---
+La relazione annuale descrive i lavori al faro e la vita della famiglia del guardiano.
+
+# Portuguese: "farol", "relação", "relatório"
+=== page farol
+url: https://example.org/pt/farol-da-ilha
+title: O farol da ilha
+---
+O farol da ilha foi construído em 1870. A relação dos faroleiros com a vila é contada no relatório anual.
+
+# Russian: "Отчет", "маяка", "маяке", "Семья" (never "семь")
+=== page mayak
+url: https://example.org/ru/mayak
+title: Отчет смотрителя маяка
+---
+Отчет смотрителя маяка за 1901 год описывает шторм и ремонт фонаря. Семья смотрителя жила при маяке.
+
+# Japanese: 脱退一時金
+=== page dattai
+url: https://example.org/ja/dattai-ichijikin
+title: 脱退一時金の請求について
+---
+日本を出国した外国人は、国民年金の脱退一時金を請求できる。請求は出国後2年以内に行う。
+
+# "lump-sum withdrawal" together
+=== page pension-en
+url: https://example.org/en/national-pension
+title: The national pension for foreign residents
+---
+Foreign residents aged 20 to 59 join the national pension. A lump-sum withdrawal payment can be claimed after leaving the country.
+
+# "Hale", never "Hall" or "Hail"
+=== page baptisms
+url: https://example.org/parish/baptisms-1838-1845
+title: Baptisms of the parish, 1838 to 1845
+---
+1841, 14 March: Tom, son of Sam Hale, weaver, and Ann his wife. 1843, 2 June: Mary, daughter of the same.
+
+# "Hall", never "Hale"
+=== page hall-family
+url: https://example.org/parish/mill-family
+title: The Hall family of Upper Mill
+---
+Ned Hall ran the corn mill at Upper Mill from 1830; his sons kept it until 1872.
+
+# "hail", never "Hale"
+=== page hailstorm
+url: https://example.com/weather/storm-of-1844
+title: The great hailstorm of 1844
+---
+Hail the size of pigeons' eggs broke every pane of glass on the north side of the valley.
+
+# "Ellis"
+=== page census
+url: https://example.org/census/1851-tenter-row
+title: The census of 1851, Tenter Row
+---
+Ellis, Ken, head, 52, wool comber. Ellis, Ruth, wife, 49. Ellis, Jane, daughter, 17, mill hand.
+
+# Step 3, the word as asked first: each page below holds a form of a word another page holds as written (Seiten / Seite, journaux /
+# journal, informes / informe, relazioni / relazione, faróis / farol, маяки / маяка); neither holds the other's form
+# German: "Seiten", never "Seite" or "seit"
+=== page seiten
+url: https://example.org/de/tagebuch
+title: Alte Tagebuchblätter
+---
+Die Seiten des Tagebuchs wurden im Jahr 1902 neu gebunden und liegen heute im Archiv der Stadt.
+
+# French: "journaux", never "journal"
+=== page journaux
+url: https://example.org/fr/archives-du-port
+title: Les archives du port
+---
+Les journaux de bord du port sont conservés dans les archives de la ville depuis 1910.
+
+# Spanish: "informes", never "informe"
+=== page informes
+url: https://example.org/es/puerto
+title: El puerto y sus cuentas
+---
+Los informes anuales del puerto se publican cada año en la web de la ciudad.
+
+# Italian: "relazioni", never "relazione"
+=== page relazioni
+url: https://example.org/it/capitaneria
+title: Le carte della capitaneria
+---
+Le relazioni dei guardiani sono conservate presso la capitaneria del porto dal 1920.
+
+# Portuguese: "faróis", never "farol"
+=== page farois
+url: https://example.org/pt/costa-norte
+title: A costa norte
+---
+Os faróis da costa norte foram automatizados em 1985 e não têm mais faroleiros.
+
+# Russian: "Маяки", never "маяка" or "маяке"
+=== page mayaki
+url: https://example.org/ru/poberezhye
+title: Северное побережье
+---
+Маяки северного побережья были автоматизированы в 1985 году, и смотрителей там больше нет.
+
+# "new", never "news"
+=== page new-crossing
+url: https://example.org/island-ferries/outer-island
+title: A new crossing from March
+---
+A new crossing to the outer island starts in March, with a larger vessel on the route.
+
+# "universe", never "university"
+=== page night-sky
+url: https://example.net/skellan/night-sky
+title: The night sky over Skellan Sound
+---
+On a clear winter night the light is switched off for an hour and the whole universe seems close enough to touch.
+
+# "use", never "us"
+=== page bone-folder
+url: https://example.com/guides/bone-folder
+title: How to use a bone folder
+---
+Hold the folder flat, not on its point, and work from the middle of the fold outwards.
+
+# "landlord's", never "landlord"
+=== page checklist
+url: https://example.org/renting/end-of-tenancy
+title: A landlord's checklist at the end of a tenancy
+---
+Walk through each room with the person renting, note every mark, and photograph the meters before the keys are handed back.
+
+=== page reading-list
+url: https://example.org/reading/by-the-sea
+title: Books set by the sea
+---
+A reading list of eleven novels and two memoirs, each set in or beside a lighthouse.
+
+=== page starter
+url: https://example.com/baking/sluggish-starter
+title: Reviving a sluggish starter
+---
+If your sourdough starter has stopped rising, move it somewhere warmer and feed it twice a day with fresh flour.
+
+=== page binding-tools
+url: https://example.net/workshop/first-tools
+title: Bookbinding tools for a first project
+---
+An awl, a bone folder, waxed linen thread and a cutting mat: the bookbinding tools a first pamphlet needs.
+
+# competing reports on the same subjects: a ranked search has to choose among them
+=== report fares
+id: I-0020-how-much-is-the-island-ferry-fare-for-a-car
+title: How much is the island ferry fare for a car in summer?
+at: 2026-10-20T10:00:00Z
+---
+## Question
+
+How much is the island ferry fare for a car in summer?
+
+## Answer
+
+A car and its driver pay 48 pounds each way in summer and 31 in winter; a foot passenger pays 9. Islanders pay half.
+
+=== report ground-source
+id: I-0021-is-a-ground-source-heat-pump-worth-its-higher-price
+title: Is a ground-source heat pump worth its higher price?
+at: 2026-10-21T10:00:00Z
+---
+## Question
+
+Is a ground-source heat pump worth its higher price?
+
+## Answer
+
+A ground loop costs about twice as much to install as an outdoor unit, and runs about a fifth cheaper each year; over twenty years the two come out close.
+
+## Boreholes and trenches
+
+A garden of a quarter of an acre takes trenches; a smaller one needs a borehole, which is the dearer part.
+
+=== report noise
+id: I-0022-how-loud-is-an-outdoor-heat-pump-unit-at-night
+title: How loud is an outdoor heat pump unit at night?
+at: 2026-10-22T10:00:00Z
+---
+## Question
+
+How loud is an outdoor heat pump unit at night?
+
+## Answer
+
+Most outdoor units give 40 to 50 decibels at one metre. At the boundary of the garden most councils allow 42 decibels at night, which a unit two metres back usually meets.
+
+=== report battery-size
+id: I-0023-what-size-of-home-battery-suits-a-house-with-solar-panels
+title: What size of home battery suits a house with solar panels?
+at: 2026-10-23T10:00:00Z
+---
+## Question
+
+What size of home battery suits a house with solar panels?
+
+## Answer
+
+For a house that uses ten kilowatt-hours a day, a battery of five to ten kilowatt-hours stores most of the midday surplus; one larger than the evening's use sits half-empty.
+
+=== report rent
+id: I-0024-how-much-may-a-landlord-raise-the-rent-each-year
+title: How much may a landlord raise the rent each year?
+at: 2026-10-24T10:00:00Z
+---
+## Question
+
+How much may a landlord raise the rent each year?
+
+## Answer
+
+Once a year, with two months' notice, and by no more than the local cap where one applies; a tenant may challenge the rise at a tribunal.
+
+=== report heater-cost
+id: I-0025-which-costs-less-to-run-an-oil-filled-radiator-or-a-fan-heater
+title: Which costs less to run, an oil-filled radiator or a fan heater?
+at: 2026-10-25T10:00:00Z
+---
+## Question
+
+Which costs less to run, an oil-filled radiator or a fan heater?
+
+## Answer
+
+Watt for watt they cost the same to run; the radiator keeps a room warm for longer after it is switched off, and the fan heater warms a small room faster.
+
+=== report grain
+id: I-0026-how-do-you-find-the-grain-of-a-sheet-of-paper
+title: How do you find the grain of a sheet of paper before folding it?
+at: 2026-10-26T10:00:00Z
+---
+## Question
+
+How do you find the grain of a sheet of paper before folding it?
+
+## Answer
+
+Bend the sheet gently both ways: it gives more easily along the grain. A torn edge runs straighter with the grain than across it.
+
+=== report breakfast
+id: I-0027-does-skipping-breakfast-slow-the-metabolism
+title: Does skipping breakfast slow down the metabolism?
+at: 2026-10-27T10:00:00Z
+---
+## Question
+
+Does skipping breakfast slow down the metabolism?
+
+## Answer
+
+No trial read here found a slower metabolism from skipping breakfast; people who skip it eat a little more later in the day, about as much as the meal they missed.
+
+# "pottery" and "kiln" are common in a library about pottery: pages that hold them, never "schedule"
+=== page kiln-shelves
+url: https://example.com/pottery/shelves-and-posts
+title: Kiln shelves and posts for a pottery studio
+---
+Silicon carbide shelves are lighter than cordierite ones and last longer in a pottery kiln fired every week; the posts stand in a triangle.
+
+=== page kiln-wash
+url: https://example.com/pottery/shelf-wash
+title: Kiln wash for pottery shelves
+---
+Equal parts of alumina and kaolin, mixed with water to the thickness of cream, keep glaze drips off the shelves of a pottery kiln.
+
+=== page first-firing
+url: https://example.net/studio/first-firing
+title: Firing a new pottery kiln for the first time
+---
+A new kiln is fired empty and slowly the first time, to drive the water out of its bricks; open the vent and stay near it.
+
+# "cable", "Atlantic" and "break" in one long section, hundreds of words apart; none of them in its question
+=== report skellan-history
+id: I-0028-what-is-the-history-of-the-harbour-town-of-skellan
+title: What is the history of the harbour town of Skellan?
+at: 2026-10-28T10:00:00Z
+---
+## Question
+
+What is the history of the harbour town of Skellan?
+
+## Answer
+
+A fishing village that grew with the herring and the railway, and lived on summer visitors once both had gone.
+
+## Timeline
+
+1790: Skellan is a fishing village of forty houses on the south side of the sound.
+
+1802: a stone quay is built, and the first inn opens beside it, the Anchor.
+
+1815: the herring season brings two hundred boats into the sound each August.
+
+1821: a cable is laid across the harbour mouth to hold the boom against privateers' raids, though none come.
+
+1824: the curing yards behind the quay employ sixty women in the season.
+
+1826: a ropewalk four hundred yards long is built along the shore road.
+
+1828: the first doctor settles in the town, in a house on Tenter Row.
+
+1830: the corn mill at Upper Mill is built with money from the herring merchants.
+
+1832: cholera passes the town by, and a day of thanks is kept in the chapel.
+
+1834: a school for forty children opens in the chapel's back room.
+
+1836: the post comes daily by coach for the first time.
+
+1839: the road over the hill to the market town is paved for carts.
+
+1842: a fever kills ninety people in the lower streets; the town digs its first drains.
+
+1845: the potato blight reaches the farms on the hill, and many families leave.
+
+1848: a lifeboat station is founded after a brig is lost on the outer rocks.
+
+1851: the census counts 1,412 people, of whom a third were born elsewhere.
+
+1853: a steam packet begins a weekly run to the city, taking eleven hours.
+
+1856: the gasworks lights the quay and the main street for the first time.
+
+1859: a lighthouse is raised on the outer rocks; its keepers come from the north.
+
+1861: the railway reaches the town, and the steam packet stops running.
+
+1864: the fish market is roofed in iron and glass.
+
+1866: a reading room and a lending library open above the bank.
+
+1869: the chapel is rebuilt in stone after a fire.
+
+1872: the herring fail for three seasons in a row, and the curing yards close.
+
+1875: the town council buys the gasworks from its owners.
+
+1878: a regatta is held in the sound for the first time, with eleven boats.
+
+1880: a shipping line opens an Atlantic emigrant office on the quay, selling passages by way of the city.
+
+1883: a new school is built on the hill for three hundred pupils.
+
+1886: the lifeboat saves twenty-two men from a timber ship in a gale.
+
+1889: electric light replaces gas on the quay.
+
+1891: the census counts 2,960 people, the most the town will ever hold.
+
+1894: a hotel for summer visitors opens above the beach.
+
+1897: the old inn is pulled down to widen the quay road.
+
+1899: a golf course is laid out on the links to the west.
+
+1901: the first motor car is seen in the main street.
+
+1904: the corn mill closes; its wheel is kept for the visitors.
+
+1907: a cinema opens in the old fish market.
+
+1910: the harbour is dredged so that larger boats can come in at low water.
+
+1913: a bandstand is built on the green above the beach.
+
+1916: the hotel serves as a hospital until the end of the war.
+
+1920: a war memorial is unveiled on the green.
+
+1924: the railway station is enlarged for the summer trains.
+
+1927: the ropewalk is pulled down, and its ground becomes a park.
+
+1929: the lifeboat station gets its first motor lifeboat.
+
+1933: the cinema is rebuilt for sound films.
+
+1936: a swimming pool is cut into the rocks below the hotel.
+
+1938: the council builds two hundred houses on the hill.
+
+1944: soldiers camp on the links for a summer before they sail.
+
+1947: the winter is the hardest on record, and the harbour freezes for a week.
+
+1950: the ice is cleared by hand, and the boats are freed only when the thaw lets the ice break up at last.
+
+# "Atlantic", "cable" and "break" in one paragraph of a section; none of them in its question
+=== report undersea
+id: I-0029-why-did-the-first-undersea-telegraph-fail-within-a-month
+title: Why did the first undersea telegraph between the continents fail within a month?
+at: 2026-10-29T10:00:00Z
+---
+## Question
+
+Why did the first undersea telegraph between the continents fail within a month?
+
+## What went wrong
+
+The Atlantic cable of 1858 carried messages for three weeks before a break in its insulation, made worse by too high a voltage, silenced it.
+
+# "Atlantic" and "cable" at the end of one paragraph, "break" at the start of the next; none of them in its question
+=== report second-attempt
+id: I-0030-who-paid-for-the-second-attempt-to-join-the-continents-by-wire
+title: Who paid for the second attempt to join the continents by wire?
+at: 2026-10-30T10:00:00Z
+---
+## Question
+
+Who paid for the second attempt to join the continents by wire?
+
+## The money
+
+Most of the first company's shareholders were merchants in two port cities, and they lost what they had put into the Atlantic cable.
+
+After the break they raised the money again from the same merchants and from the government, which guaranteed a return on it.

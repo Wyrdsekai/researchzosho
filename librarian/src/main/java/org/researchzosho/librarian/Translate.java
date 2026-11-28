@@ -367,21 +367,69 @@ public final class Translate {
     static boolean lowercaseElsewhere(String text, String word) {
         String lw = word.toLowerCase(Locale.ROOT);
         if (lw.equals(word)) return false;
-        Matcher m = Pattern.compile("(?<![\\p{L}])" + Pattern.quote(lw) + "(?![\\p{L}])").matcher(text);
-        return m.find();
+        if (outsideTheFirstPlane(lw)) return Pattern.compile("(?<![\\p{L}])" + Pattern.quote(lw) + "(?![\\p{L}])").matcher(text).find();
+        return standsAlone(text, lw, 0) >= 0;
     }
 
     /** Whether every occurrence of the word opens a sentence, a line or a heading: a word, then, not a name ("Dalszy ciąg…" at every chapter's head, 2026-11-07). */
     static boolean onlyAtSentenceStarts(String text, String word) {
-        Matcher m = Pattern.compile("(?<![\\p{L}])" + Pattern.quote(word) + "(?![\\p{L}])").matcher(text);
         boolean any = false;
-        while (m.find()) {
+        if (word.isEmpty() || outsideTheFirstPlane(word)) {
+            Matcher m = Pattern.compile("(?<![\\p{L}])" + Pattern.quote(word) + "(?![\\p{L}])").matcher(text);
+            while (m.find()) {
+                any = true;
+                if (m.start() > 0 && !opensHere(text, m.start())) return false;
+            }
+            return any;
+        }
+        for (int at = standsAlone(text, word, 0); at >= 0; at = standsAlone(text, word, at + word.length())) {
             any = true;
-            String before = text.substring(0, m.start());
-            if (!before.matches("(?s).*(?:^|[.!?…。]\\s*|\\n\\s*#*\\s*|[\"“„(\\[]\\s*)$") && !before.isEmpty()) return false;
+            if (at > 0 && !opensHere(text, at)) return false;
         }
         return any;
     }
+
+    /**
+     * Where the word next stands in the text from {@code from} on with no letter just before or just after it, as the pattern
+     * (?<![\p{L}])word(?![\p{L}]) finds it, for a word with no character outside the first plane; -1 when nowhere. Like the pattern, it
+     * looks at the one character before (half of a letter outside the first plane is no letter) and at the whole letter after. Searching for
+     * the word itself instead of compiling a pattern for it on every call is what makes a long text's many names cheap.
+     */
+    private static int standsAlone(String text, String word, int from) {
+        for (int at = text.indexOf(word, from); at >= 0; at = text.indexOf(word, at + 1)) {
+            if (at > 0 && Character.isLetter(text.charAt(at - 1))) continue;
+            int end = at + word.length();
+            if (end < text.length() && Character.isLetter(text.codePointAt(end))) continue;
+            return at;
+        }
+        return -1;
+    }
+
+    private static boolean outsideTheFirstPlane(String s) {
+        for (int i = 0; i < s.length(); i++) if (Character.isSurrogate(s.charAt(i))) return true;
+        return false;
+    }
+
+    /**
+     * Whether the text before {@code end} ends where a sentence, a line or a heading opens: after a . ! ? … or 。, after the start of a line
+     * and any # marks of a heading, or after an opening " “ „ ( or [, each with any spaces after it; what the pattern
+     * (?s).*(?:^|[.!?…。]\s*|\n\s*#*\s*|["“„(\[]\s*)$ says of the whole text before, read from its end. Matching the whole text before each
+     * occurrence made a word's check cost the text's length once per occurrence.
+     */
+    static boolean opensHere(String text, int end) {
+        int i = end;
+        while (i > 0 && space(text.charAt(i - 1))) if (text.charAt(--i) == '\n') return true;
+        if (i == 0) return false;
+        char c = text.charAt(i - 1);
+        if (".!?…。\"“„([".indexOf(c) >= 0) return true;
+        if (c != '#') return false;
+        while (i > 0 && text.charAt(i - 1) == '#') i--;
+        while (i > 0 && space(text.charAt(i - 1))) if (text.charAt(--i) == '\n') return true;
+        return false;
+    }
+
+    /** The whitespace of the pattern's \s: space, tab, line feed, vertical tab, form feed, carriage return. */
+    private static boolean space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r'; }
 
     /** The names and terms that recur in a dossier (twice or more), up to eighty by frequency: what the glossary fixes once. */
     static List<String> terms(String markdown) {

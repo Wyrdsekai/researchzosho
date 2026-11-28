@@ -149,7 +149,7 @@ final class GoAhead {
             case "library_inbox" -> op.equals("retire") ? Kind.NAMED : Kind.WORK;
             case "library_bridges" -> op.equals("dismiss") || op.equals("settings") ? Kind.NAMED : Kind.WORK;
             // a run's job: stopping one is a drop, named by its id; letting in what the library leaves out, a run's choice, the runner's pause: only the person's yes
-            case "library_job" -> op.equals("stop") ? Kind.NAMED : Kind.NEVER;
+            case "library_job" -> op.equals("stop") || op.equals("take_up") ? Kind.NAMED : Kind.NEVER;   // resuming one is named by its id, as stopping it is (0.8.5)
             default -> Kind.WORK;
         };
     }
@@ -291,7 +291,7 @@ final class GoAhead {
             case "library_research", "library_translate", "library_settings", "library_sources", "library_serials", "library_share", "library_submit", "library_tell",
                  "library_frontier", "library_inbox", "library_seeks", "library_owned" -> !(name.equals("library_owned") && op.equals("import"));
             case "library_models" -> op.equals("remove") || op.equals("key");
-            case "library_job" -> op.equals("stop");
+            case "library_job" -> op.equals("stop") || op.equals("take_up");
             case "library_bridges" -> Set.of("accept", "dismiss", "settings").contains(op);
             case "library_dossier" -> Set.of("watch", "score").contains(op);
             case "library_images" -> op.equals("collect");

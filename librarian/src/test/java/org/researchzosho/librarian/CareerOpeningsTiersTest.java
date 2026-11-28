@@ -111,7 +111,7 @@ class CareerOpeningsTiersTest {
         CareerFind.snapshot(store, s, CareerFind.view(store, s, own, null), own, "and New Hampshire as well");
         String stem = Files.list(CareerFind.dir(store, s).resolve("runs")).findFirst().orElseThrow().getFileName().toString().replaceFirst("\\.json$", "");
         String past = CareerOpeningsPage.body(store, s, true, stem);
-        assertTrue(past.contains("<b>For that search only:</b> and New Hampshire as well.") && past.contains("<b>2 openings passed</b>") && past.contains("2 still pass that search's cut") && past.contains("Granite State Robotics"), past);
+        assertTrue(past.contains("<b>For that search only:</b> and New Hampshire as well.") && past.contains("<b>2 openings passed</b>") && past.contains("2 still pass that search's filter") && past.contains("the openings here are judged by that search's own filter.") && past.contains("Granite State Robotics"), past);
         assertFalse(past.contains("Set aside by what you decided"), past);
         String now = CareerOpeningsPage.body(store, s, true);
         assertTrue(now.contains("<b>1 opening fits</b> what you decided") && now.contains("Set aside by what you decided"), "the openings as they stand keep the standing cut: " + now);
@@ -132,9 +132,10 @@ class CareerOpeningsTiersTest {
         Map<String, ObjectNode> all = new LinkedHashMap<>();
         all.put("o1", opening("o1", "Canva", "Senior Machine Learning Engineer", "Perth, WA", false));
         all.put("o2", opening("o2", "Entefy", "Data Scientist (Remote)", "Remote", true));
-        all.put("o3", opening("o3", "Xero", "Product Engineer - AI Investing", "Perth, WA", false));
+        all.put("o3", opening("o3", "Xero", "Senior Engineer - AI Enablement", "Perth, WA", false));
         all.put("o4", opening("o4", "Atlassian", "ML Engineer", "", false));
         all.put("o5", opening("o5", "Okta", "Account Executive", "Perth, WA", false));
+        all.put("o6", opening("o6", "Northwind Money", "Product Engineer - AI Investing", "Perth, WA", false));
         CareerFind.saveOpenings(store, s, all, CareerFind.mentionsBasis(List.of()));
         CareerCut.save(store, s, mlCut("library"));
         CareerFind.View v = CareerFind.view(store, s);
@@ -142,13 +143,18 @@ class CareerOpeningsTiersTest {
         assertEquals(0, CareerCut.group(c, CareerFind.of(all.get("o1"))), "a title the search looks for, in the place");
         assertEquals(1, CareerCut.group(c, CareerFind.of(all.get("o2"))), "only by the model's Data Scientist");
         assertEquals(1, CareerCut.group(c, CareerFind.of(all.get("o3"))), "only by AI Engineer, its words in two parts of the title: kept, in the group");
+        assertEquals("its title has the words of AI Engineer, but it is another job", CareerCut.judge(c, CareerFind.of(all.get("o6")), List.of()).why(),
+                "a product engineer's title with AI as its team: a near miss, said so (0.8.5)");
+        assertEquals(2, CareerCut.group(c, CareerFind.of(all.get("o6"))));
         assertEquals(2, CareerCut.group(c, CareerFind.of(all.get("o4"))), "no place given: a near miss");
         assertEquals(0, CareerCut.tier(c, CareerFind.of(all.get("o2"))), "the tiers as before: the group is the page's");
         String page = CareerOpeningsPage.body(store, s, true);
         int fit = page.indexOf("<h2>Openings that fit</h2>"), same = page.indexOf("<summary><b>Other titles of the same work</b>"), near = page.indexOf("<summary><b>Near misses</b>");
         assertTrue(fit > 0 && same > fit && near > same, page);
         String group = page.substring(same, near);
-        assertTrue(group.contains("Data Scientist (Remote)") && group.contains("Product Engineer - AI Investing") && !group.contains("Senior Machine Learning Engineer"), group);
+        assertTrue(group.contains("Data Scientist (Remote)") && group.contains("Senior Engineer - AI Enablement") && !group.contains("Senior Machine Learning Engineer") && !group.contains("Product Engineer - AI Investing"), group);
+        assertTrue(page.substring(near).contains("Product Engineer - AI Investing") && page.substring(near).contains("its title has the words of AI Engineer, but it is another job"),
+                "among the near misses, with the reason");
         assertTrue(group.contains("These carry one of the other titles the library takes for the same work (Data Scientist, AI Engineer), not a title you search for. The library guessed these titles; "
                 + "to drop one, take it out of the other titles of the same work in the form below."), group);
         assertTrue(page.substring(fit, same).contains("1 opening matches both the role and the place"), page.substring(fit, same));
@@ -156,7 +162,7 @@ class CareerOpeningsTiersTest {
         assertTrue(said.contains("1 opening fits what you decided, at 1 employer. 2 more carry another title of the same work (Data Scientist, AI Engineer), the library's guess at the titles of your work."), said);
         // the person's own other titles: said as theirs
         CareerCut.save(store, s, mlCut("you"));
-        assertTrue(CareerOpeningsPage.body(store, s, true).contains("These carry one of the other titles of the same work in your cut (Data Scientist, AI Engineer), not a title you search for."));
+        assertTrue(CareerOpeningsPage.body(store, s, true).contains("These carry one of the other titles of the same work in your filter (Data Scientist, AI Engineer), not a title you search for."));
         // the library reads the person's own titles first
         CareerCut.Verdict ok = CareerCut.judge(c, CareerFind.of(all.get("o1")), List.of());
         assertTrue(CareerCut.rank(c, CareerFind.of(all.get("o1")), ok, Set.of(), Set.of(), LocalDate.of(2026, 11, 27)) > CareerCut.rank(c, CareerFind.of(all.get("o2")), ok, Set.of(), Set.of(), LocalDate.of(2026, 11, 27)));

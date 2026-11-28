@@ -6,11 +6,18 @@ import org.researchzosho.Config;
 import org.researchzosho.tools.Fetch;
 import org.researchzosho.tools.WebSearchTool;
 
+import java.lang.management.ManagementFactory;
 import java.net.URI;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -25,6 +32,73 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * library's own services and the fixtures are served at 127.0.0.1 (39 failures when a pin at 127.0.0.1 was tried).
  */
 class SuiteHomeTest {
+
+    /** The variables the librarian's test task sets itself (build.gradle.kts). */
+    static final Set<String> PINNED = Set.of("RESEARCHZOSHO_CTX", "RESEARCHZOSHO_EMBED", "RESEARCHZOSHO_RERANK", "RESEARCHZOSHO_ENRICH", "RESEARCHZOSHO_DRIVE_DEFAULT",
+            "RESEARCHZOSHO_FALLBACK_SEARCH_DEFAULT", "RESEARCHZOSHO_HOME");
+
+    /**
+     * Nothing of the shell's own settings reaches a test. The program reads every RESEARCHZOSHO_ and CODEZAIKU_ variable before any
+     * settings file, and RESEARCHZOSHO_CONFIG names that file itself, which the tests read and write: the test task takes them all out and
+     * sets the ones it pins; a RESEARCHZOSHO_TEST_ variable, a test's own, goes through. The build sets one variable of each kind before it
+     * takes them out, as a shell would have: the one of the program's kind is gone, and the test's own is there. Names only are shown.
+     * And HOME, by which a program a test starts that is not Java (git, a shell, the aws command line) finds its home, is the scratch home.
+     */
+    @Test
+    void theShellsOwnSettingsDoNotReachATest() {
+        assumeTrue(System.getenv("RESEARCHZOSHO_DRIVE_DEFAULT") != null, "under the Gradle test task");
+        assertNull(System.getenv("RESEARCHZOSHO_FROM_THE_SHELL"), "a variable of the shell of the program's kind reached the test");
+        assertEquals("suite-sentinel", System.getenv("RESEARCHZOSHO_TEST_FROM_THE_SHELL"), "a test's own variable goes through, and the build set both");
+        assertNull(System.getenv("RESEARCHZOSHO_CONFIG"), "the settings file is not named from outside");
+        Path home = Path.of(System.getProperty("user.home")), scratch = home.getFileName().toString().startsWith("fork-") ? home.getParent() : home;
+        assertTrue(Config.userConfigPath().startsWith(scratch), "the settings file a test reads and writes is its scratch home's: " + Config.userConfigPath());
+        List<String> reached = new ArrayList<>();
+        for (String k : System.getenv().keySet()) {
+            String n = k.toUpperCase(Locale.ROOT);
+            if ((n.startsWith("RESEARCHZOSHO_") || n.startsWith("CODEZAIKU_")) && !n.startsWith("RESEARCHZOSHO_TEST_") && !PINNED.contains(k)) reached.add(k);
+        }
+        reached.sort(null);
+        assertEquals(List.of(), reached, "variables of the shell that reach a test");
+        assertNotNull(System.getenv("HOME"), "a program a test starts is given a home");
+        assertEquals(scratch, Path.of(System.getenv("HOME")), "a program a test starts finds the scratch home by HOME, not the developer's");
+    }
+
+    /**
+     * The settings file for every user of the machine (/etc/researchzosho/config) is read whenever the home's own file is not there, which
+     * is every test's until it sets something: on a machine where the program is installed for everyone, every test read that machine's
+     * settings. The test task names a folder of the suite's scratch home in the place of /etc, and nothing is in it; the program reads the
+     * machine's file where that folder says, shown here with a folder of this test's own, and only while the home has no file of its own.
+     */
+    @Test
+    void theTestTaskKeepsTheMachinesOwnSettingsFileOut(@TempDir Path tmp) throws Exception {
+        assumeTrue(System.getenv("RESEARCHZOSHO_DRIVE_DEFAULT") != null, "under the Gradle test task");
+        String etc = System.getProperty("researchzosho.etc");
+        assertNotNull(etc, "the test task names the folder in the place of /etc");
+        Path home = Path.of(System.getProperty("user.home")), scratch = home.getFileName().toString().startsWith("fork-") ? home.getParent() : home;
+        assertTrue(Path.of(etc).startsWith(scratch), "a folder of the suite's scratch home, not this machine's /etc: " + etc);
+        assertEquals(Path.of(etc, "researchzosho", "config"), Config.systemConfigPath());
+        assertFalse(Files.exists(Config.systemConfigPath()), "and nothing is in it");
+        assertTrue(ManagementFactory.getRuntimeMXBean().getInputArguments().contains("-Dresearchzosho.etc=" + etc), "given on the command line, which a library process a test starts is given too");
+        String realHome = System.getProperty("user.home");
+        System.setProperty("user.home", tmp.resolve("home").toString());   // a home with no settings file
+        System.setProperty("researchzosho.etc", tmp.resolve("etc").toString());
+        Config.invalidate();
+        try {
+            Path machine = tmp.resolve("etc").resolve("researchzosho").resolve("config");
+            Files.createDirectories(machine.getParent());
+            Files.writeString(machine, "suite.canary = the machine's\nsuite.other = the machine's too\n");
+            Config.invalidate();
+            assertEquals("the machine's", Config.get("RESEARCHZOSHO_SUITE_CANARY"), "with no file of the home's, the machine's file is read where the property says");
+            assertEquals(machine, Config.source());
+            Config.set("suite.canary", "the home's");
+            assertEquals("the home's", Config.get("RESEARCHZOSHO_SUITE_CANARY"));
+            assertNull(Config.get("RESEARCHZOSHO_SUITE_OTHER"), "once the home has a file, nothing of the machine's is read");
+        } finally {
+            System.setProperty("user.home", realHome);
+            System.setProperty("researchzosho.etc", etc);
+            Config.invalidate();
+        }
+    }
 
     @Test
     void theTestTaskOffersAClosedPortAsTheDrive(@TempDir Path tmp) throws Exception {

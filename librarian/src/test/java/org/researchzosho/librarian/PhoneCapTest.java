@@ -6,13 +6,13 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.researchzosho.Config;
-import org.researchzosho.Stopping;
 import org.researchzosho.drive.DriveClient;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -26,10 +26,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class PhoneCapTest {
 
-    /** A paid model on the stand-in: the library keeps a key for its host, and it has prices. */
+    /**
+     * A paid model on the stand-in: the library keeps a key for its host, and it has prices. It is the stand-in under a model id of its own,
+     * as a hosted model is another model than the person's own: the calls of the library's own model (the chat's, here) are never counted
+     * at its prices (0.8.5: a call is held to the cap of the entry its server and model name).
+     */
     static ModelEntries.Entry paid(PhoneStandIns s, String name, String prices) throws Exception {
         Config.set(DriveClient.hostKeySetting("127.0.0.1"), "made-up-test-key");
-        return ModelEntries.put(name, "http://127.0.0.1:" + s.model.getAddress().getPort(), "stand-in", prices, null, null, null);
+        return ModelEntries.put(name, "http://127.0.0.1:" + s.model.getAddress().getPort(), "stand-in-" + name, prices, null, null, null);
     }
 
     /** Spending on the ledger for a phone this month. */
@@ -110,46 +114,52 @@ class PhoneCapTest {
         }
     }
 
-    /** A model that spends as it thinks and never answers: a run on it goes until it is stopped. */
+    /**
+     * A model that goes on searching and never answers: each turn one paid call through the drive client, as every call of a run is, held
+     * to the phone's cap (0.8.5); a run on it goes until a cap or a stop ends it.
+     */
     static final class Spender implements Researcher.Drive {
-        volatile Researcher run;
+        final DriveClient client;
+        final AtomicInteger made = new AtomicInteger();
+        Spender(String url, String model) { client = new DriveClient(url, model); }
         @Override public ObjectNode chat(ArrayNode messages, ArrayNode tools, int maxTokens, String toolChoice) {
-            while (true) {
-                Researcher r = run;
-                if (r != null) synchronized (r.usage) { r.usage[0] += 50_000; }
-                if (Stopping.current().getAsBoolean()) throw new Stopping.Requested();
-                try { Thread.sleep(40); } catch (InterruptedException e) { throw new Stopping.Requested(); }
-            }
+            ArrayNode hello = PhoneStandIns.M.createArrayNode(); hello.addObject().put("role", "user").put("content", "hello");
+            client.chat(hello, null, 100);
+            made.incrementAndGet();
+            ObjectNode m = PhoneStandIns.M.createObjectNode().put("role", "assistant").put("content", "");
+            m.putArray("tool_calls").addObject().put("id", "c" + made.get()).put("type", "function").putObject("function").put("name", "web_search").put("arguments", "{\"query\":\"ferry " + made.get() + "\"}");
+            return m;
         }
         @Override public String classify(ArrayNode messages, int maxTokens) { return ""; }
         @Override public int contextWindow() { return 32_000; }
     }
 
     @Test
-    void aRunIsStoppedAtThePhonesCapWhileItGoesAndItsSpendingCountsForThatPhoneAlone(@TempDir Path tmp) throws Exception {
-        long look = LibrarianDaemon.PHONE_CAP_LOOK_MS;
+    void aRunStopsAtThePhonesCapWithItsWorkKeptAndItsSpendingCountsForThatPhoneAlone(@TempDir Path tmp) throws Exception {
         try (PhoneStandIns s = new PhoneStandIns(tmp)) {
-            LibrarianDaemon.PHONE_CAP_LOOK_MS = 100;
             String one = s.pair("pixel"), two = s.pair("tablet");
-            Phones.cap("pixel", 1.0);
-            paid(s, "sonnet", "3/15");
-            Spender spender = new Spender();
-            s.d.researcherFactory = x -> { Researcher r = new Researcher(spender, new ResearcherTest.FakeTools(), null, 1); spender.run = r; return r; };
+            Phones.cap("pixel", 0.20);
+            paid(s, "sonnet", "300/1500");   // each call may cost some $0.17 (a hundred tokens written at $1,500 a million) and costs $0.01 (the stand-in's 10 and 5)
+            Spender spender = new Spender("http://127.0.0.1:" + s.model.getAddress().getPort(), "stand-in-sonnet");
+            s.d.researcherFactory = x -> new Researcher(spender, new ResearcherTest.FakeTools(), null, 1);
             s.calls("library_research", "{\"question\":\"Why did the ferry close in July?\",\"model\":\"sonnet\"}");
             s.ask(one, null, "/go research why the ferry closed in July, with sonnet");
             ObjectNode j = null;
-            for (int i = 0; i < 300; i++) { List<ObjectNode> js = s.jobs(); j = js.isEmpty() ? null : js.get(0); if (j != null && !Jobs.view(j).path("state").asText().matches("queued|running")) break; Thread.sleep(50); }
+            for (int i = 0; i < 300; i++) { List<ObjectNode> js = s.jobs(); j = js.isEmpty() ? null : js.get(0); if (j != null && !Jobs.view(j).path("state").asText().matches("queued|running")) break; Thread.sleep(20); }
             JsonNode v = Jobs.view(j);
-            assertEquals("stopped", v.path("state").asText(), j.toString());
-            assertTrue(v.path("result").asText().contains("Stopped at the monthly cap of the phone pixel") && v.path("result").asText().contains("of $1.00 spent on paid models"), v.toString());
+            assertEquals(Jobs.CAPPED, v.path("state").asText(), j.toString());
+            assertTrue(v.path("waiting").asText().startsWith("Stopped at the monthly cap of the phone pixel: ") && v.path("waiting").asText().contains("of $0.20 on paid models, and its next step could cost up to ")
+                    && v.path("waiting").asText().contains("It kept its work.") && v.path("waiting").asText().endsWith("then resume it: researchzosho jobs " + v.path("job_id").asText() + " --resume."), v.toString());
+            assertTrue(spender.made.get() >= 2, "it made calls until one would pass the cap: " + spender.made.get());
             double spent = Spend.phoneMonth(s.store, s.phone(one).id());
-            assertTrue(spent >= 1.0 && spent < 1.0 + 0.3 * 8, "a stopped run's spending is on the ledger for its phone, and passes the cap by the calls of one look at most: " + spent);
+            assertTrue(spent > 0 && spent <= 0.20, "a stopped run's spending is on the ledger for its phone, and never past the cap: " + spent);
             assertEquals(0.0, Spend.phoneMonth(s.store, s.phone(two).id()), "the other phone's month is its own");
-            assertTrue(PhoneStandIns.read(s.store.root().resolve("catalog").resolve("crews.log")).contains("Stopped at the monthly cap of the phone pixel"));
-            // the phone shows why under Runs
-            String runs = s.get(s.door(), "/m/runs", one).body();
-            assertTrue(runs.contains("Stopped at the monthly cap"), runs);
-        } finally { LibrarianDaemon.PHONE_CAP_LOOK_MS = look; }
+            // the phone shows why under Runs, and offers its resume
+            JsonNode runs = PhoneStandIns.M.readTree(s.get(s.door(), "/m/runs", one).body());
+            JsonNode mine = runs.path("going").get(0);
+            assertTrue(mine.path("said").asText().startsWith("Stopped at the monthly cap of the phone pixel"), runs.toString());
+            assertTrue(mine.path("takeUp").asBoolean(), "with its Resume button: " + runs);
+        }
     }
 
     @Test

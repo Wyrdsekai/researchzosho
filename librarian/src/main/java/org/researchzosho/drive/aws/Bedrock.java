@@ -6,6 +6,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
+import java.net.URLDecoder;
+import org.researchzosho.drive.Gated;
+import org.researchzosho.drive.DriveClient;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -213,8 +216,21 @@ public final class Bedrock {
             Map<String, String> headers = new LinkedHashMap<>(SigV4.sign(method, uri, bytes == null ? null : "application/json", bytes, settings.region(), "bedrock", keys, Instant.now()));
             if (bytes != null) headers.put("content-type", "application/json");
             Answer a;
-            try { a = transport.send(method, uri, headers, bytes, timeout); }
-            catch (Stopping.Requested stop) { throw stop; }   // a person stopped the run: no failure to report
+            // a call that costs is held by the caps and settled from its answer, one send at a time (0.8.5); its model is in the address
+            try {
+                if (bytes == null) a = transport.send(method, uri, headers, null, timeout);
+                else {
+                    String path = uri.getPath() == null ? "" : uri.getPath();
+                    int at = path.indexOf("/model/");
+                    String model = at < 0 ? "" : URLDecoder.decode(path.substring(at + 7).replaceAll("/.*$", ""), StandardCharsets.UTF_8);
+                    Map<String, String> signed = headers;
+                    // a named gap: Bedrock's embeddings and its pre-run probe, sent with no drive client around them, find no model entry here and are
+                    // held to nothing, as before 0.8.5
+                    a = DriveClient.billedHere(uri.toString(), model, body, timeout, () -> { try { return transport.send(method, uri, signed, bytes, timeout); } catch (IOException | InterruptedException | RuntimeException e) { throw e; } catch (Exception e) { throw new IOException(e.getMessage(), e); } },
+                            x -> x == null ? null : new DriveClient.Sent(x.status(), x.body(), "application/json"));
+                }
+            }
+            catch (Stopping.Requested | Gated.Refused stop) { throw stop; }   // a person stopped the run, or a cap: no failure to report
             catch (Exception e) {
                 // the reason stays with it: a connection never made is told from an answer that did not come in time by it
                 Refused r = new Refused(0, "Bedrock in " + settings.region() + " could not be reached: " + e.getMessage());

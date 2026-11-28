@@ -10,6 +10,7 @@ import org.researchzosho.Stopping;
 import org.researchzosho.Version;
 import org.researchzosho.drive.DeclineJudge;
 import org.researchzosho.drive.DriveClient;
+import org.researchzosho.drive.ModelWait;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -124,6 +125,7 @@ public final class Checkpoint implements AutoCloseable {
     public static Checkpoint open(LibraryStore store, String jobId, String kind, String basis) {
         if (store == null || jobId == null || jobId.isBlank()) return NONE;
         Checkpoint c = new Checkpoint(dir(store, jobId), jobId, kind == null ? "" : kind, basis == null ? "" : basis);
+        c.waits = ModelWait.current();
         try { c.load(); c.begin(); return c; }
         catch (IOException e) { return NONE; }   // the library cannot be written: the job runs as before, with nothing kept
     }
@@ -209,7 +211,12 @@ public final class Checkpoint implements AutoCloseable {
     /** The runner's own state as it last wrote it; empty when there is none. */
     public ObjectNode positionBefore() { return before != null && before.path("position").isObject() ? (ObjectNode) before.get("position").deepCopy() : M.createObjectNode(); }
     /** The time the job has worked, its earlier processes' and this one's. */
-    public long elapsedMs() { return elapsedBefore + (System.currentTimeMillis() - openedAt); }
+    public long elapsedMs() { return elapsedBefore + Math.max(0, System.currentTimeMillis() - openedAt - waitedMs()); }
+
+    /** The job's wait for its model in this process ({@link ModelWait}), taken when the checkpoint opened on the job's thread; null outside a job. */
+    private ModelWait.Job waits;
+    /** The time this process waited for the job's model: the job's clock leaves it out, so a wait takes nothing of a run's minutes or deadline. */
+    private long waitedMs() { ModelWait.Job w = waits; return w == null ? 0 : w.pausedMs(); }
 
     /** When this process took its first new step: a call made, a tool run or a decision made anew rather than given back; 0 before. */
     private volatile long newSince;
@@ -221,9 +228,9 @@ public final class Checkpoint implements AutoCloseable {
      * its start. Decisions made against it are kept ({@link #decided}).
      */
     public long runMs() {
-        if (!resumed) return elapsedBefore + (System.currentTimeMillis() - openedAt);
+        if (!resumed) return elapsedBefore + Math.max(0, System.currentTimeMillis() - openedAt - waitedMs());
         long since = newSince;
-        return elapsedBefore + (since == 0 ? 0 : Math.max(0, System.currentTimeMillis() - since));
+        return elapsedBefore + (since == 0 ? 0 : Math.max(0, System.currentTimeMillis() - since - waitedMs()));   // a wait comes only with a new call, after its first
     }
     /** The time its earlier processes worked. */
     public long elapsedBeforeMs() { return elapsedBefore; }
@@ -486,12 +493,34 @@ public final class Checkpoint implements AutoCloseable {
     }
 
     /** Every job's kept work whose job is not in {@code active}: a job that ended in a process that did not live to tidy it up. */
-    static void sweep(LibraryStore store, Set<String> active) {
+    static void sweep(LibraryStore store, Set<String> active) { sweep(store, active::contains); }
+
+    /** Every job's kept work that {@code keep} does not keep: by the job's id (0.8.5: a failed or stopped run keeps its work while it can be taken up again). */
+    static void sweep(LibraryStore store, Predicate<String> keep) {
         Path work = store.root().resolve("catalog").resolve("jobs").resolve("work");
         if (!Files.isDirectory(work)) return;
         try (var s = Files.list(work)) {
-            for (Path p : s.toList()) if (!active.contains(p.getFileName().toString())) { try { deleteTree(p); } catch (IOException ignored) { } }
+            for (Path p : s.toList()) if (!keep.test(p.getFileName().toString())) { try { deleteTree(p); } catch (IOException ignored) { } }
         } catch (IOException ignored) { }
+    }
+
+    /** What a job kept, for the sentence a person reads: the model's answers, the searches, pages and other steps, and the bytes on disk. */
+    public record KeptWork(int answers, int steps, long bytes) { }
+
+    /** What job {@code jobId} has kept; zeros when it kept nothing. */
+    public static KeptWork kept(LibraryStore store, String jobId) {
+        int answers = 0, steps = 0;
+        long bytes = 0;
+        Path d = dir(store, jobId);
+        if (!Files.isDirectory(d)) return new KeptWork(0, 0, 0);
+        try (var w = Files.walk(d)) { for (Path p : w.filter(Files::isRegularFile).toList()) bytes += Files.size(p); } catch (IOException ignored) { }
+        try {
+            for (String line : lines(store, jobId)) {
+                if (line.startsWith("{\"k\":\"m|")) answers++;
+                else if (line.startsWith("{\"k\":\"t|")) steps++;
+            }
+        } catch (IOException ignored) { }
+        return new KeptWork(answers, steps, bytes);
     }
 
     /** The lines of a job's record, in order: for a test, and for whoever looks into a job. */

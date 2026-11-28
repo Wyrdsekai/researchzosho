@@ -1,6 +1,7 @@
 package org.researchzosho;
 
 import org.researchzosho.drive.Gated;
+import org.researchzosho.drive.ModelWait;
 
 import java.io.Closeable;
 import java.io.FilterInputStream;
@@ -67,6 +68,16 @@ public final class Stopping {
     /** Throws {@link Requested} when the work on this thread was asked to stop. */
     public static void check() { if (requested()) throw new Requested(); }
 
+    /**
+     * How many sends on this thread ended before they were handed to the transport (0.8.5): a stop asked before {@link #send}, the
+     * library's gate shut, a wait for the model's slot ended. Each place that ends a send that way says so ({@link #neverLeft}); the caps'
+     * hold gives such a send's hold back at nothing. A send no such place ended is taken as having left the machine, whatever transport
+     * it went by, so a way of sending added later errs on the side of counting.
+     */
+    private static final ThreadLocal<long[]> UNSENT = ThreadLocal.withInitial(() -> new long[1]);
+    public static long unsent() { return UNSENT.get()[0]; }
+    public static void neverLeft() { UNSENT.get()[0]++; }
+
     /** The stops this thread works under, as {@link #within} was given them: what {@link #threadsUnder} finds the thread by. */
     private static final ThreadLocal<List<BooleanSupplier>> UNDER = new ThreadLocal<>();
     /** The threads working under each stop now, the ones the work started among them. */
@@ -114,7 +125,8 @@ public final class Stopping {
 
     /** {@code work}, to be run on another thread under the stop this thread is under now. */
     public static <T> Callable<T> carried(Callable<T> work) {
-        Callable<T> withUse = Gated.carried(work);   // and the use the work is, under an account service (0.8.0): its readers' calls carry it too
+        // and the use the work is, under an account service (0.8.0): its readers' calls carry it too; and the job it is for, whose calls wait for its model (0.8.5)
+        Callable<T> withUse = ModelWait.carried(Gated.carried(work));
         BooleanSupplier stop = CURRENT.get();
         if (stop == null) return withUse;
         List<BooleanSupplier> keys = UNDER.get() == null ? List.of() : List.copyOf(UNDER.get());
@@ -165,7 +177,7 @@ public final class Stopping {
      */
     public static <T> HttpResponse<T> send(HttpClient http, HttpRequest request, HttpResponse.BodyHandler<T> body, Duration limit, String what, BooleanSupplier lost)
             throws IOException, InterruptedException {
-        check();
+        if (requested()) { neverLeft(); throw new Requested(); }   // stopped before it was handed to the transport: it never left the machine
         long started = System.nanoTime();
         try { return await(http.sendAsync(request, body), limit, what, request.timeout().orElse(null), lost); }
         catch (LostRequest gone) { throw gone; }   // the other side lost it: the caller waits for it and asks again, not this method

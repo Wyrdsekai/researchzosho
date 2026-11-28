@@ -93,6 +93,8 @@ public final class Sift {
     public static volatile Sheets SHEETS = Sift::firstSheetsLive;
     /** The pace between two plain fetches of a picture, in milliseconds; a test sets it to nothing. */
     public static volatile long paceMs = 250;
+    /** How long the sheet fetcher waits for the thumbnail pass to keep a few more before it asks for a batch, in milliseconds; a test shortens it. */
+    static volatile long SHEET_FILL_MS = 3_000;
     /** How many videos one yt-dlp call asks the storyboard specs of: the call's start and the tunnel's pace are paid once for all of them. */
     static final int SPEC_BATCH = 5;
     /** How many first sheets the fetcher may have ready ahead of the sheet pass: enough that a judgement never waits on a fetch, few enough that the time's end wastes little. */
@@ -516,13 +518,25 @@ public final class Sift {
         /** The sift is over: the fetcher stops at its next step; a call to the helper under way ends on its own. */
         void quit() { quit = true; }
 
-        /** Waits until the fetcher has dealt with {@code id}, or has ended, or is held at its lead while the pass waits on one beyond its present batch, or the time is up. */
+        /**
+         * Waits until the fetcher has dealt with {@code id}, or has ended, or is held at its lead while the pass waits on one beyond its present
+         * batch, or the time is up. The fetcher rings {@link #changed} at each of those, so the wait ends at once; it looks again every tenth of
+         * a second all the same, for the stop, which rings nothing.
+         */
         void await(String id, Duration most) {
             long until = System.currentTimeMillis() + most.toMillis();
-            while (!done.contains(id) && !ended && !(held && !current.contains(id)) && !stop.getAsBoolean() && System.currentTimeMillis() < until) {
-                try { Thread.sleep(100); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+            synchronized (changed) {
+                while (!done.contains(id) && !ended && !(held && !current.contains(id)) && !stop.getAsBoolean()) {
+                    long left = until - System.currentTimeMillis();
+                    if (left <= 0) return;
+                    try { changed.wait(Math.min(left, 100)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+                }
             }
         }
+
+        /** What {@link #await} waits on, rung whenever what it looks at changes. */
+        private final Object changed = new Object();
+        private void changed() { synchronized (changed) { changed.notifyAll(); } }
 
         /** The batch in hand. */
         private final Set<String> current = ConcurrentHashMap.newKeySet();
@@ -533,25 +547,28 @@ public final class Sift {
                     String first = queue.poll(500, TimeUnit.MILLISECONDS);
                     if (first == null) continue;
                     List<String> batch = new ArrayList<>(List.of(first));
-                    long fill = System.currentTimeMillis() + 3000;   // a moment for the thumbnail pass to keep a few more, so that one call asks five
+                    long fill = System.currentTimeMillis() + SHEET_FILL_MS;   // a moment for the thumbnail pass to keep a few more, so that one call asks five
                     while (batch.size() < SPEC_BATCH && System.currentTimeMillis() < fill) { String x = queue.poll(200, TimeUnit.MILLISECONDS); if (x != null) batch.add(x); }
                     current.clear(); current.addAll(batch);
+                    changed();
                     for (int i = 0; i < batch.size(); i++) {   // a permit per sheet, held while the pass is behind
-                        while (!ahead.tryAcquire(1, TimeUnit.SECONDS)) { held = true; if (quit || stop.getAsBoolean()) return; }
+                        while (!ahead.tryAcquire(1, TimeUnit.SECONDS)) { held = true; changed(); if (quit || stop.getAsBoolean()) return; }
                         held = false;
                     }
                     if (quit || stop.getAsBoolean()) return;
                     List<String> toFetch = new ArrayList<>();
                     for (String id : batch) { if (keptFirstSheet(id) == null) toFetch.add(id); else done.add(id); }
+                    changed();
                     if (!toFetch.isEmpty()) {
                         Map<String, FirstSheet> got;
                         try { got = SHEETS.first(toFetch); } catch (Exception e) { got = Map.of(); }
                         for (var e : got.entrySet()) { if (e.getValue() == null) none.add(e.getKey()); else keepFirstSheet(e.getKey(), e.getValue()); }
                         done.addAll(toFetch);
+                        changed();
                     }
                 }
             } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            finally { ended = true; }
+            finally { ended = true; changed(); }
         }
     }
 

@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.8.5
+
+What's new: better search, a list of your past reports, research that survives a model outage, spending caps that hold, and a more accurate job search.
+
+### New
+
+- **Your past reports in one place.** `researchzosho reports` lists every report you have made, newest first. Add a few words to see only the reports about that subject. The same list is on the new Reports page, and in the chat with `/reports`.
+- **Ask the chat for your reports.** "Which reports do I have about heat pumps?" now gives you those reports and nothing else. When the chat quotes a report, it says which section the quote is from.
+- **Search understands word forms.** "ferries" also finds "ferry", and "Garcia" also finds "García". This works in English, German, French, Spanish, Italian, Portuguese and Russian. Results with the word exactly as you typed it come first.
+- **Search for an exact phrase** by putting it in quotes.
+- **Search across languages.** A question typed in one language can find a report written in another. The result says when it did that.
+- **Typos.** If you misspell a word and your other words make clear what you meant, the library searches for the right word and tells you. If it is not sure, it asks "Did you mean …?"
+- **Other spellings of a name.** Search for a name with a capital letter, such as "Meyer", and the library also tells you if it holds "Meier" or "Mayer", in a separate list.
+- **Research no longer fails when the model goes away.** If the computer that runs the model stops answering, a research run or a translation waits, and carries on when the model is back.
+- **Resume a run.** A run that failed, or that you stopped, can be continued from where it stopped, for 30 days. Press Resume, or type `researchzosho jobs <id> --resume`. Nothing is done or paid for twice.
+- **This update looks after itself.** After updating, the library reorganises its search by itself, in a few minutes, while you keep using it. `researchzosho status` shows how far it is.
+- **The cost is said before a paid run starts.** The library tells you what the run is expected to cost and what is left this month under each spending cap. With OpenRouter it also tells you what OpenRouter says is left on your key. If the run may need more than is left, or less is left than one step can cost, it says so before it starts.
+- **A run stopped by a cap says why.** It names the cap, what was spent, what the next step could have cost, and the one step to go on. It keeps its work, and Resume waits until that cap has room.
+- Leak protection: when a service's address sends the library on to another address, your key for that service is not sent along.
+- **Job search shows your openings sooner.** The background research on employers in your field no longer holds up the list.
+
+### Bug fixes
+
+- A monthly spending cap could be passed when a run made several requests to the model at once: with a cap of $0.03, up to $0.18 was spent. Now each request sets aside the most it could cost before it starts, so a run stops just under the cap and keeps its work.
+- A model's monthly cap was only checked when a run started. Chat, translations and the nightly work were never held to it. Now every request is.
+- A run started from your phone that reached the phone's cap was stopped and its work was lost. Now it keeps its work and can be resumed from the phone.
+- Runs that were stopped, failed, or filed no report were left out of your spending figures. Now what they spent is recorded, and a run that was stopped and resumed counts as one run.
+- When your model provider's account ran out of credit in the middle of a run, the run failed. Now it stops, keeps its work, and carries on after you top up.
+- Spending in the last or first hours of a month could be counted in the wrong month, or in none, depending on your time zone. The month now follows your own clock.
+- Search showed results that held only some of your words as if they matched. They are now listed separately.
+- Chat: when the model was not answering, you got a technical error message. Now it says so plainly and asks you to try again.
+- Job search showed remote jobs in other countries when you had not said where you want to work remotely. It now assumes your own country, and tells you how to change that.
+- Job search hid remote jobs that named only a city, even when the city was in your country.
+- Job search: when the town you named exists in more than one country (there are several Valencias), the search picked the biggest one without asking and counted the towns around that one as nearby. Now it asks which one you mean, once, at the top of your results. Until you answer, it looks for the town by its name only. The search never stops to wait for the answer, and if you answer wrong you can change it the same way.
+- Job search showed some hybrid jobs (partly in an office) as remote.
+- Job search left out Senior and Staff jobs, and other levels, that you had never ruled out.
+- Job search used your paid search key for the first search only. After that it switched to the free search engine and told you to get a key you already had.
+- Job search showed the same job several times when an employer listed it more than once. It is now one row.
+- Job search showed comments from a monthly hiring discussion as if each were one job.
+- Job search could wait ten minutes for a map service. It now waits one minute at most and carries on.
+- Job search showed some employers under the wrong name: the legal name of an office abroad, or an internal code.
+- Job search dropped an employer when the first job found there had closed, even though it had other open jobs.
+- Job search left out some employers that had a job that fits you, when its list was already full of employers found the same way. They only appeared when you searched again. They are now always on the list. The first search can take a minute or two longer, and with an Exa key it makes all the Exa searches it is allowed (`career_exa`) instead of stopping early.
+- Job search: several messages were wrong or confusing, such as a company card said to be "running" when it was only waiting, two different counts of the jobs read, and titles listed twice. They are corrected.
+
 ## 0.8.4
 
 What's new: a job search that looks for the job you want and shows it first, costs far fewer paid searches and reads more hiring sites; Exa as one more way to find jobs; and bug fixes for keys, the model install and a slow status.

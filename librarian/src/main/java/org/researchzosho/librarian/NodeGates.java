@@ -185,8 +185,6 @@ public final class NodeGates implements Closeable {
     static final long SLOT_MS = 15 * 60_000L;
     /** How long a call waits for its slot before it is told the model is busy. */
     static volatile long WAIT_MS = 10 * 60_000L;
-    /** A use or a month may go past its ceiling by a tenth, at least this much, so the work's unit can finish. */
-    static final long MARGIN_MICROS = 250_000;
     /** Bytes for a token, where a server's answer does not say how many it read and wrote. */
     static final int BYTES_PER_TOKEN = 4;
 
@@ -360,10 +358,16 @@ public final class NodeGates implements Closeable {
                 return;
             }
             String over = over(use, payer);
-            if (over != null) { refuse(x, 402, "budget_exceeded", over, use.id()); return; }
+            if (over != null) { refuse(x, 402, overCode(use), over, use.id()); return; }
             if (!"own".equals(payer)) {   // what the call may cost, put aside against the use's ceiling and the month first: calls at once see each other (BILL 11)
-                reservation = reserve(use, drive, body);
-                if (reservation.startsWith("!")) { refuse(x, 402, "budget_exceeded", reservation.equals("!use") ? ceilingSaid(use) : CapsSpending.monthUsed(Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS)), use.id()); return; }
+                Reserved held = reserve(use, drive, body);
+                reservation = held.answer();
+                if (reservation.startsWith("!")) { refuse(x, 402, "budget_exceeded", capSaid(use, reservation, held.most()), use.id(), notStartedSaid(use, reservation, held.most()), held.most()); return; }
+                if (reservation.startsWith("~")) {   // other calls of the use hold what is left
+                    if (waits(x)) { notNow(x, use, reservation); return; }   // the library's drive client waits and asks again (0.8.5)
+                    // any other caller is answered as before 0.8.5 when the room is full: refused, with what is so
+                    refuse(x, 402, "budget_exceeded", heldSaid(use, reservation), use.id(), null, -1); return;
+                }
             }
             boolean handedOn = false;   // what was put aside is given back on every way out before the call goes (round F: a call that got no slot kept it 35 minutes)
             try {
@@ -374,10 +378,10 @@ public final class NodeGates implements Closeable {
                     if (slot == null) { refuse(x, 503, "unavailable", Pages.t("The service's model is busy. Ask again in a minute.")); return; }
                     // it may have waited minutes for the slot: an account suspended or deleted meanwhile makes no call (round F, money 10)
                     String meanwhile = over(use, payer);
-                    if (meanwhile != null) { store.laneGiveBack(slot); slot = null; refuse(x, 402, "budget_exceeded", meanwhile, use.id()); return; }
+                    if (meanwhile != null) { store.laneGiveBack(slot); slot = null; refuse(x, 402, overCode(use), meanwhile, use.id()); return; }
                 }
                 handedOn = true;
-            } finally { if (!handedOn && reservation != null) { try { store.unreserve(reservation); } catch (IOException e) { /* it runs out by itself */ } } }
+            } finally { if (!handedOn && reservation != null) { try { store.unreserve(reservation); } catch (IOException e) { /* it runs out by itself */ } finally { DriveClient.givenBack(); } } }
         } else if (library != null) {
             // a look (the model list, a server's health) costs nothing: where the service keeps no key for the host, the library's keeper's
             // own key carries it, as it carries their work. Gemini's list answers no call without a key, so with own keys alone the library
@@ -410,33 +414,100 @@ public final class NodeGates implements Closeable {
             // off was answered, and is paid for, all the same
             if (costs && r != null && r.statusCode() >= 200 && r.statusCode() < 300)
                 count(use, payer, drive, model, body, kept.toByteArray(), r.headers().firstValue("content-type").orElse(""), whole);
-            if (reservation != null) { try { store.unreserve(reservation); } catch (IOException e) { /* it runs out by itself */ } }   // settled: what it cost is written
+            if (reservation != null) { try { store.unreserve(reservation); } catch (IOException e) { /* it runs out by itself */ } finally { DriveClient.givenBack(); } }   // settled: what it cost is written
         }
     }
 
-    /** The most a call may write when it does not say: what it puts aside for its answer. */
-    static final long OUTPUT_UNSAID = 4_096;
+    /** What a call's hold came to at the gate: the store's answer (the reservation's id; "!use" or "!month" at a cap; "~use" or "~month" when other calls hold what is left now) and the call's most. */
+    record Reserved(String answer, long most) { }
 
     /**
-     * What a call may cost (BILL 11), at its entry's prices: what it sends (four bytes a token) read, and the most it may write as it says
-     * ({@code max_tokens}, {@code max_completion_tokens}, {@code max_output_tokens}), else {@link #OUTPUT_UNSAID}; put aside against the use's
-     * ceiling and the account's month, with their margins. The reservation's id, or "!use" or "!month" when one is reached.
+     * The call's most, as {@link Holds#mostMicros} counts it at its entry's prices (a model with no prices at an API that charges at what
+     * {@link #count} bills it at), put aside against the use's ceiling and the account's month (the built-in caps') by the store's rule
+     * ({@link AccountStore#reserve}), with no margin: a call starts only when what was spent and its most are within each. The gate answers at
+     * once: while only other calls' holds leave no room it says not now, and the library waits and asks again (the caller's wait,
+     * {@link DriveClient#billed}), so a call whose asker has gone is never passed on. A body that is not JSON is read at a token a byte.
      */
-    String reserve(AccountStore.Use use, String drive, byte[] body) throws IOException {
-        String model = modelOf(body);
-        ModelEntries.Entry e = Spend.entryOf(drive, model == null ? "" : model);
-        long out = OUTPUT_UNSAID;
-        try {
-            JsonNode j = M.readTree(body);
-            for (String k : List.of("max_tokens", "max_completion_tokens", "max_output_tokens")) if (j.path(k).canConvertToLong() && j.path(k).asLong() > 0) { out = j.path(k).asLong(); break; }
-        } catch (IOException | RuntimeException notJson) { /* the default */ }
-        long in = Math.max(1, body.length / BYTES_PER_TOKEN);
-        // a model with no prices at an API that charges is put aside at what count() bills it at (round F: it put aside nothing)
-        long micros = (e == null || e.prices() == null) && HOSTED.test(drive) ? Math.round(in * UNPRICED[0] + out * UNPRICED[1])
-                : e == null ? 0 : Math.round(e.cost(in, 0, out) * 1_000_000);
-        long useLimit = use.ceilingMicros() >= 0 ? use.ceilingMicros() + Math.max(use.ceilingMicros() / 10, MARGIN_MICROS) : -1, monthLimit = -1;
-        if (Uses.builtIn()) { long cap = Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS); if (cap >= 0) monthLimit = cap + Math.max(cap / 10, MARGIN_MICROS); }
-        return store.reserve(use.account(), use.id(), micros, useLimit, monthLimit, AccountStore.month(System.currentTimeMillis()));
+    Reserved reserve(AccountStore.Use use, String drive, byte[] body) throws IOException {
+        JsonNode j;
+        try { j = M.readTree(body); } catch (IOException | RuntimeException notJson) { j = null; }
+        long most = j != null && j.isObject() ? Holds.mostMicros(drive, j, HOSTED.test(drive), UNPRICED)
+                : Holds.mostMicros(Spend.entryOf(drive, ""), drive, HOSTED.test(drive), UNPRICED, body.length, DriveClient.OUTPUT_UNSAID);
+        long useLimit = use.ceilingMicros(), monthLimit = Uses.builtIn() ? Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS) : -1;
+        String month = AccountStore.month(System.currentTimeMillis());
+        return new Reserved(store.reserve(use.account(), use.id(), most, useLimit, monthLimit, month, System.currentTimeMillis() + Duration.ofMinutes(30).toMillis()), most);   // its own limit: the upstream call's 30 minutes
+    }
+
+    /** What the operator has spent this month for an account. */
+    private long monthSpent(String account) throws IOException {
+        long month = 0;
+        for (AccountStore.MonthTotal t : store.month(account, AccountStore.month(System.currentTimeMillis()))) if (t.payer().equals("operator")) month += t.micros();
+        return month;
+    }
+
+    static final String USE_STOPPED = "This work stopped at its cap: {0} spent of {1}, and its next step could cost up to {2}. Whoever runs the service can raise the cap.";
+    static final String MONTH_STOPPED = "This account stopped at its cap for this month: {0} spent of {1}, and the next step could cost up to {2}. It starts again on {3}, or sooner if whoever runs the service raises it.";
+    static final String NOT_STARTED = "Not started: one step of this work could cost up to {0}, and {1} of its cap of {2} is left. Whoever runs the service can raise the cap.";
+
+    /** What a person is told when a call's most would pass a cap: the cap used up, said as before; one stopped below it, with what was spent and what the next step could cost. */
+    String capSaid(AccountStore.Use use, String answer, long most) throws IOException {
+        if (answer.equals("!use")) {
+            long spent = store.useSpentBy(use.id(), "operator");
+            return spent >= use.ceilingMicros() ? ceilingSaid(use) : Pages.t(USE_STOPPED, Caps.dollarsUp(spent), Caps.dollars(use.ceilingMicros()), Caps.dollarsUp(most));
+        }
+        long cap = Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS), spent = monthSpent(use.account());
+        return spent >= cap ? CapsSpending.monthUsed(cap) : Pages.t(MONTH_STOPPED, Caps.dollarsUp(spent), Caps.dollars(cap), Caps.dollarsUp(most), CapsSpending.nextMonth());
+    }
+
+    /** What a work that a cap stops before any step of it ran is told: it does not start ({@link Jobs}), with the two figures. */
+    String notStartedSaid(AccountStore.Use use, String answer, long most) throws IOException {
+        long cap = answer.equals("!use") ? use.ceilingMicros() : Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS);
+        long spent = answer.equals("!use") ? store.useSpentBy(use.id(), "operator") : monthSpent(use.account());
+        return Pages.t(NOT_STARTED, Caps.dollarsUp(most), Caps.dollarsDown(Math.max(0, cap - spent)), Caps.dollars(cap));
+    }
+
+    /** What a call that waited its most for the work's other calls is told: it was not made, and no cap stopped it. */
+    String waitedSaid(AccountStore.Use use, String answer) throws IOException {
+        long cap = answer.endsWith("use") ? use.ceilingMicros() : Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS);
+        long spent = answer.endsWith("use") ? store.useSpentBy(use.id(), "operator") : monthSpent(use.account());
+        return Pages.t(Holds.WAITED, "{waited}", Pages.t("this work"), Caps.dollarsUp(spent), Caps.dollars(cap));   // the caller puts in how long it waited
+    }
+
+    static final String HELD_USE = "This work was stopped: {0} of its cap of {1} is spent, and its other steps hold what is left just now. Resume it once they end; whoever runs the service can raise the cap.";
+    static final String HELD_MONTH = "This work was stopped: this account has spent {0} of its {1} for this month, and its other work holds what is left just now. Resume it once that work ends; whoever runs the service can raise the cap.";
+
+    /** What a caller that does not wait is told when other calls of the work hold what is left under its cap (0.8.5): what was spent, the cap, and that the rest is held, never a next step that would fit. */
+    String heldSaid(AccountStore.Use use, String answer) throws IOException {
+        if (answer.endsWith("use")) return Pages.t(HELD_USE, Caps.dollarsUp(store.useSpentBy(use.id(), "operator")), Caps.dollars(use.ceilingMicros()));
+        return Pages.t(HELD_MONTH, Caps.dollarsUp(monthSpent(use.account())), Caps.dollars(Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS)));
+    }
+
+    /** The code a refusal of {@link #over} carries: an account suspended or being deleted is the gate's own no, never a cap. */
+    String overCode(AccountStore.Use use) throws IOException {
+        AccountStore.Account a = store.account(use.account());
+        return a != null && !a.active() ? "account_inactive" : "budget_exceeded";
+    }
+
+    /** Whether the caller said it waits and asks again when told "not now" ({@link Gated#WAITS}): the library's own drive client, since 0.8.5. */
+    static boolean waits(HttpExchange x) { return "1".equals(x.getRequestHeaders().getFirst(Gated.WAITS)); }
+
+    /** What a person who waits is told when other calls of the account hold what is left under its cap for longer than they wait. */
+    static final String PERSON_WAITED = "Other work of this account is using what is left under its cap just now, so this answer was not made. Ask again in a minute.";
+
+    /**
+     * The gate's not now (0.8.5): 409 with its mark and {@code wait}, the sentence a background call is told if its wait ends
+     * ({@code error.message}) and the one a person who waits is told ({@code person}). The library's client waits and asks again; never a 5xx,
+     * which a client would retry as a server's fault.
+     */
+    private void notNow(HttpExchange x, AccountStore.Use use, String answer) throws IOException {
+        ObjectNode o = M.createObjectNode();
+        o.put(Gated.MARK, true); o.put("wait", true); o.put("use", use.id());
+        o.put("person", Pages.t(PERSON_WAITED));
+        o.putObject("error").put("code", "not_now").put("message", waitedSaid(use, answer));
+        byte[] b = M.writeValueAsBytes(o);
+        x.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        x.sendResponseHeaders(409, b.length);
+        try (OutputStream out = x.getResponseBody()) { out.write(b); }
     }
 
     /** What a use that has spent its ceiling is told. */
@@ -482,15 +553,10 @@ public final class NodeGates implements Closeable {
         if (a != null && !a.active()) return AccountActs.notActiveSaid(store, a);   // suspended or being deleted: nothing more, on any key (stage 4)
         if ("own".equals(payer)) return null;
         long spent = store.useSpentBy(use.id(), "operator");
-        if (use.ceilingMicros() >= 0 && spent >= use.ceilingMicros() + Math.max(use.ceilingMicros() / 10, MARGIN_MICROS))
-            return Pages.t("This work has spent the most it may ({0}), so it stops here. Whoever runs the service can raise the cap.", Caps.dollars(use.ceilingMicros()));
+        if (use.ceilingMicros() >= 0 && spent >= use.ceilingMicros()) return ceilingSaid(use);   // no margin past it (0.8.5): what each call may cost is held first
         if (Uses.builtIn()) {
             long cap = Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS);
-            if (cap >= 0) {
-                long month = 0;
-                for (AccountStore.MonthTotal t : store.month(use.account(), AccountStore.month(System.currentTimeMillis()))) if (t.payer().equals("operator")) month += t.micros();
-                if (month >= cap + Math.max(cap / 10, MARGIN_MICROS)) return CapsSpending.monthUsed(cap);
-            }
+            if (cap >= 0 && monthSpent(use.account()) >= cap) return CapsSpending.monthUsed(cap);
         }
         return null;
     }
@@ -731,13 +797,44 @@ public final class NodeGates implements Closeable {
             }
         }
         try { placeCall(x, p, use, payer, key, kind, tail, body); }
-        finally { if (held != null) { try { store.unreserve(held); } catch (IOException e) { /* it runs out by itself */ } } }
+        finally { if (held != null) { try { store.unreserve(held); } catch (IOException e) { /* it runs out by itself */ } finally { DriveClient.givenBack(); } } }
     }
 
     /** The search place's call itself, counted when it has passed. */
     private void placeCall(HttpExchange x, Place p, AccountStore.Use use, String payer, String key, String kind, String tail, byte[] body) throws IOException {
         String over = over(use, payer);   // a search costs dollars as well: the use's ceiling and the month's hold for it as for the model
-        if (over != null) { refuse(x, 402, "budget_exceeded", over, use.id()); return; }
+        if (over != null) { refuse(x, 402, overCode(use), over, use.id()); return; }
+        String held = null;   // and what it may cost is put aside first, as a model call's is (0.8.5; until then only what searches had cost was looked at)
+        if (!"own".equals(payer) && kind != null) {
+            long most = searchMost(p, tail, body);
+            long monthLimit = Uses.builtIn() ? Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS) : -1;
+            String month = AccountStore.month(System.currentTimeMillis());
+            held = store.reserve(use.account(), use.id(), most, use.ceilingMicros(), monthLimit, month, System.currentTimeMillis() + Duration.ofMinutes(2).toMillis());   // a search's own limit: two minutes
+            if (held.startsWith("!")) { refuse(x, 402, "budget_exceeded", capSaid(use, held, most), use.id(), notStartedSaid(use, held, most), most); return; }
+            if (held.startsWith("~")) {   // other calls hold what is left: a caller that waits is told not now; the search tool, refused at the cap as before
+                String answer = held; held = null;
+                if (waits(x)) { notNow(x, use, answer); return; }
+                refuse(x, 402, "budget_exceeded", heldSaid(use, answer), use.id(), null, -1); return;
+            }
+        }
+        try { placeHeld(x, p, use, payer, key, kind, tail, body); }
+        finally { if (held != null) { try { store.unreserve(held); } catch (IOException e) { /* it runs out by itself */ } finally { DriveClient.givenBack(); } } }
+    }
+
+    /**
+     * The most a search at a paid place may cost: its price a call times the credits it takes; Exa's, its price and each result it asks
+     * for past ten (Exa's own answer may say a little more: what it says is what is counted).
+     */
+    static long searchMost(Place p, String tail, byte[] body) {
+        long most = callMicros(p.name(), tail, body, new byte[0]);
+        if (p.name().equals("exa")) {
+            try { most += Math.round(ExaSearchTool.PRICE_PER_RESULT_PAST_TEN * 1_000_000) * Math.max(0, M.readTree(body).path("numResults").asInt(10) - 10); }
+            catch (IOException | RuntimeException notJson) { /* its price */ }
+        }
+        return most;
+    }
+
+    private void placeHeld(HttpExchange x, Place p, AccountStore.Use use, String payer, String key, String kind, String tail, byte[] body) throws IOException {
         String query = x.getRequestURI().getRawQuery() == null ? "" : x.getRequestURI().getRawQuery();
         if (p.keyGoes().startsWith("query:")) {
             String param = p.keyGoes().substring(6);
@@ -765,7 +862,7 @@ public final class NodeGates implements Closeable {
 
     /** What is not passed on: what belongs to one connection, what says who the caller is, and the gate's own marks. */
     private static final Set<String> NOT_PASSED = Set.of("host", "connection", "content-length", "expect", "upgrade", "keep-alive", "te", "trailer", "transfer-encoding", "proxy-authorization",
-            "authorization", "x-api-key", "x-subscription-token", "x-rz-use", "x-rz-lane", "accept-encoding", "http2-settings");
+            "authorization", "x-api-key", "x-subscription-token", "x-rz-use", "x-rz-lane", "x-rz-lang", "x-rz-can-wait", "accept-encoding", "http2-settings");   // the gate's own headers stay at the gate
 
     private static void copyRequestHeaders(HttpExchange x, HttpRequest.Builder b) {
         for (Map.Entry<String, List<String>> h : x.getRequestHeaders().entrySet()) {
@@ -809,10 +906,18 @@ public final class NodeGates implements Closeable {
     private static void refuse(HttpExchange x, int status, String code, String said) throws IOException { refuse(x, status, code, said, null); }
 
     /** The same, naming the use a cap stops (402), so the library stops the work that use is and keeps it to resume. */
-    private static void refuse(HttpExchange x, int status, String code, String said, String use) throws IOException {
+    private static void refuse(HttpExchange x, int status, String code, String said, String use) throws IOException { refuse(x, status, code, said, use, null, -1); }
+
+    /**
+     * The same, with what the work is told when no step of it had run yet ({@code not_started}: it does not start, with the two figures),
+     * and what the step that was not made could have cost ({@code nextStep}, millionths; -1 for none said).
+     */
+    private static void refuse(HttpExchange x, int status, String code, String said, String use, String notStarted, long nextStep) throws IOException {
         ObjectNode o = M.createObjectNode();
         o.put(Gated.MARK, true);
         if (use != null) o.put("use", use);
+        if (notStarted != null) o.put("not_started", notStarted);
+        if (nextStep >= 0) o.put("next_step_dollars", nextStep / 1_000_000.0);   // what the call that was not made could have cost: a resume waits until there is room for it
         o.putObject("error").put("code", code).put("message", said);
         byte[] b = M.writeValueAsBytes(o);
         x.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");

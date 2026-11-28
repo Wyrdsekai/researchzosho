@@ -36,8 +36,8 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * The likeness helper (0.7.0): its thresholds stand on 26 public-domain portraits measured once; its measure folds into a verdict the
  * number first; the candidates are seen in the measured order; the words say whether it is there; the protocol and a run's seeded pass
- * carry the measure; and, with the real helper named by {@code RESEARCHZOSHO_LIKENESS_PYTHON} and {@code RESEARCHZOSHO_LIKENESS_DIR},
- * the helper itself separates the pairs.
+ * carry the measure; and, with the real helper named by {@code RESEARCHZOSHO_TEST_LIKENESS_PYTHON} and {@code RESEARCHZOSHO_TEST_LIKENESS_DIR}
+ * (a test's own names: the test task keeps the program's settings of the shell out of every test), the helper itself separates the pairs.
  */
 class LikenessHelperTest {
     static final ObjectMapper J = new ObjectMapper();
@@ -211,8 +211,8 @@ class LikenessHelperTest {
 
     /** The real helper over the 26 portraits, when a Python with its packages and a folder with its models are named; skipped otherwise. */
     @Test void theHelperItselfSeparatesThePortraitPairs() throws Exception {
-        String py = System.getenv("RESEARCHZOSHO_LIKENESS_PYTHON"), dir = System.getenv("RESEARCHZOSHO_LIKENESS_DIR");
-        Assumptions.assumeTrue(py != null && !py.isBlank() && dir != null && Files.isDirectory(Path.of(dir)), "RESEARCHZOSHO_LIKENESS_PYTHON and RESEARCHZOSHO_LIKENESS_DIR name the helper");
+        String py = System.getenv("RESEARCHZOSHO_TEST_LIKENESS_PYTHON"), dir = System.getenv("RESEARCHZOSHO_TEST_LIKENESS_DIR");
+        Assumptions.assumeTrue(py != null && !py.isBlank() && dir != null && Files.isDirectory(Path.of(dir)), "RESEARCHZOSHO_TEST_LIKENESS_PYTHON and RESEARCHZOSHO_TEST_LIKENESS_DIR name the helper");
         Config.set("RESEARCHZOSHO_LIKENESS_PYTHON", py); Config.set("RESEARCHZOSHO_LIKENESS_DIR", dir);
         try (InputStream in = LikenessHelper.class.getResourceAsStream("/org/researchzosho/librarian/likeness_helper.py")) { Files.write(LikenessHelper.script(), Objects.requireNonNull(in).readAllBytes()); }
         LikenessHelper.Helper h = new LikenessHelper.Helper();

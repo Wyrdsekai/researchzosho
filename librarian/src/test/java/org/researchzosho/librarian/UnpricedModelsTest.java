@@ -126,7 +126,8 @@ class UnpricedModelsTest {
         ObjectNode job = ranJob(store, f, "reader-b", 20_000, 3_000);
         String said = Jobs.view(job).path("translation").path("said").asText();
         assertTrue(said.matches("(?s).*read by reader-b \\(moonshotai/kimi-k3, hosted at openrouter.ai\\), a paid call: about \\$\\d+\\.\\d\\d at its list prices; it cost \\$0\\.05\\..*"), said);
-        assertTrue(cli(store, "spend").contains("    reader-b: $0.05 this month (1 run), $0.05 in all (1), cap $1.00 a month\n"), cli(store, "spend"));
+        // since 0.8.5 the cap's line says what the cap counts against it this month, rounded up as its sentences round it
+        assertTrue(cli(store, "spend").contains("    reader-b: $0.05 this month (1 run), $0.05 in all (1), cap $1.00 a month, $0.06 counted against it\n"), cli(store, "spend"));
     }
 
     @Test void anOpenRouterModelAddedWithNoPricesReadsThemFromTheListWithTheDate(@TempDir Path tmp) throws Exception {

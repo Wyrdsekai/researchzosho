@@ -1,6 +1,7 @@
 package org.researchzosho.drive.anthropic;
 
 import org.researchzosho.tools.Outbound;
+import org.researchzosho.drive.DriveClient;
 import org.researchzosho.drive.Gated;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -11,6 +12,7 @@ import org.researchzosho.Stopping;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -63,7 +65,7 @@ public final class Anthropic {
         HttpRequest.Builder b = Gated.request(uri.toString()).timeout(timeout);   // a call that costs carries its use and its lane, for a node's gate
         headers.forEach(b::header);
         b.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
-        HttpResponse<String> r = HTTP.send(b.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        HttpResponse<String> r = Stopping.send(HTTP, b.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8), timeout, "Anthropic at " + uri.getHost());   // as every send: a stop asked before it goes ends it there
         Map<String, String> h = new ConcurrentHashMap<>();
         r.headers().map().forEach((k, v) -> { if (!v.isEmpty()) h.put(k, v.get(0)); });
         return new Answer(r.statusCode(), r.body(), h);
@@ -129,7 +131,13 @@ public final class Anthropic {
         Answer a = null;
         long overloadWait = 2_000;
         for (int attempt = 1; ; attempt++) {
-            try { a = transport.send(method, URI.create(url), headers(body != null), body, timeout); }
+            // a call that costs is held by the caps and settled from its answer, one send at a time (0.8.5); a look costs nothing
+            try {
+                if (body == null) a = transport.send(method, URI.create(url), headers(false), null, timeout);
+                else a = DriveClient.billedHere(url, J.readTree(body).path("model").asText(""), body, timeout, () -> { try { return transport.send(method, URI.create(url), headers(true), body, timeout); } catch (IOException | InterruptedException | RuntimeException e) { throw e; } catch (Exception e) { throw new IOException(e.getMessage(), e); } },
+                        x -> x == null ? null : new DriveClient.Sent(x.status(), x.body(), x.header("content-type") == null ? "" : x.header("content-type")));
+            }
+            catch (Stopping.Requested | Gated.Refused r) { throw r; }   // a person stopped the run, or a cap: no failure to report, as Bedrock says it
             catch (Exception e) { throw new RuntimeException("Anthropic could not be reached: " + e.getMessage(), e); }
             int s = a.status();
             if (s == 200) { pace(a); return a; }

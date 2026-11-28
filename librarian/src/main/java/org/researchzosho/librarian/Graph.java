@@ -153,11 +153,10 @@ public final class Graph {
     private static Graph build(LibraryStore store, Profile lens, boolean linked) throws IOException {
         List<Profile> on = Profiles.enabledProfiles(store);
         // an enabled field's relations resolve whether or not `profile enable` ever wrote them to the file (a profile is on by default)
-        Vocabulary core = Vocabulary.read(predicatesFile(store));
-        for (Profile p : on) if (!p.joinsOnlyWhenAsked()) addTerms(core, p);
-        Vocabulary wide = core.copy();
+        PredicateVocabularies made = predicateVocabularies(store, on);
+        Vocabulary core = made.core(), wide = made.wide();
         Map<String, Relations> own = new HashMap<>();   // a field that joins only when asked: the core's relations and its own, for its own claims
-        for (Profile p : on) if (p.joinsOnlyWhenAsked()) { addTerms(wide, p); Vocabulary v = core.copy(); addTerms(v, p); own.put(p.name(), new Relations(v)); }
+        for (Map.Entry<String, Vocabulary> e : made.own().entrySet()) own.put(e.getKey(), new Relations(e.getValue()));
         Graph g = new Graph(store, Vocabulary.read(nodesFile(store)), lens == null ? core : wide, lens);
         Relations wideRelations = lens == null ? new Relations(wide) : g.relations;
         for (Vocabulary.Term t : g.nodes.terms().values()) g.kinds.put(t.slug(), kindOf(t.description()));
@@ -275,8 +274,46 @@ public final class Graph {
     }
 
     /** A field's relations added to a vocabulary, each where the vocabulary has no term of that slug. */
-    private static void addTerms(Vocabulary v, Profile p) {
-        for (Vocabulary.Term t : p.predicates()) if (v.get(t.slug()) == null) v.alias(t.slug(), t.description(), t.also());
+    private static void addTerms(Vocabulary v, List<Vocabulary.Term> predicates) {
+        for (Vocabulary.Term t : predicates) if (v.get(t.slug()) == null) v.alias(t.slug(), t.description(), t.also());
+    }
+
+    /** What a build's relations are made from: the lines of predicates.md (null when there is none) and each enabled field's, in order. */
+    private record PredicateSources(List<String> file, List<FieldPredicates> fields) { }
+    private record FieldPredicates(String name, boolean joinsOnlyWhenAsked, List<Vocabulary.Term> predicates) { }
+    /** The relations made from them: the core's; the wide ones, every field's; and each field's that joins only when asked, by its name. */
+    private record PredicateVocabularies(Vocabulary core, Vocabulary wide, Map<String, Vocabulary> own) { }
+
+    /**
+     * The relations made from the same predicates.md and the same enabled fields, kept between builds: making them normalises every name
+     * of every relation again, and a library's commands build its graph many times over. A changed file, a field switched on or off, or a
+     * field's relations changed are other sources and make them again. Each build is given copies, so nothing it does reaches the kept ones.
+     * The last sixteen sources are kept (a daemon serves several libraries).
+     */
+    private static final Map<PredicateSources, PredicateVocabularies> KEPT = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<PredicateSources, PredicateVocabularies> eldest) { return size() > 16; }
+    };
+
+    private static PredicateVocabularies predicateVocabularies(LibraryStore store, List<Profile> on) throws IOException {
+        Path file = predicatesFile(store);
+        List<String> lines = Files.exists(file) ? Files.readAllLines(file, StandardCharsets.UTF_8) : null;
+        List<FieldPredicates> fields = new ArrayList<>();
+        for (Profile p : on) fields.add(new FieldPredicates(p.name(), p.joinsOnlyWhenAsked(), p.predicates()));
+        PredicateSources sources = new PredicateSources(lines, fields);
+        PredicateVocabularies kept;
+        synchronized (KEPT) { kept = KEPT.get(sources); }
+        if (kept == null) {
+            Vocabulary core = lines == null ? new Vocabulary() : Vocabulary.read(lines);
+            for (FieldPredicates f : fields) if (!f.joinsOnlyWhenAsked()) addTerms(core, f.predicates());
+            Vocabulary wide = core.copy();
+            Map<String, Vocabulary> own = new LinkedHashMap<>();
+            for (FieldPredicates f : fields) if (f.joinsOnlyWhenAsked()) { addTerms(wide, f.predicates()); Vocabulary v = core.copy(); addTerms(v, f.predicates()); own.put(f.name(), v); }
+            kept = new PredicateVocabularies(core, wide, own);
+            synchronized (KEPT) { KEPT.put(sources, kept); }
+        }
+        Map<String, Vocabulary> own = new LinkedHashMap<>();
+        for (Map.Entry<String, Vocabulary> e : kept.own().entrySet()) own.put(e.getKey(), e.getValue().copyAsIs());
+        return new PredicateVocabularies(kept.core().copyAsIs(), kept.wide().copyAsIs(), own);
     }
 
     /**

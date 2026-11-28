@@ -148,6 +148,7 @@ public final class CareerProfile implements Profile {
                         CareerCut.set(store, s, f);
                     }
                     case "remake" -> CareerCut.make(store, s);
+                    case "town" -> CareerCut.answerTown(store, s, form.getOrDefault("town", ""), form.getOrDefault("country", ""));   // which of two towns of one name: the page sorts again with it at once (0.8.5)
                     case "watch" -> CareerWatch.set(store, s, "true".equals(form.getOrDefault("on", "")));
                     default -> { }
                 }
@@ -204,12 +205,15 @@ public final class CareerProfile implements Profile {
     @Override public String chatReply(LibraryStore store, Patrons.Patron patron, String chat, String line) throws IOException {
         if (line == null) return null;
         String l = line.strip();
-        if (!l.startsWith("/")) return CareerInterview.take(store, chat, l);   // a plain line: an answer, when this chat holds an interview
+        if (!l.startsWith("/")) {   // a plain line: an answer, when this chat holds an interview; or the word that says which of two towns of one name (0.8.5)
+            if (CareerInterview.holder(store, chat) == null && (patron.person() || Patrons.mayWrite(store, patron))) { String town = CareerCut.answerByWord(store, l); if (town != null) return town; }
+            return CareerInterview.take(store, chat, l);
+        }
         if (!(l.equals("/career") || l.startsWith("/career "))) return null;
         String rest = l.substring(7).strip();
         String[] head = rest.split("\\s+", 2);
         String verb = head[0], tail = head.length > 1 ? head[1].strip() : "";
-        boolean writes = !List.of("read", "evidence", "openings", "companies", "").contains(verb) && !((verb.equals("company") || verb.equals("keep-out") || verb.equals("cut") || verb.equals("watch")) && tail.isEmpty());
+        boolean writes = !List.of("read", "evidence", "openings", "companies", "").contains(verb) && !((verb.equals("company") || verb.equals("keep-out") || verb.equals("cut") || verb.equals("watch") || verb.equals("town")) && tail.isEmpty());
         if (writes && !patron.person() && !Patrons.mayWrite(store, patron)) return "That changes the record, so it is for those who may write to this library. /career read shows it.";
         try {
             switch (verb) {
@@ -295,13 +299,20 @@ public final class CareerProfile implements Profile {
                 }
                 case "cut" -> {
                     Career.Seeker s = who(store, ""); if (s == null) return nobody(store, "");
-                    if (tail.isEmpty()) { CareerCut.Cut c = CareerCut.kept(store, s); return c == null ? "There is no cut yet: the first search makes it from what you decided." : "The cut: " + CareerCut.summary(c) + "." + (CareerCut.hides(c).isEmpty() ? "" : " " + CareerCut.hides(c)) + "\nTo change it, type /career cut, then search-titles, also-titles, titles, titles-also, titles-not, areas, places, remote, remote-where, prefer-titles or prefer-places, then the words separated by commas. /career cut again has the library make it again from what you want."; }
-                    if (tail.equals("again")) return "The cut, made again from what you want: " + CareerCut.summary(CareerCut.make(store, s)) + ".";
+                    if (tail.isEmpty()) { CareerCut.Cut c = CareerCut.withRemoteHome(store, s, CareerCut.kept(store, s)); return c == null ? "There is no cut yet: the first search makes it from what you decided." : "The cut: " + CareerCut.summary(c) + "." + (CareerCut.townAsked(c, "/career").isEmpty() ? "" : " " + CareerCut.townAsked(c, "/career")) + (CareerCut.hides(c).isEmpty() ? "" : " " + CareerCut.hides(c)) + (CareerCut.remoteAssumed(c, "/career").isEmpty() ? "" : " " + CareerCut.remoteAssumed(c, "/career")) + "\nTo change it, type /career cut, then search-titles, also-titles, titles, titles-also, titles-not, areas, places, remote, remote-where, prefer-titles or prefer-places, then the words separated by commas. /career cut again has the library make it again from what you want."; }
+                    if (tail.equals("again")) { CareerCut.Cut again = CareerCut.withRemoteHome(store, s, CareerCut.make(store, s)); return "The cut, made again from what you want: " + CareerCut.summary(again) + "." + (CareerCut.townAsked(again, "/career").isEmpty() ? "" : " " + CareerCut.townAsked(again, "/career")) + (CareerCut.remoteAssumed(again, "/career").isEmpty() ? "" : " " + CareerCut.remoteAssumed(again, "/career")); }
                     String[] w = tail.split("\\s+", 2);
                     String field = w[0].replace('-', '_');
                     if (!List.of("search_titles", "also_titles", "titles", "titles_also", "titles_not", "areas", "places", "remote", "remote_where", "max_people", "min_people", "prefer_titles", "prefer_places").contains(field)) return "The cut's parts are search-titles, also-titles, titles, titles-also, titles-not, areas, places, remote, max-people, min-people, remote-where, prefer-titles and prefer-places.";
                     CareerCut.Setting set = CareerCut.setting(store, s, Map.of(field, w.length > 1 ? w[1] : ""));
-                    return "The cut, as you set it: " + CareerCut.summary(set.cut()) + "." + (set.said().isEmpty() ? "" : " " + set.said());
+                    CareerCut.Cut judged = CareerCut.withRemoteHome(store, s, set.cut());
+                    return "The cut, as you set it: " + CareerCut.summary(judged) + "." + (CareerCut.townAsked(judged, "/career").isEmpty() ? "" : " " + CareerCut.townAsked(judged, "/career")) + (set.said().isEmpty() ? "" : " " + set.said()) + (CareerCut.remoteAssumed(judged, "/career").isEmpty() ? "" : " " + CareerCut.remoteAssumed(judged, "/career"));
+                }
+                case "town" -> {   // which of two towns of one name: /career town Spain, or /career town Valencia, Spain (0.8.5)
+                    Career.Seeker s = who(store, ""); if (s == null) return nobody(store, "");
+                    if (tail.isEmpty()) { String asked = CareerCut.townAsked(CareerCut.kept(store, s), "/career"); return asked.isEmpty() ? "There is no town to say which of: the filter has placed every town it holds." : asked; }
+                    int comma = tail.lastIndexOf(',');
+                    return CareerCut.answerTown(store, s, comma > 0 ? tail.substring(0, comma).strip() : "", comma > 0 ? tail.substring(comma + 1).strip() : tail, "/career");
                 }
                 case "want" -> {
                     String[] p = tail.split("\\s+");
@@ -311,7 +322,7 @@ public final class CareerProfile implements Profile {
                     String dim = String.join(" ", Arrays.copyOfRange(p, 0, at)), want = String.join(" ", Arrays.copyOfRange(p, at + 1, p.length));
                     return "Saved. " + Career.line(Career.setWant(store, s, dim, p[at], want));
                 }
-                default -> { return "That is not one of the career commands. They are: /career provide, to hand over a resume, a LinkedIn file or words about what you want; /career reading, to have the library write its reading of your working life; /career read, to show the reading and what you want; /career interview, to answer the reading's questions one at a time; /career answers, to have the library read your answers again for what they settle; /career company, to have the search look at a company; /career keep-out, to keep a company, an industry or a condition out of it; /career search, to look for openings and gather the companies of your place; /career companies, to read the companies of your place against what you want; /career openings, to read what the search found; /career like and /career pass, to say what you think of an opening; /career keep and /career drop, for a company on the list; /career card and /career dossier, to have the library research a company, briefly or in full; /career cut, to see or change which openings pass; /career more, to have the library read more of them; /career watch on, to have the library look every night; /career wants, to draft what you want again; /career want, to set one topic yourself; /career evidence, to list the facts the reading rests on."; }
+                default -> { return "That is not one of the career commands. They are: /career provide, to hand over a resume, a LinkedIn file or words about what you want; /career reading, to have the library write its reading of your working life; /career read, to show the reading and what you want; /career interview, to answer the reading's questions one at a time; /career answers, to have the library read your answers again for what they settle; /career company, to have the search look at a company; /career keep-out, to keep a company, an industry or a condition out of it; /career search, to look for openings and gather the companies of your place; /career companies, to read the companies of your place against what you want; /career openings, to read what the search found; /career like and /career pass, to say what you think of an opening; /career keep and /career drop, for a company on the list; /career card and /career dossier, to have the library research a company, briefly or in full; /career cut, to see or change which openings pass; /career town, to say which of two towns of one name you mean when the library asks; /career more, to have the library read more of them; /career watch on, to have the library look every night; /career wants, to draft what you want again; /career want, to set one topic yourself; /career evidence, to list the facts the reading rests on."; }
             }
         } catch (IllegalArgumentException e) { return e.getMessage(); }
     }

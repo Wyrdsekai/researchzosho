@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -60,7 +61,7 @@ final class CareerSystems {
     static final String UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     static final Pattern WORKDAY = Pattern.compile("(?i)https?://([a-z0-9-]+)\\.(wd\\d+)\\.myworkdayjobs\\.com/(?:[a-z]{2}-[a-z]{2}/)?([^/?#]+)/(?:job|details)/([^?#]+)");
     static final Pattern SMARTRECRUITERS = Pattern.compile("(?i)https?://jobs\\.smartrecruiters\\.com/([^/?#]+)/(\\d{6,})[^/?#]*");
-    static final Pattern TEAMTAILOR = Pattern.compile("(?i)https?://([a-z0-9-]+)\\.teamtailor\\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?jobs/(\\d+)");
+    static final Pattern TEAMTAILOR = Pattern.compile("(?i)https?://([a-z0-9-]+(?:\\.[a-z]{2})?)\\.teamtailor\\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?jobs/(\\d+)");
     static final Pattern RIPPLING = Pattern.compile("(?i)https?://ats\\.rippling\\.com/(?:[a-z]{2}-[a-z]{2}/)?([^/?#]+)/jobs/(" + UUID + ")");
     static final Pattern PAYLOCITY = Pattern.compile("(?i)https?://recruiting\\.paylocity\\.com/recruiting/jobs/details/(\\d+)");
     static final Pattern PAYLOCITY_LIST = Pattern.compile("(?i)/recruiting/jobs/all/(" + UUID + ")");
@@ -114,7 +115,7 @@ final class CareerSystems {
                     if (note.isEmpty() && listed > got.size()) note = "Its SmartRecruiters careers page counts " + listed + " openings and shows " + got.size() + "; the library read those shown.";
                     int asked = 0;
                     for (Opening o : got.values()) {   // the page shows no day, and its place only as the board chose to group it: each posting says both
-                        if (asked < SMARTRECRUITERS_POSTINGS_MAX && CareerSources.worthReading(o.title(), o.location(), words)) {
+                        if (asked < SMARTRECRUITERS_POSTINGS_MAX && CareerSources.worthReading(o.title(), o.location(), o.remote(), words)) {
                             asked++;
                             Page at = CareerSources.page(o.url(), JSON);
                             if (at != null && (at.status() == 404 || at.status() == 410)) continue;   // the page still lists it; its own address says it is gone
@@ -322,7 +323,7 @@ final class CareerSystems {
                 if (p.status() != 200) return new Posting(f, null, null);   // a refusal (a 403 without S22, a tenant that does not let its records be read) says nothing of the posting (0.8.4)
                 JsonNode j = json(p.body()), info = j == null ? null : j.path("jobPostingInfo");
                 if (info == null || info.path("title").asText("").isBlank()) return new Posting(f, null, null);
-                String loc = workdayPlace(info), where = info.path("remoteType").asText(""), org = organisation(j.path("hiringOrganization").path("name").asText(""));
+                String loc = workdayPlace(info), where = info.path("remoteType").asText(""), org = organisation(j.path("hiringOrganization").path("name").asText(""), tenant);
                 Opening o = CareerSources.opening(org.isEmpty() ? nameOf(tenant) : org, info.path("title").asText(""), loc, CareerSources.remote(loc) || workdayRemote(info),
                         url, CareerSources.day(info.path("startDate").asText("")), "", f.label(),
                         CareerSources.plain(info.path("jobDescription").asText("")) + (where.isBlank() ? "" : "\nWorkplace: " + where), "", "");
@@ -432,10 +433,14 @@ final class CareerSystems {
      * other address, or when the answer did not say: the employer's list, read now, decides then.
      */
     static Boolean listedAt(String url) {
-        if (url == null) return null;
-        if (!(WORKDAY.matcher(url).find() || SMARTRECRUITERS.matcher(url).find() || RIPPLING.matcher(url).find() || BAMBOOHR.matcher(url).find() || LEVER_EU.matcher(url).find())) return null;
+        if (!ownAnswer(url)) return null;
         Posting p = postingAt(url);
         return p == null ? null : p.listed();
+    }
+
+    /** Whether a posting's address is one whose system answers for that one posting ({@link #listedAt}): Workday, SmartRecruiters, Rippling, BambooHR, Lever's European service. */
+    static boolean ownAnswer(String url) {
+        return url != null && (WORKDAY.matcher(url).find() || SMARTRECRUITERS.matcher(url).find() || RIPPLING.matcher(url).find() || BAMBOOHR.matcher(url).find() || LEVER_EU.matcher(url).find());
     }
 
     /** A board's feed for a posting address that names none: Workable's short address, by where it leads; a Paylocity posting, by the list its page links. */
@@ -458,6 +463,7 @@ final class CareerSystems {
                 case "paylocity" -> { JsonNode d = pageData(CareerSources.body("https://recruiting.paylocity.com/recruiting/jobs/All/" + f.token(), HTML)); yield d == null ? "" : d.path("ModuleTitle").asText("").strip(); }
                 case "smartrecruiters" -> name(CareerSources.body("https://careers.smartrecruiters.com/" + f.token(), HTML), "(?is)<title>\\s*Careers at (.+?)\\s*</title>");
                 case "jazzhr" -> CareerSources.unescape(name(CareerSources.body("https://" + f.token() + ".applytojob.com/apply", HTML), "(?is)<title>\\s*(.+?)\\s+-\\s+Career Page\\s*</title>"));
+                case "ashby" -> identifier(f.token()) ? ashbyOrganization(CareerSources.body("https://jobs.ashbyhq.com/" + f.token(), HTML)) : "";   // a board addressed by its identifier: its page names the organisation (0.8.5)
                 default -> "";
             };
         } catch (Exception e) { return ""; }
@@ -552,16 +558,16 @@ final class CareerSystems {
      * The places of a Workday list row that lists several, from its record: {places, "remote" or ""}; {"gone", ""} when the record says the
      * posting was taken down; null when the record could not be read.
      */
-    static String[] workdayPlaces(String recordUrl) {
+    static String[] workdayPlaces(String recordUrl, String tenant) {
         Page p = workdayRecord(recordUrl);
         if (p == null) return null;
-        if (workdayGone(p)) return new String[]{"gone", ""};
+        if (workdayGone(p)) return new String[]{"gone", "", "", ""};
         if (p.status() != 200) return null;   // refused: the row keeps what the list gave, its first place and how many more
         JsonNode j = json(p.body()), info = j == null ? null : j.path("jobPostingInfo");
         if (info == null || info.path("title").asText("").isBlank()) return null;
-        if (!info.path("posted").asBoolean(true)) return new String[]{"gone", ""};
-        String places = workdayPlace(info);
-        return places.isEmpty() ? null : new String[]{places, workdayRemote(info) ? "remote" : ""};
+        if (!info.path("posted").asBoolean(true)) return new String[]{"gone", "", "", ""};
+        return new String[]{workdayPlace(info), workdayRemote(info) ? "remote" : "", CareerSources.day(info.path("startDate").asText("")),
+                organisation(j.path("hiringOrganization").path("name").asText(""), tenant)};   // its places, remote, the day it was posted, and the employer it names (0.8.5)
     }
 
     /**
@@ -583,13 +589,89 @@ final class CareerSystems {
         String tenant = m.group(1).toLowerCase(Locale.ROOT), wd = m.group(2).toLowerCase(Locale.ROOT);
         Page p = workdayRecord("https://" + tenant + "." + wd + ".myworkdayjobs.com/wday/cxs/" + tenant + "/" + m.group(3) + "/job/" + m.group(4));
         JsonNode j = p == null || p.status() != 200 ? null : json(p.body());
-        return j == null ? "" : organisation(j.path("hiringOrganization").path("name").asText(""));
+        return j == null ? "" : organisation(j.path("hiringOrganization").path("name").asText(""), tenant);
     }
 
-    /** An organisation's name as a record gives it, without the internal code some employers put first: "0101 The Huntington National Bank", "LE043 Quality Technology Services, LLC". */
-    static String organisation(String name) {
-        return (name == null ? "" : name).strip().replaceFirst("^(?:[A-Za-z]{1,4})?\\d{2,6}\\s+", "").strip();
+    /**
+     * A first word that may be an employer's internal code: digits, with a few letters before or after and hyphens or dots between, two
+     * digits at least: "0101", "LE043", "591x", "95-2566122" (a tax number). "3M" and "1st" are names.
+     */
+    static final Pattern CODE_FIRST = Pattern.compile("^([A-Za-z]{0,4}\\d[\\d./-]*\\d[A-Za-z]{0,2})(?:\\s+[-–:|]\\s+|\\s+)(?=\\S*\\p{L})");   // "US05 - CSG Systems US" too (0.8.5)
+
+    /**
+     * An organisation's name as a Workday record gives it, without the internal code some employers put first: "0101 The Huntington National
+     * Bank", "LE043 Quality Technology Services, LLC", "95-2566122 First American Title Insurance Co", "591x Varian Medical Systems, Inc."
+     * (0.8.5: the last two kept their codes). The first word goes when it is shaped as a code ({@link #CODE_FIRST}) and the employer's own
+     * site name in Workday's addresses ({@code tenant}) does not hold it: "10x Genomics" at 10xgenomics keeps its name.
+     */
+    static String organisation(String name, String tenant) {
+        String n = (name == null ? "" : name).strip();
+        Matcher m = CODE_FIRST.matcher(n);
+        if (!m.find()) return inCountry(withoutCapitalCode(n, tenant), tenant);
+        String t = CareerSearch.key(tenant == null ? "" : tenant), code = CareerSearch.key(m.group(1));
+        return !t.isEmpty() && !code.isEmpty() && t.contains(code) ? n : inCountry(n.substring(m.end()).strip(), tenant);
     }
+
+    /**
+     * A name without the capital code an employer puts first (0.8.5): "KDS Kestrel's, Inc." at kestrels, "AB3 Northmere Life ...", "RIH Redwater
+     * Island Hospital", "IA_MOQ01 Gennard Health System". The first word goes when it is capitals, digits and underscores only, the board's
+     * own name in its address does not hold it, and it holds a digit or an underscore, or the words after it begin with the board's own name,
+     * or it abbreviates the words after it. A capital name stays: "ORBIX USA" at orbix, "CSTQ Insurance Services", "TELVA Health". Read on
+     * the lists of 137 boards and on 21 records of 2026-11-27: a board gives every posting one coded name, or each entity its own code.
+     */
+    static String withoutCapitalCode(String name, String tenant) {
+        String[] w = name.strip().split("\\s+", 2);
+        if (w.length < 2 || w[0].length() < 2 || !w[0].matches("[\\p{Lu}\\d_]+") || !w[0].matches(".*\\p{Lu}.*")) return name.strip();
+        String t = CareerSearch.key(tenant == null ? "" : tenant), code = CareerSearch.key(w[0]), rest = w[1].strip();
+        if (!t.isEmpty() && t.contains(code)) return name.strip();   // the board's own name, in capitals
+        boolean shaped = w[0].matches(".*[\\d_].*");
+        boolean board = false;
+        StringBuilder run = new StringBuilder();
+        for (String x : rest.split("\\s+")) { run.append(x); if (CareerSearch.key(run.toString()).equals(t)) { board = !t.isEmpty(); break; } if (CareerSearch.key(run.toString()).length() >= t.length()) break; }
+        return shaped || board || abbreviates(w[0], rest) ? rest : name.strip();
+    }
+
+    /** Whether a capital word abbreviates the words after it: its first letter begins them, and its letters are in them in order ("RIH", "Redwater Island Hospital"). */
+    static boolean abbreviates(String word, String words) {
+        String a = word.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}]", ""), b = words.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}]", "");
+        if (a.length() < 2 || b.isEmpty() || a.charAt(0) != b.charAt(0)) return false;
+        int at = 0;
+        for (char c : a.toCharArray()) { at = b.indexOf(c, at); if (at < 0) return false; at++; }
+        return true;
+    }
+
+    /**
+     * The employer of an organisation named as its entity in a country (0.8.5): the words at the front of the name that spell the board's
+     * own name in its address, when the words after them begin with a country or a region. "Acme Devices Turkey Mikroelektronik ...
+     * Limited Sirketi" at the board "acmedevices" is Acme Devices, "Acme UK Limited" at "acme" is Acme; a posting's employer is its
+     * board's, and one posting's legal entity named every opening of a board in the measurement of 2026-11-27. Any other name as it is.
+     */
+    static String inCountry(String name, String tenant) {
+        String t = CareerSearch.key(tenant == null ? "" : tenant);
+        String[] w = name == null ? new String[0] : name.strip().split("\\s+");
+        if (t.isEmpty() || w.length < 2) return name == null ? "" : name.strip();
+        StringBuilder run = new StringBuilder();
+        for (int i = 0; i < w.length - 1; i++) {
+            run.append(i == 0 ? "" : " ").append(w[i]);
+            if (!CareerSearch.key(run.toString()).equals(t)) continue;
+            String rest = String.join(" ", List.of(w).subList(i + 1, w.length)).replaceFirst("^[(\\[]\\s*", "");
+            return countryFirst(rest) ? run.toString().replaceAll("[,;:\\s-]+$", "") : name.strip();
+        }
+        return name.strip();
+    }
+
+    /** Whether a text begins with a country's or a region's name, as an entity's name gives it: "Turkey Mikroelektronik", "UK Limited", "Asia-Pacific PTE LTD". */
+    static boolean countryFirst(String text) {
+        String[] w = text.split("[\\s,()]+");
+        for (int n = Math.min(3, w.length); n >= 1; n--) {
+            String head = String.join(" ", List.of(w).subList(0, n));
+            if (COUNTRY_WORDS.contains(head.toLowerCase(Locale.ROOT)) || CareerCut.countryNamed(head).equals(head) || CareerCut.REGIONS.matcher(head).matches()) return true;
+        }
+        return false;
+    }
+
+    /** The short and the older English names of countries an entity's name gives that Java's names do not: UK, USA, US, Turkey. */
+    private static final Set<String> COUNTRY_WORDS = Set.of("uk", "usa", "us", "u.s.", "u.s.a.", "turkey", "czech republic");
 
     // ---------------------------------------------------------------- a system's own boards
 
@@ -610,10 +692,38 @@ final class CareerSystems {
 
     static String ownBoardNote(Feed f) { return "This board is " + f.system() + "'s own demonstration board, not an employer's, so its openings are not read."; }
 
-    /** An employer's name from its name in a system's addresses, when nothing better is said: proximo is Proximo; a numbered tail dropped. */
+    /**
+     * An employer's name from its name in a system's addresses, when nothing better is said: proximo is Proximo; a numbered tail dropped.
+     * An address that holds an identifier in place of a name gives none (0.8.5).
+     */
     static String nameOf(String token) {
-        String t = (token == null ? "" : token).replaceFirst("-\\d{6,}$", "").replace('-', ' ').replace('_', ' ').strip();
+        String raw = CareerSources.decoded(token == null ? "" : token);
+        if (identifier(raw.split("[./]")[0])) return "";
+        String t = raw.replaceFirst("-\\d{6,}$", "").replace('-', ' ').replace('_', ' ').strip();
         return t.isEmpty() ? "" : Character.toUpperCase(t.charAt(0)) + t.substring(1);
+    }
+
+    /**
+     * Whether a part of a board's address is an identifier, never a name (0.8.5): a UUID, a long hexadecimal code with a digit in it, a long
+     * number. A board on Ashby may be addressed by one ("jobs.ashbyhq.com/f3e1d2c4-a5b6-…"), and Paylocity's always are; an employer was shown
+     * as "F3e1d2c4 a5b6 4c7d 8e9f 0a1b2c3d4e5f".
+     */
+    static boolean identifier(String part) {
+        String p = part == null ? "" : part.strip().toLowerCase(Locale.ROOT);
+        if (p.matches("[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}")) return true;
+        String bare = p.replaceAll("[-_]", "");
+        return bare.matches("\\d{5,}") || bare.length() >= 12 && bare.matches("[0-9a-f]+") && bare.matches(".*\\d.*");
+    }
+
+    /** Whether a name was made from such an identifier, as earlier versions made one: "F3e1d2c4 a5b6 4c7d 8e9f 0a1b2c3d4e5f". */
+    static boolean identifierName(String name) { String n = name == null ? "" : name.strip(); return !n.isEmpty() && identifier(n.replace(' ', '-')); }
+
+    /** The organisation's name an Ashby board's page gives, from the data the page carries ("organization": {"name": …}); "" when it gives none. */
+    static String ashbyOrganization(String html) {
+        if (html == null) return "";
+        Matcher m = Pattern.compile("\"organization\"\\s*:\\s*\\{[^{}]*?\"name\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").matcher(html);
+        if (!m.find()) return "";
+        try { return M.readTree("\"" + m.group(1) + "\"").asText("").strip(); } catch (Exception e) { return ""; }
     }
 
     static JsonNode json(String body) {

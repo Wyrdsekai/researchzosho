@@ -133,9 +133,10 @@ search service on your machine is the fallback. `researchzosho search status` sa
 The career search sends out the words it searches for and nothing else about the person: the titles of the role and the
 field they want, their place, and the names of the employers it looks at, to the search service and to the registers and
 hiring systems it reads. Their name, their working life and what they wrote stay in the library. With an Exa key set, a
-career search also asks Exa up to `career_exa` times (3 unless set; the nightly watch never does), each time with a
-description made from one title and the place ("Job posting for a Security Engineer in Columbus, Ohio, or remote"), the
-hosts of the hiring systems the library reads, and a date thirty days back. A page Exa names is a page from outside like any
+career search also asks Exa up to `career_exa` times (4 unless set; the nightly watch never does), each time with a
+description made from one title and the place ("Security Engineer job posting in Columbus, Ohio", and for a person who takes
+on site or remote also "Security Engineer job posting, fully remote, open to candidates in United States"), the hosts of the hiring
+systems the library reads, a date thirty days back, and how many postings it wants (25). A page Exa names is a page from outside like any
 other: one on the site list or your refused list is dropped, and an employer joins the list only when its own board, read
 by the library, still lists the posting.
 

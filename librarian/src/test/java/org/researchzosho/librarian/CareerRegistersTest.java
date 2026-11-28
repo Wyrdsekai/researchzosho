@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -275,5 +276,55 @@ class CareerRegistersTest {
         // words are matched as words: a wine bar is a restaurant kind, a barrister is not
         assertEquals(List.of("restaurant"), CareerRegisters.kindsIn("a wine bar in town")); assertEquals(List.of(), CareerRegisters.kindsIn("a barrister's chambers or an innovative company"));
         assertEquals(List.of("law office", "public office"), CareerRegisters.kindsIn("a law firm or the county court"));
+    }
+
+    /**
+     * The map's servers get a minute in all for one read (0.8.5): each server what is left of it, then none; the kinds read in time keep
+     * their employers and the search's summary says it went on without the map. A search waited nine minutes on them on 2026-11-27, 240 s
+     * for each server in turn. The clock is the test's own: nothing waits.
+     */
+    @Test void theMapsServersGetAMinuteInAllAndTheSearchGoesOnWithoutThemAndSaysSo(@TempDir Path tmp) throws Exception {
+        LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
+        Career.Seeker s = CareerInterviewTest.seeker(store, tmp);
+        long[] now = {0};
+        List<Long> given = new ArrayList<>();
+        LongSupplier clockWas = CareerRegisters.MAP_CLOCK;
+        CareerRegisters.MAP_CLOCK = () -> now[0];
+        try {
+            long[] takes = {25_000};
+            CareerRegisters.OVERPASS = (u, q) -> {   // a server that answers the restaurants at once and takes its time over the rest, then gives up
+                long w = CareerRegisters.overpassWithin(); given.add(w); overpass.add(u);
+                if (q.contains("restaurant") && takes[0] < 0) return OSM_PAGE;
+                now[0] += Math.min(Math.abs(takes[0]), w); CareerRegisters.why("no answer within " + w / 1000 + " s from " + CareerSources.host(u)); return null;
+            };
+            CareerFind.SAID.remove();
+            CareerTargets.Found f = CareerRegisters.readInstitutions(store, s, "Pune", "", List.of("restaurant", "hotel"), "chef", 10, null);
+            assertEquals(List.of(60_000L, 35_000L, 10_000L), given, "each server is given what is left of the minute, and none after it");
+            assertTrue(f.employers().isEmpty() && f.notes().stream().anyMatch(n -> n.contains("did not answer (the map's servers did not answer within a minute for restaurants, cafés and bars")), f.notes().toString());
+            assertEquals(List.of(CareerRegisters.MAP_LATE_SAID), CareerFind.SAID.get(), "the search's summary says it once");
+
+            CareerFind.SAID.remove(); given.clear(); takes[0] = -25_000;   // the restaurants answer at once, the hotels take the minute
+            f = CareerRegisters.readInstitutions(store, s, "Pune", "", List.of("restaurant", "hotel"), "chef", 10, null);
+            assertTrue(f.employers().containsKey("Asia Kitchen"), "what the map gave in time is kept: " + f.employers().keySet());
+            assertTrue(f.notes().stream().anyMatch(n -> n.contains("4 of 4 named restaurants, cafés and bars on the map; the map's servers did not answer within a minute for hotels and hostels")), f.notes().toString());
+            assertEquals(List.of(CareerRegisters.MAP_LATE_SAID), CareerFind.SAID.get());
+            assertEquals(List.of(60_000L, 60_000L, 35_000L, 10_000L), given);
+
+            CareerFind.SAID.remove(); given.clear(); overpass.clear(); takes[0] = 13_000;   // four servers turn it away, 13 s each: 8 s are left, no room for the pause and a fifth
+            CareerRegisters.OVERPASS = (u, q) -> { given.add(CareerRegisters.overpassWithin()); overpass.add(u); now[0] += takes[0]; CareerRegisters.why("HTTP 504 from " + CareerSources.host(u)); return null; };
+            f = CareerRegisters.readInstitutions(store, s, "Bangalore", "", List.of("hotel"), "chef", 10, null);
+            assertEquals(4, overpass.size(), "the official pair is not asked again when the minute leaves no room for the pause: " + overpass);
+            assertTrue(f.notes().stream().anyMatch(n -> n.contains("did not answer (the map did not answer for hotel in Bangalore: HTTP 504")), "turned away within the minute: said as before, " + f.notes());
+            assertTrue(CareerFind.SAID.get().isEmpty(), "not late: nothing in the summary");
+
+            CareerRegisters.MAP_LATE.set(true);   // a flag left from an earlier read says nothing of this one
+            CareerRegisters.OVERPASS = (u, q) -> OSM_PAGE;
+            CareerRegisters.readInstitutions(store, s, "Mumbai", "", List.of("restaurant"), "chef", 10, null);
+            assertTrue(CareerFind.SAID.get().isEmpty(), CareerFind.SAID.get().toString());
+            assertEquals(240_000L, CareerRegisters.overpassWithin(), "outside a read a server is given 240 s, as before");
+            CareerRegisters.OVERPASS_WITHIN.set(500_000L);
+            assertEquals(240_000L, CareerRegisters.overpassWithin(), "and never more within one");
+            CareerRegisters.OVERPASS_WITHIN.remove();
+        } finally { CareerRegisters.MAP_CLOCK = clockWas; CareerFind.SAID.remove(); CareerRegisters.MAP_LATE.remove(); }
     }
 }

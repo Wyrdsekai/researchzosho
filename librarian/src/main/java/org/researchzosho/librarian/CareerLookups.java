@@ -162,29 +162,89 @@ public final class CareerLookups {
     private static List<Hit> orNone(List<Hit> hits) { return hits == null ? List.of() : hits; }
 
     /**
-     * A search's searches in one sentence for the person, as its summary and its log end: how many, through which engine, how many
-     * paid against the most a search pays for, and what looking the employers up took.
+     * What a search spent on web searches, for its record (0.8.5), from its own count and its look-ups': {@code searches} every web
+     * search, {@code paid_searches} those through a paid place, {@code paid_most} the most it may pay for, {@code paid} and {@code free}
+     * the searches by the engine that answered, {@code dollars} what a place that names its price said they cost (Exa does), and
+     * {@code lookups}: the look-ups' web searches ({@code searches}, {@code paid}, {@code paid_most}), those answered by what the library
+     * kept ({@code known}), and those not made for want of a paid look-up ({@code left}). The summary's closing line and the search's
+     * report are both read from it.
      */
-    public static String line(SearchTally.Work w, Run r) {
-        Map<String, Integer> by = w.calls();
-        int all = 0;
-        for (int n : by.values()) all += n;
-        List<String> engines = new ArrayList<>();
-        for (Map.Entry<String, Integer> e : by.entrySet()) engines.add(e.getKey() + " " + e.getValue());
-        StringBuilder b = new StringBuilder("Web searches this time: ").append(all == 0 ? "none" : all + ", " + w.paid() + " of them paid (" + String.join(", ", engines) + ")");
-        b.append("; a career search pays for at most ").append(w.paidMost()).append('.');
+    public static ObjectNode record(SearchTally.Work w, Run r) {
+        ObjectNode o = M.createObjectNode();
+        Map<String, Integer> all = w.calls(), paid = w.paidCalls();
+        int searches = 0, paidSearches = 0;
+        ObjectNode byPaid = M.createObjectNode(), byFree = M.createObjectNode();
+        for (Map.Entry<String, Integer> e : all.entrySet()) {
+            int p = Math.min(e.getValue(), paid.getOrDefault(e.getKey(), 0));
+            searches += e.getValue(); paidSearches += p;
+            if (p > 0) byPaid.put(e.getKey(), p);
+            if (e.getValue() > p) byFree.put(e.getKey(), e.getValue() - p);
+        }
+        o.put("searches", searches).put("paid_searches", paidSearches).put("paid_most", w.paidMost());
+        o.set("paid", byPaid); o.set("free", byFree);
+        ObjectNode dollars = o.putObject("dollars");
+        for (Map.Entry<String, Double> e : w.dollars().entrySet()) dollars.put(e.getKey(), Math.round(e.getValue() * 1_000_000d) / 1_000_000d);
         if (r != null) {
             int looked = 0;
             for (int n : r.calls().values()) looked += n;
-            if (looked > 0 || r.kept() > 0) {
-                b.append(" Looking up the employers took ").append(looked == 0 ? "no search" : looked + (looked == 1 ? " search, " : " searches, ") + r.paid() + " paid (at most " + PAID_MOST + ")");
-                if (r.kept() > 0) b.append(looked == 0 ? ": " : ", and ").append("what the library already knew of the employers answered ").append(r.kept()).append(r.kept() == 1 ? " look-up" : " look-ups");
-                b.append('.');
-            }
-            if (r.waiting() > 0) b.append(' ').append(r.waiting()).append(r.waiting() == 1 ? " look-up was" : " look-ups were").append(" not made, since the paid ones were used and no free search engine answered; the next search makes them.");
-            if (r.paid() > 0 && by.getOrDefault("SearXNG", 0) == 0) b.append(" With a free search engine of the library's own (researchzosho search start), the look-ups cost nothing.");
+            o.putObject("lookups").put("searches", looked).put("paid", r.paid()).put("paid_most", PAID_MOST).put("known", r.kept()).put("left", r.waiting());
         }
+        return o;
+    }
+
+    /** A search's closing line for the person, from its own count and its look-ups': see {@link #line(JsonNode)}. */
+    public static String line(SearchTally.Work w, Run r) { return line(record(w, r)); }
+
+    /**
+     * The summary's closing line (0.8.5): what the search paid for, against the most it may pay for, and where the rest is; then, when
+     * some were, the look-ups not made, which the next search makes. The whole account is the search's report ({@link #reported}).
+     */
+    public static String line(JsonNode spent) {
+        int paid = spent.path("paid_searches").asInt(0), most = spent.path("paid_most").asInt(-1), left = spent.path("lookups").path("left").asInt(0);
+        StringBuilder b = new StringBuilder(paid == 0 ? "This search paid for no web search"
+                : "This search paid for " + paid + (paid == 1 ? " web search" : " web searches") + (most >= 0 ? " (it can pay for " + most + " at most)" : ""));
+        b.append("; the detail is on the Career page, under Searches.");
+        if (left > 0) b.append(' ').append(left).append(left == 1 ? " look-up was" : " look-ups were").append(" not made, since the paid ones were used and no free search engine answered; the next search makes ")
+                .append(left == 1 ? "it." : "them.");
         return b.toString();
+    }
+
+    /**
+     * A search's web searches as its report says them (0.8.5), from its record: every one by the engine that answered, paid and free,
+     * against the most it may pay for; what a place that names its price said they cost; the look-ups of employers made, answered by
+     * what the library already knew, and left for the next search; and, when look-ups were paid for, that a free search engine of the
+     * library's own makes them cost nothing. Empty for a record that does not keep them (one written before 0.8.5).
+     */
+    public static List<String> reported(JsonNode spent) {
+        List<String> out = new ArrayList<>();
+        if (spent == null || !spent.isObject() || !spent.has("searches")) return out;
+        int all = spent.path("searches").asInt(0), paid = spent.path("paid_searches").asInt(0), most = spent.path("paid_most").asInt(-1);
+        String paidBy = engines(spent.path("paid")), freeBy = engines(spent.path("free"));
+        out.add((all == 0 ? "The search made no web search."
+                : "The search made " + all + (all == 1 ? " web search" : " web searches") + (paid == all ? ", " + (all == 1 ? "paid" : "all paid") + " (" + paidBy + ")."
+                        : paid == 0 ? ", " + (all == 1 ? "free" : "all free") + " (" + freeBy + ")." : ": " + paid + " paid (" + paidBy + ") and " + (all - paid) + " free (" + freeBy + ")."))
+                + (most >= 0 ? " It could pay for " + most + " at most." : ""));
+        for (Map.Entry<String, JsonNode> e : spent.path("dollars").properties()) {
+            int n = spent.path("paid").path(e.getKey()).asInt(0);
+            if (e.getValue().asDouble(0) > 0) out.add(e.getKey() + "'s " + (n == 1 ? "search" : n + " searches") + " cost " + SearchTally.money(e.getValue().asDouble()) + ".");
+        }
+        JsonNode l = spent.path("lookups");
+        if (l.isObject()) {
+            int looked = l.path("searches").asInt(0), lpaid = l.path("paid").asInt(0), known = l.path("known").asInt(0), left = l.path("left").asInt(0);
+            if (looked > 0 || known > 0) out.add("Looking up the employers (their careers pages, websites and sizes) took " + (looked == 0 ? "no search"
+                    : looked + " of these searches, " + lpaid + " paid (at most " + l.path("paid_most").asInt(PAID_MOST) + ")")
+                    + (known == 0 ? "" : (looked == 0 ? ": " : ", and ") + "what the library already knew of the employers answered " + known + (known == 1 ? " look-up" : " look-ups")) + ".");
+            if (left > 0) out.add(left + (left == 1 ? " look-up was" : " look-ups were") + " not made, since the paid ones were used and no free search engine answered; the next search makes " + (left == 1 ? "it." : "them."));
+            if (lpaid > 0 && !spent.path("free").has("SearXNG")) out.add("With a free search engine of the library's own (researchzosho search start), the look-ups cost nothing.");
+        }
+        return out;
+    }
+
+    /** Searches by engine as a person reads them: "Brave 8, Exa 2". */
+    private static String engines(JsonNode by) {
+        List<String> parts = new ArrayList<>();
+        for (Map.Entry<String, JsonNode> e : by.properties()) parts.add(e.getKey() + " " + e.getValue().asInt());
+        return String.join(", ", parts);
     }
 
     // ---------------------------------------------------------------- what is kept

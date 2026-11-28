@@ -85,7 +85,7 @@ final class Pages {
     static final List<String> PAGE_PATHS = List.of("/", Pages.LANG_PATH, "/keep", "/past", "/updates", "/connect", "/add", "/translate", "/search", "/ask", "/read",
             "/subjects", "/changes", "/questions", "/dossier", "/suggest", "/inbox", "/jobs", "/research", "/help", "/sources", "/login", "/login/code", "/login/oidc",
             "/login/oidc/callback", "/login/passkey", "/login/passkey/options", "/logout", "/join", "/account", "/account/passkey", "/account/passkey/options", "/explain",
-            "/download", Pages.FOUND_PATH, ImagesPage.PATH, "/map", "/chat", "/chat/runs", "/chat/live", "/remove", "/settings", "/owned",
+            "/download", Pages.FOUND_PATH, ImagesPage.PATH, "/map", "/chat", "/chat/runs", "/chat/live", "/remove", "/settings", "/owned", ReportsPage.PATH,
             SeeksPage.PATH, PerspectivesPage.PATH, SubmitPage.PATH, ForecastsPage.PATH, BridgesPage.PATH, LaunchPage.PATH, DbPage.PATH);
     /** The pages whose address goes on with a name: an entry, a run, an export, a kept picture. */
     static final List<String> PAGE_PREFIXES = List.of("/entry/", "/jobs/", "/exports/", "/images/");
@@ -134,6 +134,7 @@ final class Pages {
                 case "/connect" -> { if ("POST".equals(method)) redirect(x, connect(store, p, patron, q, form, true)); else send(x, 200, connect(store, p, patron, q, form, false)); }
                 case "/updates" -> { if ("POST".equals(method) && "seen".equals(form.get("op"))) { Patrons.check(store, patron, Patrons.Level.read); seenNow(store, patron); redirect(x, "/updates"); } else send(x, 200, updatesPage(store, p, patron)); }
                 case "/search" -> send(x, 200, search(store, p, patron, q));
+                case ReportsPage.PATH -> send(x, 200, page(store, patron, t("Reports"), ReportsPage.body(store, patron, q)));
                 case "/keep" -> {
                     if ("POST".equals(method) && form.getOrDefault("op", "").startsWith("mcp-")) {   // the section of other MCP servers: the keeper's, from this page alone
                         McpSetup.keeper(patron, true);
@@ -489,6 +490,8 @@ final class Pages {
             }
             b.append("</div>");
         }
+        int reportsHeld = c.path("investigation").asInt();   // the rows hold the 300 newest reports: the rest are on the Reports page (0.8.5)
+        if (reportsHeld > PAST_REPORTS) b.append("<p class=\"k\">").append(t("{0} older reports are on the {1} page.", reportsHeld - PAST_REPORTS, "<a href=\"" + ReportsPage.PATH + "\">" + t("Reports") + "</a>")).append("</p>");
         List<ObjectNode> open = p.frontierList(false);
         if (!open.isEmpty()) {
             b.append("<h2>").append(t("Open questions")).append(" <a class=\"k\" href=\"/questions\">").append(t("all {0}", open.size())).append("</a></h2><ul class=\"tight\">");
@@ -502,6 +505,9 @@ final class Pages {
          .append(t("To open the library in Obsidian or SoloMD, run {0} and open the folder {1} next to the library.", "<code>researchzosho vault</code>", "<code>" + esc(store.root().getFileName().toString()) + "-vault</code>")).append("</p>");
         return page(store, patron, t("Past"), b.toString());
     }
+
+    /** The most reports Past shows as rows, the newest. */
+    static final int PAST_REPORTS = 300;
 
     static String chip(String href, String label, int n, boolean on) { return "<a class=\"chip" + (on ? " on" : "") + "\" href=\"" + esc(href) + "\"><b>" + esc(label) + "</b> " + n + "</a>"; }
 
@@ -517,7 +523,8 @@ final class Pages {
             RunProgress.View v = RunProgress.of(Jobs.view(raw), now, typical);
             String title = runName(store, raw);
             String kind = reportKind(raw.path("args").path("field").asText(""));
-            String line = v.state().equals("running") ? t("Still being made: {0}, {1} in; the report fills as it goes.", esc(RunProgress.stageInSentence(raw.path("progress"))), esc(RunProgress.elapsed(v.elapsedSeconds())))
+            String waits = modelWaitSaid(raw);   // its model is away (0.8.5): said in place of its stage, running or in line
+            String line = !waits.isEmpty() ? esc(capital(waits)) + "." : v.state().equals("running") ? t("Still being made: {0}, {1} in; the report fills as it goes.", esc(RunProgress.stageInSentence(raw.path("progress"))), esc(RunProgress.elapsed(v.elapsedSeconds())))
                     : v.state().equals("queued") ? t("Waiting to start; the runs ahead of it go first.") : t("Waiting for your answer in the chat; with none, it starts as it was filed.");
             rows.add(new PastRow(kind, "/jobs/" + enc(v.id()), title, line, "being made", raw.path("started_at").asText(raw.path("queued_at").asText(""))));
         }
@@ -529,7 +536,7 @@ final class Pages {
             RunProgress.View v = RunProgress.of(view, now, typical);
             String title = runName(store, raw), again = " <a href=\"/research?q=" + enc(raw.path("args").path("question").asText("")) + "\">" + t("Ask again") + "</a>.", kind = reportKind(raw.path("args").path("field").asText(""));
             if (raw.path("declined").path("run").asBoolean(false)) rows.add(new PastRow(kind, "/jobs/" + enc(v.id()), title, t("Declined by the model: {0}", esc(Acquisitions.compress(raw.path("declined").path("statement").asText(""), 200))) + " " + t("Nothing filed.") + again, "declined", raw.path("ended_at").asText("")));
-            else if (v.state().equals("failed")) rows.add(new PastRow(kind, "/jobs/" + enc(v.id()), title, t("Failed after {0}: {1}", esc(RunProgress.elapsed(v.elapsedSeconds())), esc(Acquisitions.compress(raw.path("result").asText(""), 160))) + " " + t("Nothing filed.") + again, "failed", raw.path("ended_at").asText("")));
+            else if (v.state().equals("failed")) rows.add(new PastRow(kind, "/jobs/" + enc(v.id()), title, t("Failed after {0}: {1}", esc(RunProgress.elapsed(v.elapsedSeconds())), esc(Acquisitions.compress(raw.path("result").asText(""), 160))) + " " + t("Nothing filed.") + takeUpButton(view) + again, "failed", raw.path("ended_at").asText("")));
             else if (v.state().equals("stopped")) rows.add(new PastRow(kind, "/jobs/" + enc(v.id()), title, t("Stopped after {0}.", esc(RunProgress.elapsed(v.elapsedSeconds()))) + " " + t("Nothing filed.") + again, "stopped", raw.path("ended_at").asText("")));
         }
         // the ledger: the cite-check's counts, by the run
@@ -544,7 +551,7 @@ final class Pages {
         if (Files.isDirectory(store.investigationsDir())) try (var s = Files.list(store.investigationsDir())) { for (Path f : s.toList()) { String n = f.getFileName().toString(); if (n.endsWith(".md")) ids.add(n.substring(0, n.length() - 3)); } }
         ids.sort(Comparator.reverseOrder());
         String mine = ReadIn.of(store, patron);   // the language this person reads in: a row says what a report in another was written in
-        for (String id : ids.size() > 300 ? ids.subList(0, 300) : ids) {
+        for (String id : ids.size() > PAST_REPORTS ? ids.subList(0, PAST_REPORTS) : ids) {
             Investigation inv; try { inv = store.investigation(id); } catch (Exception e) { continue; }
             if (inv == null) continue;
             ObjectNode job = jobByReport.get(id); JsonNode led = job == null ? null : ledger.get(job.path("job_id").asText(""));
@@ -1283,31 +1290,119 @@ final class Pages {
         return page(store, patron, t("Suggested"), b.toString());
     }
 
-    private static String search(LibraryStore store, LibraryProtocol p, Patrons.Patron patron, Map<String, String> q) throws IOException {
+    /**
+     * A report's own find (0.8.5): a box for words, and with words the passages of the report as it is read here that hold them, in the
+     * order of the text, each under the heading of its section; the report follows whole below.
+     */
+    static String findInReport(String id, String body, String find, String in) {
+        StringBuilder b = new StringBuilder("<form class=\"inline\" method=\"get\" action=\"/entry/").append(enc(id)).append("\">")
+                .append(in.isEmpty() ? "" : "<input type=\"hidden\" name=\"in\" value=\"" + esc(in) + "\">")
+                .append("<input name=\"find\" value=\"").append(esc(find)).append("\" placeholder=\"").append(esc(t("Find in this report…"))).append("\" aria-label=\"").append(esc(t("Find in this report…"))).append("\"> <button>").append(t("Find")).append("</button></form>");
+        if (find.isEmpty()) return b.toString();
+        List<Passages.Passage> ps = Passages.inOrder(body, find, LibraryProtocol.FIND_MAX);
+        if (ps.isEmpty()) return b.append("<p class=\"k\">").append(t("Nothing in this report holds “{0}”.", esc(find))).append("</p>").toString();
+        b.append("<div class=\"found\"><p class=\"k\">").append(ps.size() == 1 ? t("1 passage holds “{0}”, in the order of the report:", esc(find)) : t("{0} passages hold “{1}”, in the order of the report:", ps.size(), esc(find))).append("</p>");
+        String last = null;
+        for (Passages.Passage pa : ps) {
+            if (!pa.section().equals(last)) b.append("<h3>").append(pa.section().isEmpty() ? esc(t("Before the first heading")) : esc(pa.section())).append("</h3>");
+            b.append("<p class=\"snip\">").append(esc(pa.text())).append("</p>");
+            last = pa.section();
+        }
+        return b.append("<p><a href=\"/entry/").append(enc(id)).append(in.isEmpty() ? "" : "?in=" + enc(in)).append("\">").append(t("The report without the find")).append("</a></p></div>").toString();
+    }
+
+    /** The kinds the Search page can keep to; "" is every kind, grouped. */
+    static final List<String> SEARCH_KINDS = List.of("", "report", "claim", "page", "article");
+
+    /** A kind of the Search page by its name on the page. */
+    static String searchKindName(String kind) {
+        return switch (kind) { case "report" -> t("Reports"); case "claim" -> t("Claims"); case "page" -> t("Saved pages"); case "article" -> t("Summaries"); default -> t("Everything"); };
+    }
+
+    /** The link under a group of the Search page to every hit of its kind. */
+    static String searchKindAll(String kind) {
+        return switch (kind) { case "report" -> t("All the reports that match"); case "claim" -> t("All the claims that match"); case "page" -> t("All the saved pages that match"); default -> t("All the summaries that match"); };
+    }
+
+    /**
+     * /search: kept to one kind when the page's choice names one, a list of 25 with More; without one (0.8.5) the reports that match, then
+     * the claims, the shelf articles and the saved pages, each under its heading in its own order with a link to all of that kind. Before,
+     * one list of every kind, where a report came below the pages it was written from.
+     */
+    static String search(LibraryStore store, LibraryProtocol p, Patrons.Patron patron, Map<String, String> q) throws IOException {
         String query = q.getOrDefault("q", "").strip();
         String subject = q.getOrDefault("subject", "").strip();
+        String kind = q.getOrDefault("kind", "").strip().toLowerCase(Locale.ROOT);
+        if (!SEARCH_KINDS.contains(kind)) kind = "";
         StringBuilder b = new StringBuilder();
         b.append("<form class=\"big\" action=\"/search\"><input name=\"q\" value=\"").append(esc(query)).append("\" placeholder=\"").append(esc(t("Words, a title, a name…"))).append("\">");
         if (!subject.isEmpty()) b.append("<input type=\"hidden\" name=\"subject\" value=\"").append(esc(subject)).append("\">");
-        b.append(" <button>").append(t("Search")).append("</button></form>");
+        b.append(" <select name=\"kind\" aria-label=\"").append(esc(t("What to search"))).append("\">");
+        for (String k : SEARCH_KINDS) b.append("<option value=\"").append(k).append("\"").append(k.equals(kind) ? " selected" : "").append(">").append(esc(searchKindName(k))).append("</option>");
+        b.append("</select> <button>").append(t("Search")).append("</button></form>");
         if (!subject.isEmpty()) b.append("<p class=\"k\">").append(t("in the subject {0}", "<b>" + esc(subject) + "</b>")).append(" <a href=\"/search?q=").append(enc(query)).append("\">(").append(t("everything")).append(")</a></p>");
         if (query.isEmpty() && subject.isEmpty()) return page(store, patron, t("Search"), b.toString());
-        ObjectNode a = args(patron);
-        a.put("query", query.isEmpty() ? subject.replace("--", " ") : query);
-        a.put("k", 25);
-        if (!subject.isEmpty()) a.put("subject", subject);
-        if (q.containsKey("cursor")) a.put("cursor", q.get("cursor"));
-        ObjectNode r = p.search(a);
-        if (!r.path("note").asText("").isEmpty()) b.append("<p class=\"k\">").append(esc(r.path("note").asText())).append("</p>");   // went by words this time: search by meaning is starting
-        if (r.path("hits").size() == 0) b.append("<p>").append(t("Nothing in the library matches these words.")).append(" <a href=\"/research?q=").append(enc(query)).append("\">").append(t("Research this question")).append("</a>.</p>");
-        else {
-            b.append("<ol class=\"hits\">");
-            for (JsonNode h : r.path("hits")) b.append("<li>").append(hitLine(h)).append("</li>");
-            b.append("</ol>");
-            if (r.hasNonNull("next_cursor")) b.append("<p><a href=\"/search?q=").append(enc(query)).append("&subject=").append(enc(subject)).append("&cursor=").append(enc(r.get("next_cursor").asText())).append("\">").append(t("More")).append("</a></p>");
+        String words = query.isEmpty() ? subject.replace("--", " ") : query;
+        if (!kind.isEmpty()) {
+            ObjectNode a = args(patron);
+            a.put("query", words); a.put("k", 25); a.put("kind", kind);
+            if (!subject.isEmpty()) a.put("subject", subject);
+            if (q.containsKey("cursor")) a.put("cursor", q.get("cursor"));
+            ObjectNode r = p.search(a);
+            if (!r.path("note").asText("").isEmpty()) b.append("<p class=\"k\">").append(esc(r.path("note").asText())).append("</p>");   // went by words this time: search by meaning is starting
+            if (!r.path("instead_said").asText("").isEmpty()) b.append("<p class=\"k\">").append(esc(r.path("instead_said").asText())).append("</p>");   // a word no entry holds: the one it searched for instead
+            b.append(offeredHtml(r, "/search?q=", words, "&subject=" + enc(subject) + "&kind=" + enc(kind)));   // a word only offered: one click searches it
+            if (r.path("hits").size() == 0) b.append("<p>").append(t("Nothing of this kind matches these words.")).append(" <a href=\"/search?q=").append(enc(query)).append("&subject=").append(enc(subject)).append("\">").append(t("Search everything the library holds")).append("</a>.</p>");
+            else {
+                b.append("<ol class=\"hits\">");
+                boolean said = false;
+                for (JsonNode h : r.path("hits")) {   // those that hold every word, then those that hold only some, under a line that says so
+                    if ("partly".equals(h.path("match").asText("")) && !said) { b.append("</ol><h2>").append(t("These hold only some of the words:")).append("</h2><ol class=\"hits\">"); said = true; }
+                    b.append("<li>").append(hitLine(h, words)).append("</li>");
+                }
+                b.append("</ol>");
+                if (r.hasNonNull("next_cursor")) b.append("<p><a href=\"/search?q=").append(enc(query)).append("&subject=").append(enc(subject)).append("&kind=").append(enc(kind)).append("&cursor=").append(enc(r.get("next_cursor").asText())).append("\">").append(t("More")).append("</a></p>");
+            }
+            b.append(soundsHtml(List.of(r)));   // names that sound alike, apart from the hits (0.8.5)
+            return page(store, patron, t("Search"), b.toString());
         }
+        boolean any = false, noted = false, insteadNoted = false, offerNoted = false;
+        List<JsonNode> partly = new ArrayList<>();   // the reports and claims that hold only some of the words: three of each, after the pages
+        List<JsonNode> answers = new ArrayList<>();   // each kind's answer, for the names that sound alike, given once after the hits
+        for (String[] g : SEARCH_GROUPS) {
+            ObjectNode a = args(patron);
+            a.put("query", words); a.put("k", Integer.parseInt(g[1])); a.put("kind", g[0]);
+            if (!subject.isEmpty()) a.put("subject", subject);
+            ObjectNode r = p.search(a);
+            answers.add(r);
+            if (!noted && !r.path("note").asText("").isEmpty()) { b.append("<p class=\"k\">").append(esc(r.path("note").asText())).append("</p>"); noted = true; }
+            if (!insteadNoted && !r.path("instead_said").asText("").isEmpty()) { b.append("<p class=\"k\">").append(esc(r.path("instead_said").asText())).append("</p>"); insteadNoted = true; }
+            if (!offerNoted && !r.path("offered_said").asText("").isEmpty()) { b.append(offeredHtml(r, "/search?q=", words, subject.isEmpty() ? "" : "&subject=" + enc(subject))); offerNoted = true; }
+            List<JsonNode> held = new ArrayList<>();   // a group holds what holds every word; the saved pages as the search ranks them
+            for (JsonNode h : r.path("hits")) {
+                if (!"partly".equals(h.path("match").asText(""))) held.add(h);
+                else if (("report".equals(g[0]) || "claim".equals(g[0])) && partly.stream().filter(x -> x.path("kind").asText().equals(h.path("kind").asText())).count() < 3) partly.add(h);
+            }
+            if (held.isEmpty()) continue;
+            any = true;
+            b.append("<h2>").append(searchKindName(g[0])).append("</h2><ol class=\"hits\">");
+            for (JsonNode h : held) b.append("<li>").append(hitLine(h, words)).append("</li>");
+            b.append("</ol>");
+            b.append("<p><a href=\"/search?q=").append(enc(query)).append("&subject=").append(enc(subject)).append("&kind=").append(g[0]).append("\">").append(searchKindAll(g[0])).append("</a></p>");   // the kind alone, 25 to a page
+        }
+        if (!partly.isEmpty()) {
+            b.append("<h2>").append(t("These hold only some of the words:")).append("</h2><ol class=\"hits\">");
+            for (JsonNode h : partly) b.append("<li>").append(hitLine(h, words)).append("</li>");
+            b.append("</ol>");
+            any = true;
+        }
+        if (!any) b.append("<p>").append(t("Nothing in the library matches these words.")).append(" <a href=\"/research?q=").append(enc(query)).append("\">").append(t("Research this question")).append("</a>.</p>");
+        b.append(soundsHtml(answers));   // names that sound alike, apart from the hits (0.8.5)
         return page(store, patron, t("Search"), b.toString());
     }
+
+    /** The groups of the Search page without a kind, in their order: the kind and how many hits it shows. */
+    static final List<String[]> SEARCH_GROUPS = List.of(new String[]{"report", "5"}, new String[]{"claim", "8"}, new String[]{"article", "3"}, new String[]{"page", "10"});
 
     private static String ask(LibraryStore store, LibraryProtocol p, Patrons.Patron patron, Map<String, String> q) throws IOException {
         String question = q.getOrDefault("q", "").strip();
@@ -1372,6 +1467,7 @@ final class Pages {
             b.append("<p class=\"state done\">").append(reportStateLine(inv, run.job(), run.ledger(), waiting)).append(languageState(written, tr == null ? "" : readIn, mine)).append("</p>").append(legend());
             b.append(readInLine(d, store, patron, id, written, readIn, mine, tr));
             b.append(saveLinks("/download?id=" + enc(id), askedIn));
+            b.append(findInReport(id, body, q.getOrDefault("find", "").strip(), askedIn));   // words found inside it, each passage under its section (0.8.5)
             String subject = inv.title().startsWith("The story of ") ? inv.title().substring("The story of ".length()).strip() : TimelineClaims.subjectOf(store, inv);
             if (subject != null && !subject.isBlank()) b.append("<p class=\"k\">").append(t("Dossier: {0} — everything the library holds on them, as one page.", "<a href=\"/dossier?subject=" + enc(subject) + "\">" + esc(subject) + "</a>")).append("</p>");
         } else b.append(meta);
@@ -2117,7 +2213,7 @@ final class Pages {
         else {
             b.append("<table><tr><th>").append(t("name")).append("</th><th>").append(t("paired")).append("</th><th>").append(t("last used")).append("</th><th>").append(t("this month")).append("</th><th>").append(t("cap")).append("</th><th></th></tr>");
             for (Phones.Phone ph : all) b.append("<tr><td>").append(esc(ph.name())).append("</td><td>").append(esc(Phones.shown(ph.paired()))).append("</td><td>").append(esc(Phones.shown(ph.used())))
-                    .append("</td><td>").append(esc(Spend.dollars(Spend.phoneMonth(store, ph.id())))).append("</td><td>").append(esc(Phones.capSaid(ph.cap(), Chrome.now())))
+                    .append("</td><td>").append(esc(Spend.dollars(Holds.phoneMonthSaid(store, ph)))).append("</td><td>").append(esc(Phones.capSaid(ph.cap(), Chrome.now())))
                     .append("</td><td><form method=\"post\" action=\"/settings\"><input type=\"hidden\" name=\"op\" value=\"phone-remove\"><input type=\"hidden\" name=\"id\" value=\"").append(esc(ph.id())).append("\"><button class=\"btn quiet\">").append(t("Remove")).append("</button></form></td></tr>");
             b.append("</table><p class=\"k\">").append(esc(t("A phone's cap on paid models is changed on this machine: researchzosho phone cap <name> <dollars|none>."))).append("</p>");
         }
@@ -2152,6 +2248,7 @@ final class Pages {
         String calls = row.has("calls_all") ? "<br><span class=\"k\">" + esc(t("of which outside a run: {0}", t("{0} this month, {1} in all", Spend.dollars(row.path("calls_month").asDouble()), Spend.dollars(row.path("calls_all").asDouble())))) + "</span>" : "";
         if (row.path("unpriced_calls_all").asInt() > 0) calls += "<br><span class=\"k\">" + esc(t("outside a run, at prices the entry does not state: {0} tokens sent, {1} written this month",
                 Chrome.now().number(row.path("unpriced_calls_sent_month").asLong()), Chrome.now().number(row.path("unpriced_calls_written_month").asLong()))) + "</span>";
+        if (row.has("unlisted_month")) calls += "<br><span class=\"k\">" + esc(t(Spend.UNLISTED, Spend.dollars(row.path("unlisted_month").asDouble()))) + "</span>";   // what of the cap's figure the lines do not hold yet (0.8.5)
         if (row.path("unpriced_runs_all").asInt() == 0) return calls;
         return calls + "<br><span class=\"k\">" + esc(t("runs at prices the entry does not state: {0} this month ({1} tokens sent, {2} written), {3} in all", row.path("unpriced_runs_month").asInt(),
                 Chrome.now().number(row.path("unpriced_sent_month").asLong()), Chrome.now().number(row.path("unpriced_written_month").asLong()), row.path("unpriced_runs_all").asInt())) + "</span>";
@@ -2166,7 +2263,7 @@ final class Pages {
         for (JsonNode row : sum.path("hosts")) b.append("<tr><td>").append(esc(row.path("name").asText())).append("</td><td>").append(Spend.dollars(row.path("month").asDouble())).append(" (").append(n(row.path("runs_month").asInt() - row.path("unpriced_runs_month").asInt(), "{0} run", "{0} runs")).append(")").append(unpricedCell(row)).append("</td><td>").append(Spend.dollars(row.path("all").asDouble())).append(" (").append(row.path("runs_all").asInt() - row.path("unpriced_runs_all").asInt()).append(")</td></tr>");
             b.append("</table><table><tr><th>").append(t("named model")).append("</th><th>").append(t("this month")).append("</th><th>").append(t("in all")).append("</th><th>").append(t("cap")).append("</th></tr>");
             for (JsonNode row : sum.path("entries")) b.append("<tr><td>").append(esc(row.path("name").asText())).append("</td><td>").append(Spend.dollars(row.path("month").asDouble())).append(unpricedCell(row)).append("</td><td>").append(Spend.dollars(row.path("all").asDouble())).append("</td><td>")
-                    .append(row.has("cap") ? Spend.dollars(row.path("cap").asDouble()) + (row.path("cap_counts").asBoolean(true) ? "" : esc(t(", which counts nothing until the entry has prices"))) : "").append("</td></tr>");
+                    .append(row.has("cap") ? (row.has("cap_counted") ? esc(t(Spend.CAP_COUNTED, Spend.dollars(row.path("cap").asDouble()), Spend.dollars(row.path("cap_counted").asDouble()))) : Spend.dollars(row.path("cap").asDouble())) + (row.path("cap_counts").asBoolean(true) ? "" : esc(t(", which counts nothing until the entry has prices"))) : "").append("</td></tr>");
             b.append("</table>");
             // what the calls were for: the chat, the nightly work, research, translation, pictures, other work
             b.append("<table><tr><th>").append(t("use")).append("</th><th>").append(t("this month")).append("</th><th>").append(t("in all")).append("</th></tr>");
@@ -2366,11 +2463,16 @@ final class Pages {
 
     /** {@code told}: the runs just sent from the questions page whose question looks like a field's; the page says so at its top. */
     static String jobs(LibraryStore store, LibraryProtocol p, Patrons.Patron patron, Map<String, String> q) throws IOException {
+        String kind = q.getOrDefault("kind", "").strip(), after = q.getOrDefault("after", "").strip();   // one kind of run, and the finished runs older than one (0.8.5)
         ObjectNode a = args(patron); a.put("limit", 40);
+        if (!kind.isEmpty()) a.put("kind", kind);
+        if (!after.isEmpty()) a.put("cursor", after);
         ObjectNode r = p.job(a);
         StringBuilder b = new StringBuilder();
+        if (!after.isEmpty()) return page(store, patron, t("Runs"), b.append(runsChoice(store, kind)).append(finishedRuns(store, r, kind, after)).toString());
         b.append(toldAbout(store, q.getOrDefault("told", "")));
         b.append(tonight(store));
+        b.append(runsChoice(store, kind));
         b.append("<h2>").append(t("Running and waiting")).append("</h2>");
         boolean paused = r.path("paused").asBoolean();
         b.append("<form method=\"post\" action=\"/jobs\" class=\"inline\"><input type=\"hidden\" name=\"op\" value=\"").append(paused ? "resume" : "pause").append("\">")
@@ -2381,17 +2483,41 @@ final class Pages {
         if (r.path("active").size() == 0) b.append("<p class=\"k\">").append(t("Nothing is running.")).append("</p>");
         else {
             b.append("<div class=\"strip\">");
-            for (JsonNode j : r.path("active")) { ObjectNode raw = jobs.get(j.path("job_id").asText()); b.append(rline(RunProgress.of(j, now, typical), raw == null ? j.path("job_id").asText() : runName(store, raw), j.path("waiting").asText(""), RunProgress.resumed(j))); }
+            for (JsonNode j : r.path("active")) {
+                ObjectNode raw = jobs.get(j.path("job_id").asText());
+                b.append(rline(RunProgress.of(j, now, typical), raw == null ? j.path("job_id").asText() : runName(store, raw), j.path("waiting").asText(""), RunProgress.resumed(j), modelWaitSaid(j)));
+                if (j.path("cost_over").asBoolean(false) && !Jobs.CAPPED.equals(j.path("state").asText())) b.append("<p class=\"k\">").append(esc(j.path("cost_said").asText())).append("</p>");   // expected to cost more than its caps leave (0.8.5)
+            }
             b.append("</div>");
         }
-        b.append("<h2>").append(t("Finished")).append("</h2>");
-        if (r.path("finished").size() == 0) b.append("<p class=\"k\">").append(t("None yet.")).append("</p>");
+        b.append(finishedRuns(store, r, kind, ""));
+        return page(store, patron, t("Runs"), b.toString());
+    }
+
+    /** The Runs page's choice of one kind of run: every kind the ledger holds, with how many. */
+    static String runsChoice(LibraryStore store, String kind) throws IOException {
+        Map<String, Integer> kinds = new Jobs(store, j -> "").kinds();
+        if (kinds.size() < 2 && kind.isEmpty()) return "";
+        StringBuilder b = new StringBuilder("<form class=\"inline\" method=\"get\" action=\"/jobs\"><label class=\"k\">").append(t("Show")).append(" <select name=\"kind\">")
+                .append("<option value=\"\"").append(kind.isEmpty() ? " selected" : "").append(">").append(esc(t("every kind of run"))).append("</option>");
+        for (var e : kinds.entrySet()) b.append("<option value=\"").append(esc(e.getKey())).append("\"").append(e.getKey().equals(kind) ? " selected" : "").append(">").append(esc(t(e.getKey()))).append(" (").append(e.getValue()).append(")</option>");
+        return b.append("</select></label> <button>").append(t("Show")).append("</button></form>").toString();
+    }
+
+    /** The finished runs of the page, each linked to its run and, done, to its report; the link to the older ones when there are more. */
+    static String finishedRuns(LibraryStore store, JsonNode r, String kind, String after) throws IOException {
+        StringBuilder b = new StringBuilder("<h2>").append(after.isEmpty() ? t("Finished") : t("Finished before {0}", esc(after))).append("</h2>");
+        Jobs jobs = new Jobs(store, j -> "");
+        long typical = TYPICAL.getAsLong(), now = System.currentTimeMillis();
+        if (r.path("finished").size() == 0) b.append("<p class=\"k\">").append(after.isEmpty() ? t("None yet.") : t("No older runs.")).append("</p>");
         else {
             b.append("<div class=\"strip\">");
-            for (JsonNode j : r.path("finished")) { ObjectNode raw = jobs.get(j.path("job_id").asText()); b.append(rline(RunProgress.of(j, now, typical), raw == null ? j.path("job_id").asText() : runName(store, raw), "")); }
+            for (JsonNode j : r.path("finished")) { ObjectNode raw = jobs.get(j.path("job_id").asText()); b.append(rline(RunProgress.of(j, now, typical), raw == null ? j.path("job_id").asText() : runName(store, raw), "", "", "", takeUpButton(j))); }
             b.append("</div>");
         }
-        return page(store, patron, t("Runs"), b.toString());
+        if (r.hasNonNull("next_cursor")) b.append("<p><a href=\"/jobs?after=").append(enc(r.get("next_cursor").asText())).append(kind.isEmpty() ? "" : "&kind=" + enc(kind)).append("\">").append(t("Older runs")).append("</a></p>");
+        if (!after.isEmpty()) b.append("<p><a href=\"/jobs").append(kind.isEmpty() ? "" : "?kind=" + enc(kind)).append("\">").append(t("The newest runs")).append("</a></p>");
+        return b.toString();
     }
 
     /** The Runs page's forms: pause or resume the runner, stop one run. */
@@ -2410,9 +2536,9 @@ final class Pages {
     private static void jobsPost(LibraryProtocol p, Patrons.Patron patron, Map<String, String> form) throws IOException {
         ObjectNode a = args(patron);
         String op = form.getOrDefault("op", "");
-        if (!op.equals("pause") && !op.equals("resume") && !op.equals("stop")) throw ProtocolError.invalidArgs(t("This form is not known. Go back and try again."));
+        if (!op.equals("pause") && !op.equals("resume") && !op.equals("stop") && !op.equals("take_up")) throw ProtocolError.invalidArgs(t("This form is not known. Go back and try again."));
         a.put("op", op);
-        if (op.equals("stop") || op.equals("resume") && !form.getOrDefault("job_id", "").isBlank()) a.put("job_id", form.getOrDefault("job_id", ""));   // resume with a run named: one its cap stopped
+        if (op.equals("stop") || op.equals("take_up") || op.equals("resume") && !form.getOrDefault("job_id", "").isBlank()) a.put("job_id", form.getOrDefault("job_id", ""));   // resume with a run named: one its cap stopped; take_up: one that failed (0.8.5)
         p.job(a);
     }
 
@@ -2421,6 +2547,8 @@ final class Pages {
         Tonight.Plan t = Tonight.plan(store);
         StringBuilder b = new StringBuilder();
         b.append("<h2>").append(t("Tonight")).append("</h2><p>").append(t("Nightly maintenance runs at {0} on {1}.", String.format("%02d:00", t.hour()), Chrome.now().day(String.valueOf(t.date())))).append("</p>");
+        String lastNight = Crews.cappedSaid(store);   // the last night: a step a cap stopped (0.8.5)
+        if (!lastNight.isEmpty()) b.append("<p class=\"notice\">").append(esc(lastNight)).append("</p>");
         b.append("<p><b>").append(t("Searches you keep.")).append("</b> ");
         if (t.due().isEmpty() && t.later().isEmpty()) b.append(t("None yet. Add one with {0}.", "<code>researchzosho shelf add &lt;name&gt; &lt;query&gt; [days]</code>")).append("</p>");
         else {
@@ -2487,7 +2615,18 @@ final class Pages {
         if (j.hasNonNull("resumed")) b.append("<p class=\"k\">").append(esc(RunProgress.resumed(j))).append("</p>");   // a restart or an update interrupted it: where it picked up
         if (live && j.path("state").asText().equals("running")) { RunProgress.View v = RunProgress.of(j, System.currentTimeMillis(), RunProgress.typicalSeconds(p, args(patron).path("patron"))); b.append("<p><b>").append(esc(v.stage())).append("</b> · ").append(t("{0} elapsed", esc(RunProgress.elapsed(v.elapsedSeconds())))).append(" · ").append(t("about {0}% done", v.percent())).append(" <progress max=\"100\" value=\"").append(v.percent()).append("\"></progress></p>"); }
         if (live && j.has("progress")) b.append("<p class=\"k\">").append(esc(progressLine(j.get("progress")))).append("</p>");
-        if (live && j.hasNonNull("waiting")) b.append("<p class=\"k\">").append(t("Waiting for the model: {0}.", esc(j.get("waiting").asText()))).append(" ").append(t("A model server that sleeps between uses is starting.")).append("</p>");
+        boolean capped = Jobs.CAPPED.equals(j.path("state").asText());
+        if (live && j.hasNonNull("waiting") && !capped) b.append("<p class=\"k\">").append(t("Waiting for the model: {0}.", esc(j.get("waiting").asText()))).append(" ").append(t("A model server that sleeps between uses is starting.")).append("</p>");
+        // what it was told of its cost before it started (0.8.5), while it goes or waits; a run stopped at a cap says which, what was spent, and how to go on
+        if (j.hasNonNull("cost_said") && !"done".equals(j.path("state").asText()) && !capped) b.append("<p class=\"k\">").append(esc(j.get("cost_said").asText())).append("</p>");
+        if (capped) b.append("<p class=\"notice\">").append(esc(j.path("waiting").asText(t("Stopped at its cap.")))).append(" <form class=\"inline\" method=\"post\" action=\"/jobs\"><input type=\"hidden\" name=\"op\" value=\"resume\"><input type=\"hidden\" name=\"job_id\" value=\"").append(esc(id)).append("\"><button>").append(t("Resume")).append("</button></form></p>");
+        String reason = Jobs.plainReason(j.path("result").asText(""));
+        if ("failed".equals(j.path("state").asText()) && j.path("take_up").isObject())   // why, in plain words, and the one thing to do (0.8.5)
+            b.append("<p class=\"notice\">").append(reason.isEmpty() ? "" : esc(reasonSaid(reason)) + " ").append(esc(t("Its work is kept, so it can be resumed where it stopped, until {0}.", keptDay(j)))).append(takeUpButton(j)).append("</p>");
+        else if ("stopped".equals(j.path("state").asText()) && j.path("take_up").isObject())
+            b.append("<p class=\"k\">").append(esc(t("You stopped this run. Its work is kept until {0}: researchzosho jobs {1} --resume resumes it where it stopped.", keptDay(j), id))).append("</p>");
+        if (j.path("waiting_for_model").isObject()) b.append("<p class=\"notice\">").append(esc(capital(modelWaitSaid(j)))).append(". ").append(t("The run keeps what it has, and the wait does not count against its limits.")).append("</p>");   // its model is away (0.8.5)
+        else if (j.path("waited_for_model_s").asLong(0) >= 60) b.append("<p class=\"k\">").append(t("It waited {0} for the model; the wait did not count against its limits.", RunProgress.elapsed(j.path("waited_for_model_s").asLong()))).append("</p>");
         if (j.hasNonNull("question")) b.append("<p><b>").append(esc(j.path("question").asText())).append("</b></p>");
         if (j.hasNonNull("investigation")) b.append("<p>").append(t("The answer is saved as {0}.", idLink(j.path("investigation").asText()))).append("</p>");
         boolean declinedRun = j.path("declined").path("run").asBoolean(false);
@@ -2502,6 +2641,7 @@ final class Pages {
             }
         }
         if (!declinedRun && j.hasNonNull("result") && !j.path("result").asText().isEmpty()) b.append("<h2>").append(j.path("is_error").asBoolean() ? t("What went wrong") : t("Result")).append("</h2><div class=\"body\">").append(md(j.path("result").asText())).append("</div>");
+        if (!live && filedJob != null) { JsonNode search = CareerFind.runOfJob(store, filedJob); if (search != null) b.append(CareerOpeningsPage.spent(search)); }   // a job search's report: what it spent on web searches (0.8.5)
         if (Translation.JOB_KIND.equals(j.path("kind").asText()) && !live) {   // a translation's units on the record the checks are measured from, and the button that takes them off
             String rec = Translation.onRecordSaid(store, id, Chrome.now());
             if (!rec.isEmpty()) b.append("<p class=\"k\">").append(esc(rec)).append(" <form class=\"inline\" method=\"post\" action=\"/jobs\"><input type=\"hidden\" name=\"op\" value=\"withdraw-scores\"><input type=\"hidden\" name=\"job_id\" value=\"").append(esc(id)).append("\"><button class=\"quiet\">").append(t("Take this translation off the record")).append("</button></form></p>");
@@ -2824,6 +2964,7 @@ final class Pages {
         String help = detected != null && detected.harm() == ContentOffer.Harm.UNSURE && !harmOk ? helpBlock() : "";
         return page(store, patron, t("Sent"), help + "<p>" + t("Sent as {0}", "<a href=\"" + jobUrl + "\">" + esc(id) + "</a>") + (r.hasNonNull("field") ? ", " + t("in {0} mode", esc(Fields.said(r.path("field").asText()))) : "") + (quick ? ", " + t("first in line") : "") + ". " + t("{0} before it, {1} worker(s).", r.path("queued_ahead").asInt(), r.path("workers").asInt())
                 + " " + t("The {0} page shows how it is going. The answer appears there, and in the library, when it is done.", "<a href=\"/jobs\">" + t("runs") + "</a>") + "</p>"
+                + (r.path("cost").path("said").asText("").isEmpty() ? "" : "<p>" + esc(r.path("cost").path("said").asText()) + "</p>")   // what it may cost, and what is left under its caps (0.8.5)
                 + (back.isEmpty() ? "" : "<p>" + (quick ? t("When it is done, {0} — a few minutes.", "<a href=\"" + esc(back) + "\">" + t("read the explanation") + "</a>") : t("When it is done, {0}.", "<a href=\"" + esc(back) + "\">" + t("read the explanation") + "</a>")) + "</p>"),
                 quick ? 2 : 0, quick ? jobUrl : null);
     }
@@ -3153,9 +3294,36 @@ final class Pages {
         return b.toString();
     }
 
-    private static String hitLine(JsonNode h) {
-        return idLink(h.path("id").asText(), h.path("title").asText()) + " <span class=\"k\">" + esc(t(h.path("kind").asText())) + " · " + badge(h.path("state").asText()) + "</span>"
-                + (h.path("snippet").asText().isEmpty() ? "" : "<br><span class=\"snip\">" + esc(h.path("snippet").asText()) + "</span>");
+    /**
+     * The words a search only offers (0.8.5), as a page shows them: the sentence ("No entry holds “medieval”. Did you mean “medical”?") and a
+     * link that makes the search with the offered word, {@code path} followed by it and {@code rest}. "" when nothing is offered.
+     */
+    static String offeredHtml(JsonNode r, String path, String typed, String rest) {
+        if (r.path("offered_said").asText("").isEmpty()) return "";
+        String with = LibraryProtocol.withOffered(typed, r.path("offered"));
+        return "<p class=\"k\">" + esc(r.path("offered_said").asText()) + " <a href=\"" + path + enc(with) + rest + "\">" + esc(t("Search for “{0}”", with)) + "</a></p>";
+    }
+
+    /** The names that sound like a name of the search (0.8.5), apart from the hits, from its answers ({@link LibraryProtocol#soundsLike}): for each name, the sentence, then the entries that hold the names, each a link. "" with none. */
+    static String soundsHtml(List<JsonNode> answers) {
+        StringBuilder b = new StringBuilder();
+        for (LibraryProtocol.Sounds s : LibraryProtocol.soundsLike(answers)) {
+            b.append("<p class=\"k\">").append(esc(s.said())).append("</p><ul class=\"k\">");
+            for (var e : s.entries().entrySet()) b.append("<li>").append(idLink(e.getKey(), e.getValue()[1])).append(" <span class=\"k\">").append(esc(t(e.getValue()[0]))).append("</span></li>");
+            b.append("</ul>");
+        }
+        return b.toString();
+    }
+
+    private static String hitLine(JsonNode h) { return hitLine(h, ""); }
+
+    /** One hit: its title as the link, its kind and state; a report's day, and the passage that matched under its section, with the link to every passage that holds the words. */
+    private static String hitLine(JsonNode h, String words) {
+        boolean report = "investigation".equals(h.path("kind").asText());
+        String snip = h.path("snippet").asText();
+        return idLink(h.path("id").asText(), h.path("title").asText()) + " <span class=\"k\">" + esc(t(h.path("kind").asText())) + (report && !h.path("day").asText("").isEmpty() ? " · " + esc(Chrome.now().day(h.path("day").asText())) : "") + " · " + badge(h.path("state").asText()) + "</span>"
+                + (snip.isEmpty() ? "" : "<br><span class=\"snip\">" + (report && !h.path("section").asText("").isEmpty() ? "<b>" + esc(h.path("section").asText()) + ":</b> " : "") + esc(snip) + "</span>")
+                + (report && !words.isBlank() ? " <a class=\"k\" href=\"/entry/" + enc(h.path("id").asText()) + "?find=" + enc(words) + "\">" + t("every passage that holds the words") + "</a>" : "");
     }
 
     private static String changeLine(Changes.Change c) {
@@ -3165,7 +3333,7 @@ final class Pages {
 
     static String jobLine(JsonNode j) {
         String id = j.path("job_id").asText();
-        return "<a href=\"/jobs/" + enc(id) + "\">" + esc(id) + "</a> " + badge(j.path("state").asText()) + (j.hasNonNull("waiting") ? " <span class=\"badge\">" + t("waiting for the model") + "</span>" : "")
+        return "<a href=\"/jobs/" + enc(id) + "\">" + esc(id) + "</a> " + badge(j.path("state").asText()) + (j.path("waiting_for_model").isObject() || j.hasNonNull("waiting") && !Jobs.CAPPED.equals(j.path("state").asText()) ? " <span class=\"badge\">" + t("waiting for the model") + "</span>" : "")
                 + (j.path("declined").path("run").asBoolean(false) ? " <span class=\"badge\">" + t("declined by the model") + "</span>" : j.path("declined").isObject() ? " <span class=\"badge\">" + t("parts declined by the model") + "</span>" : "")
                 + " <span class=\"k\">" + esc(t(j.path("kind").asText())) + " · " + j.path("elapsed_s").asLong() + " s</span>"
                 + (j.path("state").asText().equals("running") ? runBar(j) : "")
@@ -3932,7 +4100,7 @@ final class Pages {
             s.append(a);
             return new Turn(partial.isEmpty() ? t("Stopped before an answer came.") : t("Stopped by you; the answer so far is kept."), null);
         } catch (UncheckedIOException e) { throw e.getCause(); }
-        catch (RuntimeException e) { return new Turn(t("The Librarian could not answer: {0}", e.getMessage()), null); }
+        catch (RuntimeException e) { String away = Librarian.awayReply(e); return new Turn(away.isEmpty() ? t("The Librarian could not answer: {0}", e.getMessage()) : away, null); }
         finally { live.done = true; }
     }
 
@@ -4113,7 +4281,7 @@ final class Pages {
     /** A tool's name in plain words, for the trace under an answer's mark. */
     static String toolWords(String tool) {
         return switch (tool) {
-            case "library_ask" -> t("asked the shelves"); case "library_search" -> t("searched the shelves"); case "library_get" -> t("opened an entry");
+            case "library_ask" -> t("asked the shelves"); case "library_search" -> t("searched the shelves"); case "library_reports" -> t("looked through the reports"); case "library_get" -> t("opened an entry");
             case "library_research" -> t("filed a research run"); case "library_job" -> t("looked at a run"); case "library_status" -> t("the library's counts");
             case "library_help" -> t("the guide"); case "library_frontier" -> t("the open questions"); case "library_inbox" -> t("the inbox"); case "library_map" -> t("the map");
             case "library_changes" -> t("what changed"); case "library_sharpen" -> t("sharpened the question"); case "library_submit" -> t("filed a claim");
@@ -4183,7 +4351,8 @@ final class Pages {
             for (ObjectNode raw : active) {
                 RunProgress.View v = RunProgress.of(Jobs.view(raw), now, typical);
                 if (v.state().equals("running")) on++; else waiting++;
-                lines.append(rline(v, runName(store, raw), raw.path("waiting").asText("")));
+                lines.append(rline(v, runName(store, raw), raw.path("waiting").asText(""), "", modelWaitSaid(raw)));
+                if (raw.path("args").path("cost_over").asBoolean(false) && !Jobs.CAPPED.equals(v.state())) lines.append("<p class=\"k\">").append(esc(t("Expected to cost more than its cap leaves: it stops at the cap and keeps its work."))).append("</p>");   // the strip says it short (0.8.5)
             }
             int shown = 0;
             for (ObjectNode raw : done) {
@@ -4205,6 +4374,11 @@ final class Pages {
         if (!title.isBlank()) return Acquisitions.compress(title, 60);
         try {
             switch (kind) {
+                case CareerEmployers.JOB_KIND -> {
+                    String slug = a.path("seeker").asText(""), field = a.path("field").asText("");
+                    for (Career.Seeker k : Career.seekers(store)) if (k.slug().equals(slug)) return t("Researching the employers in the field of {0} for {1}", field, k.name());
+                    return t("Researching the employers in the field of {0}", field);
+                }
                 case "career-search", "career-read" -> {
                     String slug = a.path("seeker").asText("");
                     for (Career.Seeker k : Career.seekers(store)) if (k.slug().equals(slug)) return kind.equals("career-read") ? t("Reading openings for {0}", k.name()) : t("Job search for {0}", k.name());
@@ -4232,7 +4406,56 @@ final class Pages {
     static String rline(RunProgress.View v, String name, String waiting) { return rline(v, name, waiting, ""); }
 
     /** The same; {@code resumed}: where a run a restart or an update interrupted picked up, said beside its stage. */
-    static String rline(RunProgress.View v, String name, String waiting, String resumed) {
+    static String rline(RunProgress.View v, String name, String waiting, String resumed) { return rline(v, name, waiting, resumed, ""); }
+
+    /**
+     * The words of a run that waits for its model ({@link #modelWaitSaid} of its view or its record): "waiting for the model since 16:38; it
+     * goes on when the model answers", "" for a run that does not wait.
+     */
+    static String modelWaitSaid(JsonNode j) {
+        JsonNode w = j.path(j.has("model_away") ? "model_away" : "waiting_for_model");
+        if (!w.isObject()) return "";
+        try { return t("waiting for the model since {0}; it goes on when the model answers", Jobs.sinceSaid(Instant.parse(w.path("since").asText("")).toEpochMilli())); }
+        catch (Exception unreadable) { return t("waiting for the model"); }
+    }
+
+    /**
+     * The button that takes a failed run up again where it stopped, with the day its work is kept until (0.8.5); "" for any other run. A run
+     * the person stopped gets none: it is taken up again only when they name it.
+     */
+    static String takeUpButton(JsonNode view) {
+        if (!"failed".equals(view.path("state").asText()) || !view.path("take_up").isObject()) return "";
+        String id = view.path("job_id").asText();
+        return " <form class=\"inline\" method=\"post\" action=\"/jobs\"><input type=\"hidden\" name=\"op\" value=\"take_up\"><input type=\"hidden\" name=\"job_id\" value=\"" + esc(id) + "\"><button class=\"stop\">" + t("Resume") + "</button></form>"
+                + " <span class=\"k\">" + esc(t("until {0}", keptDay(view))) + "</span>";
+    }
+
+    /** Why a run failed ({@link Jobs#plainReason}), in the reader's language: each sentence asked by its words, as every text is. */
+    static String reasonSaid(String reason) {
+        return switch (reason) {
+            case "The model did not answer." -> t("The model did not answer.");
+            case "The model's server refused the key." -> t("The model's server refused the key.");
+            case "The model's account has no credit left." -> t("The model's account has no credit left.");
+            case "The model's server does not know the model's name." -> t("The model's server does not know the model's name.");
+            case "The request was too large for the model." -> t("The request was too large for the model.");
+            default -> reason;
+        };
+    }
+
+    /** The day a run's kept work goes, in the reader's language. */
+    static String keptDay(JsonNode view) {
+        try { return Chrome.now().day(Instant.parse(view.path("take_up").path("until").asText("")).atZone(ZoneId.systemDefault()).toLocalDate().toString()); }
+        catch (RuntimeException unreadable) { return ""; }
+    }
+
+    /** {@code s} with its first letter a capital, as a sentence begins. */
+    private static String capital(String s) { return s == null || s.isEmpty() ? "" : s.substring(0, s.offsetByCodePoints(0, 1)).toUpperCase(Locale.ROOT) + s.substring(s.offsetByCodePoints(0, 1)); }
+
+    /** The same; {@code modelWait}: the words of a run that waits for its model (0.8.5), said as its stage, whether it runs or waits in line. */
+    static String rline(RunProgress.View v, String name, String waiting, String resumed, String modelWait) { return rline(v, name, waiting, resumed, modelWait, ""); }
+
+    /** The same; {@code after}: what an ended run's line carries after its stage, the button that takes a failed run up again (0.8.5). */
+    static String rline(RunProgress.View v, String name, String waiting, String resumed, String modelWait, String after) {
         String link = "<a href=\"/jobs/" + enc(v.id()) + "\" title=\"" + esc(v.id()) + "\">" + esc(name) + "</a>";
         if (Jobs.CAPPED.equals(v.state())) {   // stopped at its cap, its work kept (0.8.0): why, and the person's resume
             return "<div class=\"rline queued\"><span class=\"nm\">" + link + "</span>"
@@ -4242,14 +4465,14 @@ final class Pages {
         }
         if (v.active()) {
             boolean q = !v.state().equals("running");
-            String phase = (q ? v.stage() : waiting.isBlank() ? v.stage() : t("waiting for the model: {0}", waiting)) + (resumed == null || resumed.isBlank() ? "" : " · " + resumed);
+            String phase = (modelWait != null && !modelWait.isBlank() ? modelWait : q ? v.stage() : waiting.isBlank() ? v.stage() : t("waiting for the model: {0}", waiting)) + (resumed == null || resumed.isBlank() || modelWait != null && !modelWait.isBlank() ? "" : " · " + resumed);
             return "<div class=\"rline " + (q ? "queued" : "running") + "\"><span class=\"nm\">" + link + "</span>"
                  + "<form class=\"inline\" method=\"post\" action=\"/jobs\"><input type=\"hidden\" name=\"op\" value=\"stop\"><input type=\"hidden\" name=\"job_id\" value=\"" + esc(v.id()) + "\"><button class=\"stop\">" + (v.state().equals("queued") ? t("remove") : t("stop")) + "</button></form>"
                  + "<span class=\"ph\">" + esc(phase) + "</span><span class=\"bar\"><i style=\"width:" + Math.max(0, Math.min(100, v.percent())) + "%\"></i></span>"
-                 + "<span class=\"el\">" + (q ? esc(v.state().equals("queued") ? t("waiting") : t("waiting for you")) : esc(RunProgress.elapsed(v.elapsedSeconds())) + " · " + v.percent() + "%") + "</span></div>";
+                 + "<span class=\"el\">" + (q ? esc(v.state().equals("queued") ? modelWait != null && !modelWait.isBlank() ? t("waiting for the model") : t("waiting") : t("waiting for you")) : esc(RunProgress.elapsed(v.elapsedSeconds())) + " · " + v.percent() + "%") + "</span></div>";
         }
         return "<div class=\"rline done\"><span class=\"nm\">" + link + "</span><span class=\"el\">" + esc(RunProgress.elapsed(v.elapsedSeconds())) + "</span>"
-             + "<span class=\"ph\">" + esc(v.stage()) + (v.report().isEmpty() ? "" : " · " + idLink(v.report(), t("the report"))) + "</span></div>";
+             + "<span class=\"ph\">" + esc(v.stage()) + (v.report().isEmpty() ? "" : " · " + idLink(v.report(), t("the report"))) + (after == null ? "" : after) + "</span></div>";
     }
 
     /**
@@ -4637,7 +4860,7 @@ final class Pages {
             form.big input,form.ask input{flex:1;min-width:12em;border:0;background:transparent;font-size:1.15em;font-style:italic;outline:0;padding:.2em 0;color:var(--ink)}form.big input::placeholder,form.ask input::placeholder{color:var(--ink-3)}form.big input:focus,form.ask input:focus{font-style:normal}
             form.stack label{display:block;margin:.8em 0}form.stack textarea,form.stack input,form.stack select{font:inherit;padding:.4em;border:1px solid var(--rule-2);background:var(--paper-2);color:var(--ink);width:100%;max-width:min(40em,100%)}
             form.pick ul{list-style:none;padding-left:0}form.pick ul ul{padding-left:1.6em}form.pick h3.group{margin:1em 0 .2em;font-size:1.02em}form.pick details{margin:.2em 0 .2em 1.6em}form.pick summary{cursor:pointer}form.pick li{margin:.35em 0}form.pick label{display:block}form.pick .bar{display:flex;gap:.7em;align-items:center;flex-wrap:wrap;margin:.8em 0;position:sticky;top:0;background:var(--paper);padding:.4em 0}
-            form.stack input[size],form.stack input[type=checkbox]{width:auto}form.stack label.choice{display:block}ul.tight{padding-left:1.2em}ul.tight li{margin:.2em 0}ol.hits li{margin:.7em 0}.snip{color:var(--ink-3)}form.inline{display:inline}
+            form.stack input[size],form.stack input[type=checkbox]{width:auto}form.stack label.choice{display:block}ul.tight{padding-left:1.2em}ul.tight li{margin:.2em 0}ol.hits li{margin:.7em 0}.snip{color:var(--ink-3)}form.inline{display:inline}details.inline,details.inline summary{display:inline;cursor:pointer}
             .card{border:1px solid var(--rule-2);padding:1em 1.2em;background:var(--paper-2);margin:.8em 0}.card h2{border:0;margin:0 0 .4em;padding:0;font-size:1.1em}.card h3{margin:.2em 0;font-size:1.05em}.card p{margin:.4em 0}
             .badge{display:inline-block;padding:0 .5em;border-radius:.6em;font-size:.8em;background:var(--paper-3)}.badge.accepted{background:var(--accept);color:var(--paper)}.badge.disputed,.badge.failed{background:var(--dispute);color:var(--paper)}.badge.running{background:var(--run);color:var(--paper)}
             pre{white-space:pre-wrap;word-break:break-word;background:var(--paper-2);border:1px solid var(--rule);padding:.8em;font-size:.9em}pre.raw{max-height:70vh;overflow:auto}code{font-family:var(--mono);font-size:.9em}
@@ -4801,7 +5024,7 @@ final class Pages {
     static String siteNav(LibraryStore store, Patrons.Patron patron) {
         boolean yours = patron.person() || (patron.web() && !WebAccess.signInRequired());
         StringBuilder b = new StringBuilder();
-        b.append(navGroup(t("Library"), navLink("/", t("Home"), "⌂") + navLink("/add", t("Add"), "+") + navLink("/ask", t("Ask"), "?") + navLink("/search", t("Search"), "⌕") + navLink("/subjects", t("Subjects"), "☷") + navLink("/map", t("Map"), "⊞") + navLink("/dossier", t("Dossiers"), "▤") + navLink(ImagesPage.PATH, t("Pictures"), "▣")));   // the dossiers are the library's own front door to its people and organizations, not a field's page
+        b.append(navGroup(t("Library"), navLink("/", t("Home"), "⌂") + navLink("/add", t("Add"), "+") + navLink("/ask", t("Ask"), "?") + navLink("/search", t("Search"), "⌕") + navLink(ReportsPage.PATH, t("Reports"), "▧") + navLink("/subjects", t("Subjects"), "☷") + navLink("/map", t("Map"), "⊞") + navLink("/dossier", t("Dossiers"), "▤") + navLink(ImagesPage.PATH, t("Pictures"), "▣")));   // the dossiers are the library's own front door to its people and organizations, not a field's page
         b.append(navGroup(t("Work"), navLink("/inbox", t("Inbox"), "✉") + navLink("/questions", t("Open questions"), "⁇") + navLink("/jobs", t("Runs"), "▶") + navLink("/research", t("Research"), "⚗") + navLink(SeeksPage.PATH, t("Seeks"), "⫶") + navLink(BridgesPage.PATH, t("Bridges"), "⌁") + navLink(ForecastsPage.PATH, t("Forecasts"), "◔") + navLink("/sources", t("Sources"), "☵") + navLink("/suggest", t("Suggested"), "✦") + navLink("/changes", t("Changes"), "↻")));
         b.append(navGroup(t("Ways in"), navLink(PerspectivesPage.PATH, t("Perspectives"), "⁂") + navLink(SubmitPage.PATH, t("Submit a claim"), "✎") + navLink(LaunchPage.PATH, tc("Read in", READ_IN_PAGE), "⇲") + (yours ? navLink(DbPage.PATH, t("Databases"), "▦") : "")));
         b.append(navGroup(t("Yours"), navLink("/chat", t("Chat"), "❝") + navLink("/help", t("Help"), "ⓘ") + (yours ? navLink("/owned", t("Owned"), "◆") + navLink("/settings", t("Settings"), "⚙") : "") + (SignIn.hasAccountPage(patron) ? navLink("/account", t("Account"), "☺") : "")));

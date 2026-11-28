@@ -1,12 +1,17 @@
 package org.researchzosho.librarian;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.researchzosho.librarian.CareerSources.Feed;
 import org.researchzosho.librarian.CareerSources.Hit;
 
+import java.nio.file.Path;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** A company's size is taken only when it is tied to the company's own website; a namesake's never passes for it. */
 class CareerSizeTest {
+    static final ObjectMapper M = new ObjectMapper();
     final Map<String, String> pages = new HashMap<>();
     final Map<String, List<Hit>> searches = new HashMap<>();
 
@@ -65,6 +71,67 @@ class CareerSizeTest {
         p = CareerSize.lookup("Marble", "marble.example");
         assertEquals(48, p.low()); assertEquals("Wikidata, as of 2026", p.source());
         assertNull(CareerSize.lookup("Marble", ""), "no site, no size");
+    }
+
+    @Test void aSiteKeptAsAWholeAddressIsAskedByItsHost(@TempDir Path tmp) throws Exception {
+        List<String> asked = new ArrayList<>();
+        CareerSources.RAW = u -> { asked.add(u); return pages.get(u); };
+        pages.put("https://acme.example/about", "<html><p>We are a team of 40 people in Boston.</p></html>");
+        CareerSize.People p = CareerSize.lookup("Acme", "https://www.acme.example/");
+        assertNotNull(p, asked.toString()); assertEquals(40, p.low());
+        assertTrue(asked.stream().noneMatch(u -> u.startsWith("https://https://")), "never https://https://: " + asked);
+        assertEquals("acme.example", CareerSize.site("acme.example"), "a host written alone");
+        assertEquals("acme.example", CareerSize.site("https://www.acme.example/about"));
+        assertEquals("", CareerSize.site("own website snippet"));
+        assertEquals("acme.com.au", CareerSize.findSite("Acme", new Feed("links", "https://jobs.acme.com.au/careers", "the job links on its careers page")), "never com.au");
+        // the field's research gives the page of a list for an employer's website: the list's host is never its site
+        assertEquals("", CareerSize.ownSite("Cologix", "https://www.dc-map.example/usa/ohio/columbus/"));
+        assertEquals("stoneenvironmental.example", CareerSize.ownSite("Stone Environmental", "https://stoneenvironmental.example/locations/columbus"));
+        assertEquals("anyhost.example", CareerSize.ownSite("Acme", "anyhost.example"), "a host alone, as a register or a look-up kept it, is taken as given");
+        // kept so before: the next read of its size puts it right
+        LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
+        ObjectNode list = M.createObjectNode().put("name", "Cologix").put("site", "https://www.dc-map.example/usa/ohio/columbus/");
+        CareerFind.sizeOf(store, list, new CareerSources.Found("Cologix", null, List.of(), ""), LocalDate.now().toString());
+        assertEquals("", list.path("site").asText(""), list.toString());
+        ObjectNode own = M.createObjectNode().put("name", "Acme").put("site", "https://www.acme.example/about");
+        CareerFind.sizeOf(store, own, new CareerSources.Found("Acme", null, List.of(), ""), LocalDate.now().toString());
+        assertEquals("acme.example", own.path("site").asText(""));
+        assertEquals(40, own.path("people").path("low").asInt(), own.toString());
+    }
+
+    @Test void aSizeIsReadOnlyFromWordsAboutTheWholeCompany() {
+        String t = LocalDate.now().toString();
+        for (String stray : List.of("Throughout all this growth, we've helped more than 125,000 people refinance over $6 billion in loans.",
+                "Within a week, over 300 people joined what would become the movement.",
+                "When her heart failed, over 50 team members across the hospital came together.",
+                "Payments platform, 2021 to now. Team of 3 engineers. Skills: Go, Kafka."))
+            assertNull(CareerSize.fromWords(stray, "its own site, x.example", t, true), stray);
+        assertEquals(47000, CareerSize.fromWords("The system includes four institutes, and employs over 47,000 people. With more than 3,260 beds", "s", t, true).low());
+        assertEquals(40, CareerSize.fromWords("We are a team of 40 people in Boston.", "s", t, true).low());
+        assertEquals(16000, CareerSize.fromWords("Our team is comprised of more than 16,000 employees and 5,000 affiliated physicians", "s", t, true).low());
+        assertEquals(350, CareerSize.fromWords("Who we are today. Size: Approximately 350 employees nationwide, remote first", "s", t, true).low());
+        assertEquals(200, CareerSize.fromWords("We are 200 people strong.", "s", t, true).low());
+        assertNull(CareerSize.fromWords("Founded in 2019. 40 employees of our customers use it daily.", "s", t, true), "a bare number still does not count");
+    }
+
+    @Test void theSitesCountIsCheckedAgainstWikidatasAndWhatIsKeptSaysBoth() {
+        String t = LocalDate.now().toString();
+        CareerSize.People wd = new CareerSize.People(12000, 12000, "Wikidata, as of 2025", t);
+        assertEquals(wd, CareerSize.agreed(new CareerSize.People(3, 3, "its own site, meters.example", t), wd), "a tenth of Wikidata's or less: not believed");
+        assertEquals(wd, CareerSize.agreed(new CareerSize.People(155000, 155000, "its own site, meters.example", t), wd), "ten times or more: not believed");
+        CareerSize.People both = CareerSize.agreed(new CareerSize.People(1050, 1050, "its own site, pay.example", t), new CareerSize.People(700, 700, "Wikidata, as of 2022", t));
+        assertEquals(700, both.low()); assertEquals(1050, both.high());
+        assertEquals("its own site, pay.example (1,050) and Wikidata, as of 2022 (700)", both.source());
+        CareerSize.People overlap = new CareerSize.People(501, 1000, "its own site, pay.example", t);
+        assertEquals(overlap, CareerSize.agreed(overlap, new CareerSize.People(800, 800, "Wikidata", t)), "where they agree, the site's own");
+        // the order: Wikidata is asked although the site's words give a number, and a stray "team of 3 people" does not make a large company small
+        pages.put("https://meters.example/", "<html><p>Our studio has a team of 3 people who design our meters.</p></html>");
+        pages.put("https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&language=en&type=item&limit=5&search=Meters+Co", "{\"search\": [{\"id\": \"Q9\", \"label\": \"Meters Co\"}]}");
+        pages.put("https://www.wikidata.org/w/api.php?action=wbgetclaims&format=json&entity=Q9&property=P856", "{\"claims\": {\"P856\": [{\"mainsnak\": {\"datavalue\": {\"value\": \"https://www.meters.example/\"}}}]}}");
+        pages.put("https://www.wikidata.org/w/api.php?action=wbgetclaims&format=json&entity=Q9&property=P1128",
+                "{\"claims\": {\"P1128\": [{\"mainsnak\": {\"datavalue\": {\"value\": {\"amount\": \"+12000\"}}}, \"qualifiers\": {\"P585\": [{\"datavalue\": {\"value\": {\"time\": \"+2025-01-01T00:00:00Z\"}}}]}}]}}");
+        CareerSize.People p = CareerSize.lookup("Meters Co", "meters.example");
+        assertEquals(12000, p.low()); assertEquals("Wikidata, as of 2025", p.source());
     }
 
     @Test void aDecidedSizeCutsACompanyKnownToBeFarOutsideItAndOrdersOneThatMayBe() {

@@ -205,4 +205,24 @@ class PluginSpendingTest {
         assertTrue(c.path("actual").path("estimated").asBoolean());
         assertEquals(2, c.path("actual").path("totals").size(), "by kind and payer");
     }
+
+    /**
+     * The plug-in's ceiling holds on its own (0.8.5): the use it lets start has the ceiling it named, and a call is put aside against it by
+     * the same rule as the built-in caps' (the month is the plug-in's, not the gate's): one whose most would pass it is not made, and one
+     * the others' holds leave no room for waits.
+     */
+    @Test
+    void aUseThePlugInLetsStartIsHeldToTheCeilingItNamed() throws Exception {
+        mode = "yes";   // ceiling_dollars 2.5
+        AccountStore.Use u = Uses.start(store, spending, "acct_ann", "lib_ann", SpendPurse.RESEARCH, "default", "operator", 400_000, 6, "job_1");
+        assertTrue(u.open(), u.toString());
+        assertEquals(2_500_000, u.ceilingMicros(), "the plug-in's ceiling is the use's");
+        String month = AccountStore.month(System.currentTimeMillis());
+        assertEquals("!use", store.reserve(u.account(), u.id(), 3_000_000, u.ceilingMicros(), -1, month), "a call whose most passes $2.50 is not made");
+        String first = store.reserve(u.account(), u.id(), 2_000_000, u.ceilingMicros(), -1, month);
+        assertFalse(first.startsWith("!") || first.startsWith("~"), first);
+        assertEquals("~use", store.reserve(u.account(), u.id(), 1_000_000, u.ceilingMicros(), -1, month), "a second call waits for the first's hold");
+        store.unreserve(first);
+        assertFalse(store.reserve(u.account(), u.id(), 1_000_000, u.ceilingMicros(), -1, month).startsWith("~"), "and goes once the first ended");
+    }
 }

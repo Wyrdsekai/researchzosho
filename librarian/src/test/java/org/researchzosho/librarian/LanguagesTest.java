@@ -82,6 +82,18 @@ class LanguagesTest {
         assertTrue(Languages.of(PARAGRAPHS.get("de")).clear() && Languages.of(PARAGRAPHS.get("en")).clear() && Languages.of(PARAGRAPHS.get("pl")).clear());
     }
 
+    @Test void aCyrillicTextWithALetterOutsideALanguagesAlphabetIsNotInThatLanguage() {
+        // two sentences of Russian with three function words, two of them Bulgarian too: "ы" is in no Bulgarian, Serbian or Ukrainian word
+        Languages.Guess g = Languages.of("Отчет смотрителя маяка за 1901 год описывает шторм и ремонт фонаря. Семья смотрителя жила при маяке.");
+        assertEquals("ru", g.code());
+        assertEquals("", g.second(), "Bulgarian, Serbian and Ukrainian are left out: " + g);
+        assertEquals("uk", Languages.of("Київ і Львів: де жити?").code(), "ї and і: not Russian, Bulgarian or Serbian");
+        assertEquals("sr", Languages.of("Ђорђе је у Београду.").code(), "ђ and ј: Serbian alone");
+        // a text that holds letters of two of them leaves none out: the words decide, as before
+        assertEquals(Languages.byWords("и в на ы ї", Languages.CYRILLIC_WORDS, Languages.CYRILLIC_LETTERS, Map.of()).code(),
+                Languages.byWords("и в на ы ї", Languages.CYRILLIC_WORDS, Languages.CYRILLIC_LETTERS).code());
+    }
+
     @Test void theSharedGuessKeepsEnglishWhereTheWordsAreNotClear() {
         assertEquals("de", Translate.languageOf(PARAGRAPHS.get("de")), "a German paragraph is German, no longer English");
         assertEquals("ru", Translate.languageOf(PARAGRAPHS.get("ru")));

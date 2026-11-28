@@ -27,7 +27,7 @@ final class Uses {
     static boolean builtIn() { return PluginSpending.url() == null; }
 
     /** A use asked for and written down: {@code open} with its ceilings, or {@code refused} with the sentence the person is told. */
-    private static AccountStore.Use startNow(AccountStore store, Spending spending, String account, String library, String kind, String entry, String payer, long estimateMicros, long estimateMinutes, String job) throws IOException {
+    private static AccountStore.Use startNow(AccountStore store, Spending spending, String account, String library, String kind, String entry, String payer, long estimateMicros, long estimateMinutes, String job, long nextStep) throws IOException {
         String id = AccountStore.id("use_");
         Spending.Use asked = new Spending.Use(id, account, library, kind, entry == null ? "" : entry, payer, Math.max(0, estimateMicros), Math.max(0, estimateMinutes), job == null ? "" : job);
         Spending.Answer a;
@@ -37,6 +37,9 @@ final class Uses {
             a = Spending.Answer.no(Pages.t("The service could not check this account's spending just now, so nothing was started. Ask again in a minute."));
         }
         if (a == null) a = Spending.Answer.no(Pages.t("The service could not check this account's spending just now, so nothing was started. Ask again in a minute."));
+        // a run a cap stopped, resumed: its use must leave room for the step it stopped before, or it would stop again at once (0.8.5)
+        if (a.yes() && nextStep > 0 && a.ceilingMicros() >= 0 && nextStep > a.ceilingMicros())
+            a = Spending.Answer.no(Pages.t(NO_ROOM, Caps.dollarsUp(nextStep), Caps.dollarsDown(a.ceilingMicros())));
         AccountStore.Use u = new AccountStore.Use(id, account, library, kind, asked.entry(), payer, asked.job(), asked.estimateMicros(), asked.estimateMinutes(), a.ceilingMicros(), a.ceilingMinutes(),
                 a.yes() ? "open" : "refused", a.said() == null ? "" : a.said(), System.currentTimeMillis(), 0, 0);
         try { store.addUse(u); }
@@ -52,8 +55,16 @@ final class Uses {
      * so two starts at one moment cannot both pass a cap of one; a plug-in keeps its own counts, and is asked outside any transaction.
      */
     static AccountStore.Use start(AccountStore store, Spending spending, String account, String library, String kind, String entry, String payer, long estimateMicros, long estimateMinutes, String job) throws IOException {
-        if (!(spending instanceof CapsSpending) || account == null) return startNow(store, spending, account, library, kind, entry, payer, estimateMicros, estimateMinutes, job);
-        return store.holdingAccount(account, () -> startNow(store, spending, account, library, kind, entry, payer, estimateMicros, estimateMinutes, job));
+        return start(store, spending, account, library, kind, entry, payer, estimateMicros, estimateMinutes, job, 0);
+    }
+
+    /** What a resumed run is told when its use would leave no room for the step it stopped before: it waits as it was. */
+    static final String NO_ROOM = "The next step of this run could cost up to {0}, and only {1} is left under its cap, so it waits as it was. Whoever runs the service can raise the cap.";
+
+    /** The same, for a run a cap stopped, resumed: {@code nextStep}, what the step it stopped before could cost, must fit in the use's ceiling. */
+    static AccountStore.Use start(AccountStore store, Spending spending, String account, String library, String kind, String entry, String payer, long estimateMicros, long estimateMinutes, String job, long nextStep) throws IOException {
+        if (!(spending instanceof CapsSpending) || account == null) return startNow(store, spending, account, library, kind, entry, payer, estimateMicros, estimateMinutes, job, nextStep);
+        return store.holdingAccount(account, () -> startNow(store, spending, account, library, kind, entry, payer, estimateMicros, estimateMinutes, job, nextStep));
     }
 
     /**

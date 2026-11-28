@@ -52,6 +52,7 @@ import org.researchzosho.drive.ContentJudge;
 import org.researchzosho.drive.DeclineJudge;
 import org.researchzosho.drive.Declined;
 import org.researchzosho.drive.DriveClient;
+import org.researchzosho.drive.ModelWait;
 import org.researchzosho.records.RecordSource;
 import org.researchzosho.records.RecordSources;
 import org.researchzosho.tools.ContentPolicy;
@@ -627,6 +628,14 @@ public final class Researcher {
     public void stopWhen(BooleanSupplier s) { this.stopWhen = s == null ? () -> false : s; }
 
     /**
+     * The most one reply of this run may write, in tokens; 0 (the default) leaves each turn the window's share (0.8.5). A run whose
+     * answer a program reads for a short list sets it: the research of a career search's field asks 8,192, the cap worker turns have,
+     * after its report writer once wrote 12,692 tokens in 8.4 minutes in one turn for a list of at most forty employers.
+     */
+    private volatile int replyMost = 0;
+    public Researcher replyMost(int tokens) { this.replyMost = Math.max(0, tokens); return this; }
+
+    /**
      * Asked just before the report is filed: false when a stop came first, and then nothing is filed. The daemon asks its job ledger
      * ({@link Jobs#beginFiling}), which marks the job as filing its report, so that a stop and the filing never cross; without it, the
      * run's own stop is enough.
@@ -1066,26 +1075,57 @@ public final class Researcher {
      * Run one ask. {@code known} is the library's context block for the question ("" when none). The run works under its stop: when a
      * person asks for it, whatever the run is waiting for ends, and the run ends as {@link Stopped} and returns nothing to file.
      */
-    /** The tokens this run's calls used: {prompt, cached, completion}, counted on every thread of the run. */
-    final long[] usage = new long[3];
+    /**
+     * The tokens this run's calls used, counted on every thread of the run: {prompt, cached, completion} of every call, those a resumed run
+     * gave back from its kept work among them; then the same of the calls this run made itself (0.8.5), which its line on the ledger gives,
+     * so a stop and its resume write each call once.
+     */
+    final long[] usage = new long[6];
     final long startedMs = System.currentTimeMillis();
     /** The named model this run runs on, when the service said; its prices make the run's cost. */
     ModelEntries.Entry entry;
     public void entry(ModelEntries.Entry e) { this.entry = e; }
     public long[] usage() { synchronized (usage) { return usage.clone(); } }
+    /** The calls this run made itself, {prompt, cached, completion}: what its line on the ledger gives (0.8.5). */
+    public long[] fresh() { long[] u = usage(); return new long[]{u[3], u[4], u[5]}; }
     /** What the run cost at the entry's prices, in dollars; 0 without prices. */
     public double cost() { long[] u = usage(); return entry == null ? 0 : entry.cost(u[0], u[1], u[2]); }
+    /** What the calls this run made itself cost at the entry's prices. */
+    public double freshCost() { long[] u = fresh(); return entry == null ? 0 : entry.cost(u[0], u[1], u[2]); }
+    /**
+     * What the job's earlier runs wrote on the ledger, when this run takes up kept work (0.8.5): with {@link #freshCost} the whole a report
+     * says it cost. Its calls given back cost what they cost when they were made, on those lines, cache and all.
+     */
+    private volatile double spentBefore = -1;
+    public void spentBefore(double dollars) { spentBefore = Math.max(0, dollars); }
+    /** What the run cost in all: a run taken up again, its earlier runs' lines (on whatever model) with this one's own calls; else its count. */
+    public double wholeCost() { return spentBefore >= 0 ? spentBefore + freshCost() : cost(); }
     /** The sentence under the question: who researched it and what it cost. "" when no entry is known. */
     /** Why best judgement chose this run's model, when it did; "" otherwise. */
     String why = "";
     public void why(String w) { this.why = w == null ? "" : w; }
+
+    /** How long the job waited for its model before this process worked on it, ms: its earlier processes' waits and its time in line (0.8.5). */
+    private volatile long waitedBeforeMs;
+    public void waitedBefore(long ms) { waitedBeforeMs = Math.max(0, ms); }
+    /** What the person did to take the run up again, said in the report ("Taken up again after it failed, at turn 14."); "" for a run never taken up. */
+    private volatile String takenUp = "";
+    public void takenUp(String said) { takenUp = said == null ? "" : said.strip(); }
+
+    /** The report's sentence on how the run came through its model being away and being taken up again; "" when neither happened. */
+    String recoverySaid() {
+        ModelWait.Job w = ModelWait.current();
+        long ms = waitedBeforeMs + (w == null ? 0 : w.pausedMs());
+        String waited = ms >= 60_000 ? "It waited " + Jobs.durationSaid(ms) + " for its model, which did not count against its limits." : "";
+        return (takenUp + " " + waited).strip();
+    }
 
     public String researchedBy() {
         if (entry == null) return "";
         long[] u = usage();
         String tokens = u[0] >= 1_000_000 ? String.format(Locale.ROOT, "%.1f M", u[0] / 1e6) : String.format(Locale.ROOT, "%,d", u[0]);
         String cache = u[0] > 0 && u[1] > 0 ? ", " + Math.round(100.0 * u[1] / u[0]) + " % of it from the cache" : "";
-        String cost = entry.prices() == null ? "" : String.format(Locale.ROOT, ", about $%.2f at the entry's prices", cost());
+        String cost = entry.prices() == null ? "" : String.format(Locale.ROOT, ", about $%.2f at the entry's prices", wholeCost());
         return "Researched by " + entry.name() + " (" + entry.model() + " via " + entry.host() + "): " + tokens + " prompt tokens" + cache + ", " + String.format(Locale.ROOT, "%,d", u[2]) + " written" + cost + "." + (why.isEmpty() ? "" : " Chosen by best judgement: " + why + ".");
     }
 
@@ -1260,7 +1300,7 @@ public final class Researcher {
         runStats.put("unaffordable_gaps", openAll.size());
         runStats.put("sources_noted", notedSources(evidenceText).size());
         { long[] u = usage(); runStats.put("tokens_prompt", u[0]); runStats.put("tokens_cached", u[1]); runStats.put("tokens_completion", u[2]); }
-        if (entry != null) { runStats.put("model_entry", entry.name()); runStats.put("model", entry.model()); runStats.put("host", entry.host()); if (entry.prices() != null) runStats.put("cost", Math.round(cost() * 100) / 100.0); }
+        if (entry != null) { runStats.put("model_entry", entry.name()); runStats.put("model", entry.model()); runStats.put("host", entry.host()); if (entry.prices() != null) runStats.put("cost", Math.round(wholeCost() * 100) / 100.0); }
         runStats.put("fetches_distinct", fetchedInRun.size());
         runStats.put("fetches_served_from_run", servedFromRun.get());
         runStats.put("shelf_reads", readsInRun.get());
@@ -1396,12 +1436,13 @@ public final class Researcher {
                 id -> {
                     for (String f : asked) Fields.record(store, id, jobId, f, how);
                     if (!letIn.isEmpty()) ContentOffer.record(store, id, jobId, letIn, allowHow);   // before the report, as the fields ledger is
-                }, questionNote(ContentOffer.reportSentence(letIn), researcher.researchedBy(), RunLimits.reportSentence(ask, researcher.paid, r.stats() != null && r.stats().path("ceiling_cut").asBoolean(false))), researcher.title, languageDecided(researcher.askedFormat), researcher.written);
+                }, questionNote(ContentOffer.reportSentence(letIn), (researcher.researchedBy() + " " + researcher.recoverySaid()).strip(), RunLimits.reportSentence(ask, researcher.paid, r.stats() != null && r.stats().path("ceiling_cut").asBoolean(false))), researcher.title, languageDecided(researcher.askedFormat), researcher.written);
         // a field's own reading of its report: the dossier fields file the Timeline's dated events as claims, so the shelves hold what the report found
         for (Profile p : Fields.forRun(store, ask)) { try { List<String> more = p.onReport(store, inv); if (!more.isEmpty()) researcher.log.accept(p.name() + ": " + more.size() + " claims filed from the report's timeline"); } catch (IOException | RuntimeException e) { researcher.log.accept(p.name() + ": the report's timeline was not read into claims (" + e.getMessage() + ")"); } }
         researcher.onFiled.accept(inv.id());   // on the shelves: a restart from here on does not file it again
         long worked = (System.currentTimeMillis() - researcher.startedMs + researcher.cp.elapsedBeforeMs()) / 1000;   // a resumed run's time is every process's
-        if (researcher.entry != null) { try { Spend.record(store, jobId, inv.id(), researcher.entry, researcher.usage(), researcher.cost(), worked, "filed", ask.maxTurns() > 0 && ask.maxTurns() <= 12 ? "quick" : "research"); } catch (IOException e) { researcher.log.accept("spend: not recorded (" + e.getMessage() + ")"); } }
+        // the calls this run made itself: a resumed run's earlier calls are on its earlier lines (0.8.5)
+        if (researcher.entry != null) { try { Spend.record(store, jobId, inv.id(), researcher.entry, researcher.fresh(), researcher.freshCost(), worked, "filed", ask.maxTurns() > 0 && ask.maxTurns() <= 12 ? "quick" : "research"); } catch (IOException e) { researcher.log.accept("spend: not recorded (" + e.getMessage() + ")"); } }
         researcher.pictures.tally(store, jobId, inv.id(), worked);   // a hosted seeing entry's calls, as the translator's
         // the research log: every search this run made, under the question's subject, with the report it belongs to
         List<SearchLog.Entry> made = new ArrayList<>();
@@ -3639,7 +3680,9 @@ public final class Researcher {
         /** The run's record, which keeps the decisions made against the clock and gives them back on a resumed run. */
         void keptIn(Checkpoint c) { cp = c == null ? Checkpoint.NONE : c; }
         /** The run's own clock, ms: the time it has worked, standing while a resumed run gives back its kept work ({@link Checkpoint#runMs}). */
-        long runNow() { return cp.keeps() ? cp.runMs() : workedMs + (System.currentTimeMillis() - startedAt); }
+        long runNow() { return cp.keeps() ? cp.runMs() : workedMs + Math.max(0, System.currentTimeMillis() - startedAt - (waits == null ? 0 : waits.pausedMs())); }
+        /** The job's wait for its model, made on the run's thread: the clock leaves it out (0.8.5). */
+        private final ModelWait.Job waits = ModelWait.current();
         /** Whether the ask has a time ceiling. */
         boolean timed() { return ceilingMs > 0; }
         /** Stop the workers of this round at three fifths of the time left, so a second round has time to read: decided once, and kept. */
@@ -3734,6 +3777,7 @@ public final class Researcher {
      * ({@link #askAgain}): asked again with the same limit, it runs out again.
      */
     private ObjectNode chat(ArrayNode history, ArrayNode tools, int maxTokens) {
+        if (replyMost > 0) maxTokens = Math.min(replyMost, maxTokens);   // this run's own most for one reply, below the window's share
         try { return chatTurn(history, tools, maxTokens); }
         catch (Stopping.Requested stop) { throw stopped(stop); }   // stopped while the model was asked: the call was given up
     }
@@ -3838,17 +3882,7 @@ public final class Researcher {
      * out again. A server another program owns goes away for a minute or two when that program restarts it (Wyrdsekai moves its brain
      * between the card and RAM that way), and for longer at night.
      */
-    static boolean serverAway(Throwable e) {
-        String m = String.valueOf(e.getMessage());
-        if (m.startsWith("drive HTTP 502") || m.startsWith("drive HTTP 503") || m.startsWith("drive HTTP 504")) return true;
-        for (Throwable c = e instanceof IOException ? e : e.getCause(); c != null; c = c.getCause()) {
-            if (c instanceof DriveClient.ErrorStatus s) return s.status == 502 || s.status == 503 || s.status == 504;
-            if (c instanceof HttpConnectTimeoutException) return true;
-            if (c instanceof HttpTimeoutException || c instanceof JsonProcessingException) return false;
-            if (c instanceof IOException io) return !String.valueOf(io.getMessage()).contains(" answered HTTP ");   // a 5xx about this request is its answer
-        }
-        return false;
-    }
+    static boolean serverAway(Throwable e) { return ModelWait.isAway(e); }
 
     /** The waits between asking an absent model server again: 5 seconds, 10, then every 15. */
     static volatile long[] awayWaitsMs = {5_000, 10_000, 15_000};
@@ -3864,28 +3898,22 @@ public final class Researcher {
         long start = System.currentTimeMillis();
         String why = first.getCause() == null ? first.getMessage() : first.getCause().getMessage();
         log.accept("drive: the model server is not answering (" + why + "); the run waits for it and goes on when it answers");
-        RuntimeException last = first;
         try {
-            for (int i = 0; ; i++) {
-                long wait = awayWaitsMs[Math.min(i, awayWaitsMs.length - 1)];
+            // a job's wait (0.8.5): its clock stands still while it waits, its record says so, and a long wait parks it; outside a job, the run's time bounds it
+            T back = ModelWait.again(ModelWait.current(), driveAddress == null ? "" : driveAddress, null, call, first, Researcher::serverAway, awayWaitsMs, () -> {
                 long deadline = currentBudget.deadlineMs();
-                if (deadline > 0 && System.currentTimeMillis() + wait >= deadline) {
-                    log.accept("drive: the run's time ran out while it waited " + (System.currentTimeMillis() - start) / 1000 + " s for the model server");
-                    throw last;
-                }
-                try { Stopping.sleep(wait); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw last; }
-                if (stopWhen.getAsBoolean()) { log.accept("stopped: a person stopped this run while it waited for the model server"); throw new Stopped(); }
-                try {
-                    T back = call.get();
-                    log.accept("drive: the model server answers again after " + (System.currentTimeMillis() - start) / 1000 + " s; the run goes on");
-                    return back;
-                } catch (Declined | Stopping.Requested d) {
-                    throw d;
-                } catch (RuntimeException e) {
-                    if (!serverAway(e)) throw e;
-                    last = e;
-                }
-            }
+                if (deadline <= 0 || System.currentTimeMillis() < deadline) return false;
+                log.accept("drive: the run's time ran out while it waited " + (System.currentTimeMillis() - start) / 1000 + " s for the model server");
+                return true;
+            });
+            log.accept("drive: the model server answers again after " + (System.currentTimeMillis() - start) / 1000 + " s; the run goes on");
+            return back;
+        } catch (ModelWait.Parked parked) {
+            log.accept("drive: the model server has not answered for " + (System.currentTimeMillis() - start) / 1000 + " s; the run keeps its work and waits in line for it");
+            throw parked;
+        } catch (Stopping.Requested stop) {
+            if (stopWhen.getAsBoolean()) { log.accept("stopped: a person stopped this run while it waited for the model server"); throw new Stopped(); }
+            throw stop;
         } finally {
             WAITED.get()[0] += System.currentTimeMillis() - start;
         }

@@ -615,7 +615,7 @@ public final class VideoRecall {
         if (lines.isEmpty()) return List.of();
         List<Hit> out = new ArrayList<>();
         Embeddings.Embedder embedder = EMBEDDER.get();
-        float[] q = embedder == null ? null : embedder.embed(description);
+        float[] q = embedder == null ? null : embedder.embedQuery(description);   // a search for the moments: a query, in the form its model wants (0.8.5)
         if (q != null) {
             List<String> texts = new ArrayList<>(); for (FrameLine l : lines) texts.add(l.line());
             List<float[]> vs = embedder.embedAll(texts);

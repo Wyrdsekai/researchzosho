@@ -209,7 +209,7 @@ final class PhoneCli {
         if (all.isEmpty()) return "No phone is paired. researchzosho phone pair shows the code to scan.\n  " + newOnes;
         StringBuilder b = new StringBuilder();
         for (Phones.Phone p : all) {
-            double spent = Spend.phoneMonth(store, p.id());
+            double spent = Holds.phoneMonthSaid(store, p);
             b.append("  ").append(p.name()).append("  paired ").append(Phones.shown(p.paired())).append(", last used ").append(Phones.shown(p.used()))
              .append(", ").append(p.keys().size() == 1 ? "1 browser" : p.keys().size() + " browsers")
              .append("; this month ").append(Spend.dollars(spent)).append(" on paid models, cap ").append(Phones.capSaid(p.cap(), Chrome.ENGLISH)).append('\n');
@@ -226,7 +226,7 @@ final class PhoneCli {
         String name = String.join(" ", args.subList(0, args.size() - 1));
         Phones.Phone p = Phones.cap(name, dollars);
         if (p == null) return new Share.Outcome(1, "No phone is called " + name + ". researchzosho phone list shows them.");
-        return new Share.Outcome(0, p.name() + ": the cap on paid models is now " + Phones.capSaid(p.cap(), Chrome.ENGLISH) + "; this month so far " + Spend.dollars(Spend.phoneMonth(store, p.id())) + "."
+        return new Share.Outcome(0, p.name() + ": the cap on paid models is now " + Phones.capSaid(p.cap(), Chrome.ENGLISH) + "; this month so far " + Spend.dollars(Holds.phoneMonthSaid(store, p)) + "."
                 + (p.cap() < 0 ? " Nothing from this phone is refused or stopped for spending; a model entry's own cap still holds." : ""));
     }
 

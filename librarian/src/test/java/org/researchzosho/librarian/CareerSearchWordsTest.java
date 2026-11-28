@@ -18,6 +18,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -179,8 +180,8 @@ class CareerSearchWordsTest {
     }
 
     @Test void theSummarySaysWhyItsSearchesWentWhereTheyWentAndTheSearchBySiteTakesNoFallback() {
-        assertEquals("No key for a paid search service is set, so the free one answered them.", CareerFind.whyLine(Set.of(), 9, 0, false));
-        assertEquals("", CareerFind.whyLine(Set.of(), 63, 63, true), "a paid search made: the look-ups' line already says which and how many");
+        assertEquals("No key for a paid search service is set, so every web search went to the free search engine.", CareerFind.whyLine(Set.of(), 9, 0, false), "a sentence of its own, with the web searches' count in the report");
+        assertEquals("", CareerFind.whyLine(Set.of(), 63, 63, true), "a paid search made: the closing line says how many");
         assertEquals("", CareerFind.whyLine(Set.of(), 0, 0, false), "nothing searched, nothing said");
         assertEquals("This month's 1,000 searches through Brave are used; the web search goes on with SearXNG until the month turns.",
                 CareerFind.whyLine(Set.of("this month's 1,000 searches through Brave are used; the web search goes on with SearXNG until the month turns"), 4, 0, true), "a paid engine at its limit, in the web search's words");
@@ -217,8 +218,112 @@ class CareerSearchWordsTest {
         assertTrue(rows.stream().allMatch(r -> r.verdict().passes()), "an opening whose place is not given stays on the page");
         CareerFind.View v = new CareerFind.View(cut, List.of(), rows, 2, 0, Map.of(), "", List.of());
         String said = CareerFind.summary(v, 2, 0, 0, 0);
-        assertTrue(said.contains("1 opening fits what you decided, at 1 employer. 1 more is a near miss: the role elsewhere or remote, or the place with another role, or no place given."), said);
+        assertTrue(said.contains("1 opening fits what you decided, at 1 employer. 1 more is a near miss: the role elsewhere or remote, or the place with another role, or no place given, or remote without saying from where or at an employer that hires in another country, or a title shared with a role you keep out."), said);
     }
+
+    // The search's summary, five wordings the measurements of 2026-11-26/27 found unclear or untrue (0.8.5)
+
+    static CareerFind.Row row(Cut cut, String company, String title, String place) {
+        CareerSources.Opening o = CareerSources.opening(company, title, place, false, "https://x/" + (company + title + place).hashCode(), "", "", "t", "", "", "");
+        return new CareerFind.Row(o, null, CareerCut.judge(cut, o, List.of("Harbor Defence")), 0, null, null);
+    }
+
+    static ObjectNode employer(String name, String from) {
+        ObjectNode c = new ObjectMapper().createObjectNode().put("name", name).put("by", "library").put("from", from).put("state", "").put("read_at", LocalDate.now().toString());
+        c.putObject("feed").put("kind", "lever").put("token", name.toLowerCase(Locale.ROOT)).put("system", "Lever");
+        return c;
+    }
+
+    @Test void theWayAnEmployerWasFoundIsSaidAsTheEmployersNotThisSearchs() {
+        // 34's summary said "50 of them came from searching the hiring sites (35) and Exa (15)" beside "The search of the hiring sites ... gave
+        // no employer this time": the first counted employers found by earlier searches
+        Cut cut = new Cut(List.of("Engineer"), List.of(), List.of(), List.of(), List.of("Columbus"), "", List.of(), List.of(), List.of(), 0, 0, "library", "", "", List.of(), 0, List.of("Security Engineer"), List.of());
+        List<CareerFind.Row> rows = List.of(row(cut, "Gearbox", "Security Engineer", "Columbus, OH"), row(cut, "Kiln", "Security Engineer II", "Columbus, OH"));
+        CareerFind.View v = new CareerFind.View(cut, List.of(employer("Gearbox", "search"), employer("Kiln", "exa")), rows, 2, 0, Map.of(), "", List.of());
+        String said = CareerFind.summary(v, 2, 0, 0, 0);
+        assertTrue(said.contains(" 2 of them are at employers found by searching the hiring sites for the titles you want (1) and by Exa's search by meaning (1), in this search or an earlier one."), said);
+    }
+
+    @Test void aSearchOfTheHiringSitesThatFoundOnlyEmployersOnTheListSaysSo(@TempDir Path tmp) throws Exception {
+        LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
+        cutAnswer = """
+                {"role_titles": ["Engineer"], "places": ["Columbus", "Ohio"], "remote": "fine", "remote_where": ["US"], "search_titles": ["Security Engineer"]}""";
+        Career.Seeker s = seeker(store, tmp, "Security engineer");
+        Cut cut = CareerCut.make(store, s);
+        searches.put("\"Security Engineer\" (\"Columbus\" OR \"Ohio\" OR \"Remote\") (site:jobs.ashbyhq.com OR site:greenhouse.io OR site:jobs.lever.co)", List.of(new Hit("Gearbox - Security Engineer", "https://jobs.lever.co/gearbox/5c4b3a29-aa10-4f00-8d3e-000000000003")));
+        pages.put("https://api.lever.co/v0/postings/gearbox?mode=json", """
+                [{"text": "Security Engineer", "categories": {"location": "Columbus, OH"}, "createdAt": %d, "hostedUrl": "https://jobs.lever.co/gearbox/5c4b3a29-aa10-4f00-8d3e-000000000003", "descriptionPlain": "Gearbox builds gearboxes in Columbus."}]"""
+                .formatted(LocalDate.now().minusDays(3).toEpochDay() * 86_400_000L));
+        CareerSources.SEARCH_GAP_MS = 0;
+        try {
+            List<ObjectNode> first = CareerFind.companyList(store, s, cut, POSTED, x -> { }, () -> false, null, false);
+            assertTrue(first.stream().anyMatch(c -> c.path("name").asText().equals("Gearbox")), first.toString());
+            CareerFind.saveCompanies(store, s, first);
+            CareerFind.SAID.remove();
+            CareerFind.companyList(store, s, cut, POSTED, x -> { }, () -> false, null, false);
+            assertTrue(CareerFind.SAID.get().contains("The search of the hiring sites for the titles you want found no new employer this time: the one it found is on your list already."), CareerFind.SAID.get().toString());
+        } finally { CareerFind.SAID.remove(); }
+    }
+
+    @Test void oneEmployerOfThePublicRecordsIsOne() {
+        assertEquals(" The public records give 1 employer of your place; the model read 1 of them against what you want this time.", CareerFind.recordsSaid(1, 1));
+        assertEquals(" The public records give 5 employers of your place; the model read 0 of them against what you want this time.", CareerFind.recordsSaid(5, 0));
+        assertEquals("", CareerFind.recordsSaid(0, 0));
+    }
+
+    @Test void aSiteThatSaidLaterIsNamedForWhatItIs() {
+        // "Workable and <a directory of companies> asked the library to come back later, so the employers on them keep their boards": the
+        // second is not a hiring system (seen on 2026-11-27)
+        Cut cut = new Cut(List.of("Engineer"), List.of(), List.of(), List.of(), List.of(), "", List.of(), List.of(), List.of(), 0, 0, "library", "", "", List.of(), 0, List.of("Security Engineer"), List.of());
+        CareerSources.Wanted w = CareerFind.wanted(cut, List.of());
+        w.laterSites().put("apply.workable.com", 0L);
+        w.laterSites().put("companies-directory.example", 0L);
+        List<ObjectNode> list = List.of(employer("Gearbox", "search"), employer("Kiln", "search").put("note", CareerSources.NOT_KNOWN_YET));
+        assertEquals("Workable asked the library to come back later, so the employers on it keep their boards and are read at the next search, and the next search looks again for the boards of 1 employer that may be on it; "
+                + "the search waited at most a minute for it in all. The site companies-directory.example, which is not a hiring system, asked the same; the search went on without it this time.", CareerFind.laterLine(w, list));
+        CareerSources.Wanted only = CareerFind.wanted(cut, List.of());
+        only.laterSites().put("companies-directory.example", 0L);
+        assertEquals("The site companies-directory.example, which is not a hiring system, asked the library to come back later; the search went on without it this time.", CareerFind.laterLine(only, List.of()));
+        assertEquals("", CareerFind.laterLine(CareerFind.wanted(cut, List.of()), List.of()));
+    }
+
+    @Test void whenNothingFitsTheSummarySaysWhatKeptTheOpeningsOutWhateverTheirNumber() {
+        // B5-50 on 2026-11-27: 8 boards read, no carpentry seat, and the summary said only "0 openings fit what you decided, at 0 employers"
+        Cut cut = new Cut(List.of("Engineer"), List.of(), List.of(), List.of(), List.of("Columbus"), "no", List.of(), List.of(), List.of(), 0, 0, "library", "", "", List.of(), 0, List.of("Security Engineer"), List.of());
+        List<CareerFind.Row> aside = List.of(row(cut, "Gearbox", "Account Executive", "Columbus, OH"), row(cut, "Gearbox", "Payroll Clerk", "Columbus, OH"),
+                row(cut, "Kiln", "Security Engineer", "Denver, CO"), row(cut, "Harbor Defence", "Security Engineer", "Columbus, OH"));
+        assertTrue(aside.stream().noneMatch(r -> r.verdict().passes()));
+        CareerFind.View v = new CareerFind.View(cut, List.of(employer("Gearbox", "search"), employer("Kiln", "search")), List.of(), 4, 0, Map.of(), "", aside);
+        String said = CareerFind.summary(v, 2, 0, 0, 0);
+        assertTrue(said.contains("0 openings fit what you decided, at 0 employers. Of the 4 openings read, 2 have titles other than the ones you want, 1 is not where you want to work and 1 is at an employer or has a word you keep out."), said);
+        assertFalse(CareerFind.summary(new CareerFind.View(cut, List.of(employer("Gearbox", "search")), List.of(row(cut, "Gearbox", "Security Engineer", "Columbus, OH")), 1, 0, Map.of(), "", aside), 1, 0, 0, 0).contains("Of the"),
+                "an opening that fits: the openings set aside are on the page, not in the summary");
+    }
+
+    @Test void theSummaryIsOneAccountTheFilterFirstTheKindBesideTheCountsAndAKeyAdvisedOnce() {
+        // read as a person reads it on 2026-11-27: the filter the search used came in the middle, the employers kept out by their kind near the
+        // end, far from the counts they explain, and with the free engine's sentence the advice to set a key twice (0.8.5)
+        String said = CareerFind.account("Your search used the filter made on 2026-11-26, because the model did not answer; it is made again at the next search.",
+                "The search looked at 23 employers and could read the openings of 4 of them. 0 openings fit what you decided, at 0 employers.",
+                "7 openings at 2 employers of a kind you rule out (defence) were kept out: Harbor Works and Kestrel Labs. To see one's openings, keep it in your list of employers.",
+                " The public records give 146 employers of your place; the model read 60 of them against what you want this time.", List.of(CareerFind.LEFT_SITES),
+                PAID_NONE, CareerFind.whyLine(Set.of(), 36, 0, false));
+        assertTrue(said.startsWith("Your search used the filter made on 2026-11-26, because the model did not answer; it is made again at the next search. The search looked at 23 employers"), said);
+        assertTrue(said.contains("0 openings fit what you decided, at 0 employers. 7 openings at 2 employers of a kind you rule out"), said);
+        assertTrue(said.indexOf("of a kind you rule out") < said.indexOf("The public records give") && said.indexOf("The public records give") < said.indexOf(CareerFind.LEFT_SITES), said);
+        assertFalse(said.contains("No key for a paid search service is set"), "the free engine's sentence says what a key does: once");
+        assertTrue(said.endsWith(CareerFind.LEFT_SITES + " " + PAID_NONE), "what was paid comes last, in one line: " + said);
+        assertTrue(CareerFind.account("", "0 openings fit what you decided, at 0 employers.", "", "", List.of(), PAID_NONE, CareerFind.whyLine(Set.of(), 36, 0, false))
+                .endsWith("0 employers. " + CareerFind.NO_KEY + " " + PAID_NONE), "with no other sentence on keys, said before what was paid");
+        String month = "This month's 1,000 searches through Brave are used; the web search goes on with SearXNG until the month turns.";
+        String paid = "This search paid for 9 web searches (it can pay for 37 at most); the detail is on the Career page, under Searches. 2 look-ups were not made, since the paid ones were used and no free search engine answered; the next search makes them.";
+        String closed = CareerFind.account("", "3 openings fit what you decided, at 2 employers.", "", "", List.of(), paid, CareerFind.whyLine(Set.of(month), 12, 9, true));
+        assertTrue(closed.endsWith("2 employers. " + month + " " + paid), "a paid engine's month's limit stays, and the summary ends with what was paid and the look-ups left: " + closed);
+        assertFalse(closed.contains("Web searches this time") || closed.contains("Looking up the employers") || closed.contains("researchzosho search start"), "the rest of the account is the search's report: " + closed);
+    }
+
+    /** The closing line of a search that paid for nothing, as CareerLookups.line says it. */
+    static final String PAID_NONE = "This search paid for no web search; the detail is on the Career page, under Searches.";
 
     @Test void aSystemAddedToTheTableAddsNoSearchBySite() {
         List<CareerSources.Site> sixteen = new ArrayList<>(CareerSources.SITES);

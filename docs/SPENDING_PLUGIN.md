@@ -106,8 +106,9 @@ without their key, helpers). When the answer gives it no `ceiling_dollars`, the 
 ($1 unless set, `off` for none); give it one of your own to hold them otherwise. A job past its `ceiling_minutes` is stopped by the
 gates' watch as at its ceiling.
 
-Once a use has started, the node's gates hold it to its ceiling: a call paid by the operator is refused once the use has spent
-its ceiling and a tenth more (at least $0.25), so the work's last step can finish. With a plug-in the gates hold only that: the
+Once a use has started, the node's gates hold it to its ceiling: a call paid by the operator puts aside the most it may cost first,
+and is not made when what the use spent and that most would pass its ceiling (until 0.8.5 the gates let a use go a tenth past it,
+at least $0.25). With a plug-in the gates hold only that: the
 built-in month, searches, fetches and storage caps are the plug-in's to decide in its answers. Work on a person's own key is
 theirs and is not held to the ceiling.
 

@@ -184,12 +184,35 @@ public final class Gated {
 
     /** A gate's refusal: the sentence the person is told (a cap reached, a call that is no use's), never tried again. A router that has nobody left to send a request to refuses the same way ({@code DriveClient.NotServed}). */
     public static class Refused extends IllegalStateException {
+        /**
+         * What kind of no it is (0.8.5): a cap's, the provider's credit, the caps' store that could not be asked, a wait for room that ran
+         * out, a node's gate's own (an account not active, a call that is no use's), or another (a router with no provider left): made with
+         * no kind, a refusal is another, never taken for any of the rest.
+         */
+        public static final String CAP = "cap", CREDIT = "credit", STORE = "store", WAITED = "waited", GATE = "gate", OTHER = "other";
         public final String use;
+        public final String kind;
         public Refused(String said) { this(said, null); }
-        public Refused(String said, String use) { super(said); this.use = use; }
+        public Refused(String said, String use) { this(said, use, OTHER); }
+        public Refused(String said, String use, String kind) { super(said); this.use = use; this.kind = kind == null ? OTHER : kind; }
     }
 
-    /** Told of a cap's refusal (402) of a use's call, before it is thrown: the library stops the work that use is, to resume it later. */
+    /**
+     * The header a library's drive client puts on its billed sends to a node's gate (0.8.5): it waits and asks again when the gate says
+     * "not now" (409). A caller without it (a pre-run probe, the reranker, the helpers' embeddings, a search, a library of an earlier
+     * version, a program's own client) is answered as before when other calls fill the room: refused at the cap.
+     */
+    public static final String WAITS = "X-RZ-Can-Wait";
+
+    /** Whether this thread is inside a billed send of the drive client, whose requests say {@link #WAITS}. */
+    private static final ThreadLocal<int[]> ASKS_AGAIN = ThreadLocal.withInitial(() -> new int[1]);
+    public static void askingAgain(boolean on) { ASKS_AGAIN.get()[0] += on ? 1 : -1; }
+    public static boolean asksAgain() { return ASKS_AGAIN.get()[0] > 0; }
+
+    /**
+     * Told of a cap's refusal (402) of a use's call, before it is thrown: the library stops the work that use is, to resume it later. The
+     * sentence may carry a second line: what the work is told when no step of it had run, and it does not start.
+     */
     public static volatile BiConsumer<String, String> CAPPED = (use, said) -> { };
 
     /** The mark a gate's refusal carries in its answer, so another server's 402 or 403 is not taken for one. */
@@ -202,8 +225,12 @@ public final class Gated {
             JsonNode j = new ObjectMapper().readTree(body);
             if (j.path(MARK).asBoolean(false)) {
                 String said = j.path("error").path("message").asText("The service's gate refused the call."), use = j.path("use").asText("");
-                if (status == 402 && !use.isEmpty()) CAPPED.accept(use, said);
-                throw new Refused(said, use.isEmpty() ? null : use);
+                // what the work is told if no step of it had run yet goes with it, on a line of its own: it does not start (0.8.5)
+                String first = j.path("not_started").asText("");
+                long next = Math.round(j.path("next_step_dollars").asDouble(-1) * 1_000_000);   // and what the step not made could have cost: a resume waits for room for it
+                if (status == 402 && !use.isEmpty()) CAPPED.accept(use, first.isEmpty() ? said : said + "\n" + first + (next >= 0 ? "\n" + next : ""));
+                // a cap's no is a 402 the gate says is one (budget_exceeded); an account suspended, a call that is no use's: the gate's own
+                throw new Refused(said, use.isEmpty() ? null : use, status == 402 && "budget_exceeded".equals(j.path("error").path("code").asText("")) ? Refused.CAP : Refused.GATE);
             }
         } catch (IOException notJson) { /* not a gate's */ }
     }
@@ -217,6 +244,7 @@ public final class Gated {
         if (c == null || c[0] == null || c[0].isBlank()) { if (!helper) UNMARKED.accept(url); return b; }
         b.header(USE, c[0]);
         b.header(LANE, c.length > 1 && WAITING.equals(c[1]) ? WAITING : BACKGROUND);
+        if (asksAgain()) b.header(WAITS, "1");   // a billed send of the drive client: it waits when told "not now"
         if (c.length > 2 && c[2] != null && c[2].matches("[a-z]{2}(-[A-Za-z]{2,4})?")) b.header(LANG, c[2]);   // the language a refusal is said in
         return b;
     }

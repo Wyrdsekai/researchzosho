@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -145,11 +146,15 @@ class CareerExaPassTest {
         Cut cut = CareerCut.make(store, s);
         CareerFind.companyList(store, s, cut, POSTED, x -> { }, () -> false, null, true);
 
-        assertEquals(3, exaBodies.size(), "one search for each title, three by default");
+        // a person who takes on site or remote: one search on site and one remote for each title, the place's first, four by default (0.8.5)
+        assertEquals(4, exaBodies.size(), "four searches by default");
         JsonNode first = M.readTree(exaBodies.get(0));
-        assertEquals("Security Engineer job posting in Columbus, Ohio, or remote in US", first.path("query").asText());
+        assertEquals("Security Engineer job posting in Columbus, Ohio", first.path("query").asText());
+        assertEquals("Security Engineer job posting, fully remote, open to candidates in United States", M.readTree(exaBodies.get(1)).path("query").asText());
+        assertEquals("Security Architect job posting in Columbus, Ohio", M.readTree(exaBodies.get(2)).path("query").asText());
+        assertEquals("Security Architect job posting, fully remote, open to candidates in United States", M.readTree(exaBodies.get(3)).path("query").asText());
         assertEquals("auto", first.path("type").asText());
-        assertEquals(10, first.path("numResults").asInt());
+        assertEquals(25, first.path("numResults").asInt(), "25 postings a search (0.8.5): results 11 to 25 paid as well as the first ten in the trial of 2026-11-27");
         List<String> hosts = new ArrayList<>();
         for (JsonNode h : first.path("includeDomains")) hosts.add(h.asText());
         assertEquals(CareerSources.siteHosts(), hosts, "the hosts of the one table the search by site reads");
@@ -160,9 +165,14 @@ class CareerExaPassTest {
         for (String b : exaBodies)
             for (String personal : List.of("Jane", "Doe", "Globex", "Acme Widgets", "State University", "Chicago", "Java", "hands-on", "team to run", "Engineering lead"))
                 assertFalse(b.contains(personal), "nothing of the person but the title and the place goes to Exa: " + personal + " in " + b);
-        assertEquals("Cloud Security Engineer job posting in Columbus, Ohio, or remote in US", M.readTree(exaBodies.get(2)).path("query").asText());
-        assertEquals(List.of("Payroll Clerk job posting, fully remote, open to candidates in UK"),
-                CareerFind.exaQueries(new Cut(List.of("Clerk"), List.of(), List.of(), List.of(), List.of(), "only", List.of("UK"), List.of(), List.of(), 0, 0, "library", "", ""), List.of("Payroll Clerk"), 3));
+        assertEquals(List.of("Security Engineer job posting in Columbus, Ohio", "Security Engineer job posting, fully remote, open to candidates in United States", "Security Architect job posting in Columbus, Ohio"),
+                CareerFind.exaQueries(new Cut(List.of("Engineer"), List.of(), List.of(), List.of(), List.of("Columbus", "Ohio"), "fine", List.of("US"), List.of(), List.of(), 0, 0, "library", "", ""),
+                        List.of("Security Engineer", "Security Architect", "Cloud Security Engineer"), 3), "career_exa 3: the first title's two, then the second title on site");
+        assertEquals(List.of("Payroll Clerk job posting, fully remote, open to candidates in United Kingdom"),
+                CareerFind.exaQueries(new Cut(List.of("Clerk"), List.of(), List.of(), List.of(), List.of(), "fine", List.of("UK", "GB"), List.of(), List.of(), 0, 0, "library", "", ""), List.of("Payroll Clerk"), 4),
+                "no place decided: the remote search alone, the country named from its code");
+        assertEquals(List.of("Payroll Clerk job posting, fully remote, open to candidates in United Kingdom"),
+                CareerFind.exaQueries(new Cut(List.of("Clerk"), List.of(), List.of(), List.of(), List.of("United Kingdom", "UK"), "only", List.of("United Kingdom", "UK", "GB"), List.of(), List.of(), 0, 0, "library", "", ""), List.of("Payroll Clerk"), 3));
         assertEquals(List.of("Embedded Firmware Engineer job posting in Valencia"),
                 CareerFind.exaQueries(new Cut(List.of("Engineer"), List.of(), List.of(), List.of(), List.of("Valencia"), "no", List.of(), List.of(), List.of(), 0, 0, "library", "", ""), List.of("Embedded Firmware Engineer"), 3));
     }
@@ -188,7 +198,7 @@ class CareerExaPassTest {
         assertEquals("It is hiring for Staff Security Engineer, found by a search by meaning through Exa.", river.path("why").asText(), "Exa's \"at River\" is not part of the title");
         assertEquals("ashby", river.path("feed").path("kind").asText());
         assertTrue(river.path("feed").path("how").asText().startsWith("found hiring: a search by meaning through Exa of Ashby's job pages gave Staff Security Engineer"), river.path("feed").path("how").asText());
-        assertTrue(Career.logTail(store, s, 100).stream().anyMatch(l -> l.contains("Exa was asked 3 times for postings on the hiring systems the library reads, published in the last 30 days, and gave 1 employer more, each with a posting of a title you want that its own board still lists; whether their openings are in your place is judged when they are read with the rest.")), String.join("\n", Career.logTail(store, s, 100)));
+        assertTrue(Career.logTail(store, s, 100).stream().anyMatch(l -> l.contains("Exa was asked 4 times for postings on the hiring systems the library reads, published in the last 30 days, and gave 1 employer more, each with a posting of a title you want that its own board still lists; whether their openings are in your place is judged when they are read with the rest.")), String.join("\n", Career.logTail(store, s, 100)));
     }
 
     @Test void theSystemsReadSince084AreReachedByExaAndCheckedOnTheirOwnBoards() throws Exception {
@@ -206,6 +216,86 @@ class CareerExaPassTest {
         assertEquals("Payroll Administrator", bm.found().get(0).posting(), "Exa's \"at Stats Perform\" is not part of the title");
         assertEquals("exa", bm.found().get(0).way());
         assertTrue(exaBodies.get(0).contains("\"*.teamtailor.com\"") && exaBodies.get(0).contains("\"*.bamboohr.com\""), "every row of the table, a \"*.\" host as Exa takes it: " + exaBodies.get(0));
+    }
+
+    @Test void aCompanyWhosePostingExaGaveFirstIsGoneIsKeptByTheNextOfItsPostings() throws Exception {
+        // Exa gave two postings of one employer and its board no longer listed the first: the second was passed over as a company found already
+        // (2026-11-27, in the recorded answers: Expedia's two, Bayada's three, Allina's three)
+        Config.set(ExaSearchTool.KEY, "exa-test-key");
+        pages.put("https://statsperform.teamtailor.com/jobs.rss", CareerSourcesTest.recorded("teamtailor-jobs.rss"));
+        exaAnswer = """
+                {"results": [
+                  {"title": "Payroll Clerk at Stats Perform", "url": "https://statsperform.teamtailor.com/jobs/8000001-payroll-clerk", "publishedDate": "%sT00:00:00.000Z"},
+                  {"title": "Payroll Administrator at Stats Perform", "url": "https://statsperform.teamtailor.com/jobs/8621163-payroll-administrator", "publishedDate": "%sT00:00:00.000Z"}],
+                 "costDollars": {"total": 0.007}}""".formatted(RECENT, RECENT);
+        CareerSources.ByMeaning bm = CareerSources.byMeaning(List.of("Payroll Clerk job posting, fully remote, open to candidates in UK"), 10, t -> true, d -> CareerSources.stillListed(d, List.of()));
+        assertEquals(List.of("Stats Perform"), bm.found().stream().map(CareerSources.Discovered::company).toList());
+        assertEquals("Payroll Administrator", bm.found().get(0).posting(), "the posting its board still lists");
+    }
+
+    @Test void aPostingTheSearchBySiteFoundGoneIsNotCheckedAgainWhenExaGivesItInTheSameSearch() throws Exception {
+        // an address given again, by another search of the same pass or by Exa after the search by site, was checked again once an
+        // employer's later postings were checked in turn (2026-11-27): a search checks a posting once
+        Config.set(ExaSearchTool.KEY, "exa-test-key");
+        pages.put("https://statsperform.teamtailor.com/jobs.rss", CareerSourcesTest.recorded("teamtailor-jobs.rss"));
+        String gone = "https://statsperform.teamtailor.com/jobs/8000001-payroll-clerk";
+        CareerSources.SEARCH = q -> List.of(new CareerSources.Hit("Payroll Clerk - Stats Perform", gone));   // each of the three searches by site gives it
+        exaAnswer = """
+                {"results": [{"title": "Payroll Clerk at Stats Perform", "url": "%s", "publishedDate": "%sT00:00:00.000Z"}], "costDollars": {"total": 0.007}}""".formatted(gone, RECENT);
+        List<String> checked = new CopyOnWriteArrayList<>();
+        Predicate<CareerSources.Discovered> live = d -> { checked.add(d.url()); return CareerSources.stillListed(d, List.of()); };
+        CareerSources.ByMeaning bm = CareerSources.wanting(new CareerSources.Wanted(t -> true, p -> true, 60), () -> {
+            CareerSources.discover(List.of("\"Payroll\""), List.of(), 5, t -> true, live);
+            return CareerSources.byMeaning(List.of("Payroll Clerk job posting, fully remote, open to candidates in UK"), 10, t -> true, live);
+        });
+        assertEquals(1, bm.searches());
+        assertTrue(bm.found().isEmpty());
+        assertEquals(List.of(gone), checked, "one check for the one address, in the whole search");
+    }
+
+    @Test void exasRemoteSearchNamesTheCountryRemoteMustBeBasedInNeverTheTown() {
+        // seeker 04 of the trial of 2026-11-27, fully remote from Toronto: the cut's remote places began with the town, and Exa was asked for
+        // "Backend Software Engineer job posting, fully remote, open to candidates in Toronto"; the country, by the search by site's own rule
+        Cut toronto = new Cut(List.of("Engineer"), List.of(), List.of(), List.of(), List.of("Toronto", "Ontario", "ON", "Canada"), "only", List.of("Toronto", "Ontario", "Canada", "CA", "CAN"),
+                List.of(), List.of(), 0, 0, "library", "", "");
+        assertEquals(List.of("Backend Software Engineer job posting, fully remote, open to candidates in Canada"), CareerFind.exaQueries(toronto, List.of("Backend Software Engineer"), 4));
+        assertEquals(List.of("Canada", "Remote"), CareerFind.searchPlaces(toronto), "the search by site names the same country");
+        Cut perth = new Cut(List.of("Designer"), List.of(), List.of(), List.of(), List.of("Perth", "Australia"), "fine", List.of("Perth", "Australia", "AU"), List.of(), List.of(), 0, 0, "library", "", "");
+        assertEquals(List.of("Graphic Designer job posting in Perth, Australia", "Graphic Designer job posting, fully remote, open to candidates in Australia"),
+                CareerFind.exaQueries(perth, List.of("Graphic Designer"), 4), "on site or remote: the remote half names the country too");
+        Cut codes = new Cut(List.of("Scientist"), List.of(), List.of(), List.of(), List.of(), "only", List.of("US", "USA"), List.of(), List.of(), 0, 0, "library", "", "");
+        assertEquals(List.of("United States", "Remote"), CareerFind.searchPlaces(codes), "remote places given only as codes: the country they stand for");
+        assertEquals(List.of("Data Scientist job posting, fully remote, open to candidates in United States"), CareerFind.exaQueries(codes, List.of("Data Scientist"), 4));
+        Cut region = new Cut(List.of("Scientist"), List.of(), List.of(), List.of(), List.of(), "only", List.of("California", "CA"), List.of(), List.of(), 0, 0, "library", "", "");
+        assertEquals(List.of("United States", "Remote"), CareerFind.searchPlaces(region), "a code beside a state's name is the state's: California's CA is not Canada, and California is in the United States (0.8.5)");
+        assertEquals(List.of("Data Scientist job posting, fully remote, open to candidates in United States"), CareerFind.exaQueries(region, List.of("Data Scientist"), 4));
+    }
+
+    @Test void anEmployerIsFoundByATitleThatIsANearMissByTheWordsOfAnOtherTitle() throws Exception {
+        // "Cloud Security Engineer" has the words of the other title Cloud Engineer and is another job: a near miss on the page (0.8.5), and
+        // Exa still finds its employer by it (the saved Exa trial of 2026-11-27: 34 hit titles of that shape, 25 read as fitting or near)
+        Config.set(ExaSearchTool.KEY, "exa-test-key");
+        exaAnswer = """
+                {"results": [
+                  {"title": "Cloud Security Engineer at Northwind", "url": "https://jobs.ashbyhq.com/northwind/7d1c8f0e-1111-4a2b-9c3d-000000000001", "publishedDate": "%sT00:00:00.000Z"},
+                  {"title": "Account Executive at Southwind", "url": "https://jobs.ashbyhq.com/southwind/7d1c8f0e-1111-4a2b-9c3d-000000000002", "publishedDate": "%sT00:00:00.000Z"}],
+                 "costDollars": {"total": 0.007}}""".formatted(RECENT, RECENT);
+        Cut sre = new Cut(List.of("Engineer"), List.of(), List.of(), List.of(), List.of(), "", List.of(), List.of(), List.of(), 0, 0, "library", "", "",
+                List.of(), 0, List.of("Site Reliability Engineer"), List.of("Cloud Engineer"));
+        CareerSources.ByMeaning bm = CareerSources.byMeaning(List.of("Site Reliability Engineer job posting in Columbus, Ohio"), 10, CareerFind.titleOk(sre, List.of()), d -> true);
+        assertEquals(List.of("Cloud Security Engineer"), bm.found().stream().map(CareerSources.Discovered::posting).toList(), "found by it; not by a title of none of the work");
+    }
+
+    @Test void aSearchOf25PostingsCostsWhatExaSaysElseItsPriceWithTheResultsPastTen() throws Exception {
+        // Exa's answer says what a search cost (costDollars); when it does not, the price as read on 2026-11-27: $0.007 for up to ten
+        // results and $0.001 for each past ten, so a career search's search of 25 is $0.022, never the $0.007 of a search of ten
+        Config.set(ExaSearchTool.KEY, "exa-test-key");
+        exaAnswer = "{\"results\": []}";
+        CareerSources.byMeaning(List.of("Payroll Clerk job posting, fully remote, open to candidates in UK"), 10, t -> true, d -> true);
+        assertEquals(0.022, ExaSearchTool.lastCost, 1e-9);
+        exaAnswer = "{\"results\": [], \"costDollars\": {\"total\": 0.023}}";
+        CareerSources.byMeaning(List.of("Payroll Clerk job posting, fully remote, open to candidates in UK"), 10, t -> true, d -> true);
+        assertEquals(0.023, ExaSearchTool.lastCost, 1e-9, "Exa's own figure when it gives one");
     }
 
     @Test void exaKeepsToItsSettingAndTheMonthsLimitAndIsOffWithoutAKeyAtZeroAndAtNight(@TempDir Path tmp) throws Exception {
@@ -229,7 +319,10 @@ class CareerExaPassTest {
         assertEquals(2, exaBodies.size(), "as many as the setting says, though three titles are searched by site");
 
         Config.set(ExaSearchTool.LIMIT, "3");   // two used this month: one is left
+        CareerFind.SAID.remove();
         CareerFind.companyList(store, s, CareerCut.kept(store, s), POSTED, x -> { }, () -> false, null, true);
+        assertTrue(CareerFind.SAID.get().stream().anyMatch(l -> l.startsWith("This month's 3 searches through Exa are used")), "the summary says Exa's limit, as it says Brave's: " + CareerFind.SAID.get());
+        CareerFind.SAID.remove();
         assertEquals(3, exaBodies.size(), "the month's limit stops the second");
         assertTrue(Career.logTail(store, s, 100).stream().anyMatch(l -> l.contains("Exa was asked 1 time") && l.contains("This month's 3 searches through Exa are used")), String.join("\n", Career.logTail(store, s, 100)));
         assertEquals(0.021, SearchTally.dollarsThisMonth(ExaSearchTool.TALLY), 1e-9, "each counted with its dollars as every Exa search is");
@@ -241,7 +334,7 @@ class CareerExaPassTest {
         Config.set(ExaSearchTool.KEY, "exa-test-key");
         Config.set(CareerCompany.CARDS_KEY, "0");
         String summary = CareerFind.run(store, s, x -> { }, () -> false);
-        assertTrue(summary.contains("2 of them came from Exa's search by meaning."), summary);
+        assertTrue(summary.contains("2 of them are at employers found by Exa's search by meaning, in this search or an earlier one."), summary);
         Path runs = CareerFind.dir(store, s).resolve("runs");
         JsonNode run;
         try (var files = Files.list(runs)) { run = M.readTree(files.filter(p -> p.toString().endsWith(".json")).findFirst().orElseThrow().toFile()); }

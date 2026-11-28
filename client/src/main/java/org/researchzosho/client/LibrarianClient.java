@@ -64,11 +64,32 @@ public final class LibrarianClient {
 
     public JsonNode ask(String question, int k) { return post("ask", obj().put("question", question).put("k", k)); }
 
-    public JsonNode search(String query, int k, String subject, String cursor) {
+    public JsonNode search(String query, int k, String subject, String cursor) { return search(query, k, subject, cursor, null); }
+
+    /**
+     * A search kept to one kind (0.8.5): {@code kind} is report, claim, page or article, or null for every kind (each kind's best in turn).
+     * A hit of a kind carries {@code match}: words, meaning or partly.
+     */
+    public JsonNode search(String query, int k, String subject, String cursor, String kind) {
         ObjectNode a = obj().put("query", query).put("k", k);
         if (subject != null) a.put("subject", subject);
         if (cursor != null) a.put("cursor", cursor);
+        if (kind != null) a.put("kind", kind);
         return post("search", a);
+    }
+
+    /**
+     * The library's reports (0.8.5), newest first; with {@code words} the ones that hold every one of them, and apart under
+     * {@code partly} those that hold only some. {@code since} and {@code before} are days (2026-11-20, 2026-11) or a time ago (7 days);
+     * any of the three may be null. {reports[], total, next_cursor, partly[]?, partly_total?}.
+     */
+    public JsonNode reports(String words, String since, String before, int k, String cursor) {
+        ObjectNode a = obj().put("k", k);
+        if (words != null) a.put("words", words);
+        if (since != null) a.put("since", since);
+        if (before != null) a.put("before", before);
+        if (cursor != null) a.put("cursor", cursor);
+        return post("reports", a);
     }
 
     /** Follow {@code next_cursor} to the end. */
@@ -85,6 +106,9 @@ public final class LibrarianClient {
     }
 
     public JsonNode get(String id) { return post("get", obj().put("id", id)).get("entry"); }
+
+    /** One entry with only the passages that hold {@code find}, each with its section (0.8.5): the entry's passages[], found, and its body as those passages. */
+    public JsonNode get(String id, String find) { return post("get", obj().put("id", id).put("find", find)).get("entry"); }
 
     public JsonNode read(String locator, int maxChars) { return post("read", obj().put("locator", locator).put("max_chars", maxChars)); }
 
@@ -159,7 +183,9 @@ public final class LibrarianClient {
     }
     public JsonNode job(String jobId) { return httpGet("jobs/" + enc(jobId)); }
     /** A page of this patron's jobs: {active[], finished[] newest first, next_cursor, finished_total, running, queued}. */
-    public JsonNode jobs(int limit, String cursor) { return httpGet("jobs?limit=" + limit + (cursor == null ? "" : "&cursor=" + enc(cursor))); }
+    public JsonNode jobs(int limit, String cursor) { return jobs(limit, cursor, null); }
+    /** The same, kept to one kind of job (0.8.5): research, translation, image-collection…; null for every kind. */
+    public JsonNode jobs(int limit, String cursor, String kind) { return httpGet("jobs?limit=" + limit + (cursor == null ? "" : "&cursor=" + enc(cursor)) + (kind == null ? "" : "&kind=" + enc(kind))); }
     public JsonNode jobs() { return jobs(20, null); }
 
     /** Block until the job leaves {@code running}; {@code timeout} null = wait as long as it takes. */

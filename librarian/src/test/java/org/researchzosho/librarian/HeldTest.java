@@ -132,7 +132,8 @@ class HeldTest {
         // machine was a silence past the fence, and the library ended while it was still being told (a three-core runner, once)
         Held.LEASE_MS = 3_000; LibrarianDaemon.GIVE_UP_WAIT_MS = 300; LibrarianDaemon.GIVE_UP_LEAST_MS = 100;
         start(tmp, 1);
-        for (int i = 0; i < 30; i++) { Thread.sleep(200); assertEquals(200, post(Held.STILL_YOURS, service(1)).statusCode()); }   // twice the lease, told every fifth of a second
+        // told every fifth of a second for longer than a whole lease (3.6 s), and so well past the fence an untold start meets at 2 s
+        for (int i = 0; i < 18; i++) { Thread.sleep(200); assertEquals(200, post(Held.STILL_YOURS, service(1)).statusCode()); }
         assertNull(d.gaveUpLine(), "told still yours: it goes on");
         long t0 = System.currentTimeMillis();
         d.join();   // nobody tells it any more

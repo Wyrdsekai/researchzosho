@@ -2,6 +2,8 @@ package org.researchzosho.mcp;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
@@ -9,6 +11,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -137,5 +140,59 @@ class McpClientTest {
             assertEquals(McpClient.Failure.Kind.UNREACHABLE, f.kind);
             assertEquals("Nothing answers at 127.0.0.1:1.", f.getMessage());
         }
+    }
+
+    /**
+     * Closing a client over stdio asks the program to end by closing its input; one that does not end then is told to (SIGTERM), and one
+     * that does not end when told is made to; the programs it started go with it. The client's wait after each word is shortened here
+     * (McpClient.END_WAIT_MS), so that what is waited for is each program's own way of ending, never two seconds.
+     */
+    @Test
+    @DisabledOnOs(value = OS.WINDOWS, disabledReason = "on Windows Process.destroy is a forced end: a program there is never told before it is made to end")
+    void aProgramThatIgnoresItsClosedInputIsToldToEndAndOneThatIgnoresThatIsMadeToWithWhatItStarted(@TempDir Path tmp) throws Exception {
+        long was = McpClient.END_WAIT_MS;
+        McpClient.END_WAIT_MS = 200;
+        try {
+            // the three programs are started together, so that their starts overlap: obedient, deaf with a program of its own, stubborn
+            Path obedient = tmp.resolve("obedient.txt"), deaf = tmp.resolve("deaf.txt"), stubborn = tmp.resolve("stubborn.txt");
+            McpClient a = McpClient.stdio(DeafStandIn.command("obedient", obedient), Map.of(), tmp.resolve("obedient.log"));
+            McpClient b = McpClient.stdio(DeafStandIn.command("parent", deaf), Map.of(), tmp.resolve("deaf.log"));
+            McpClient c = McpClient.stdio(DeafStandIn.command("stubborn", stubborn), Map.of(), tmp.resolve("stubborn.log"));
+            until("the three programs and the deaf one's own started", () -> DeafStandIn.lines(obedient).contains("started") && DeafStandIn.lines(deaf).contains("started")
+                    && DeafStandIn.lines(DeafStandIn.childFile(deaf)).contains("child started") && DeafStandIn.lines(stubborn).contains("started"));
+            ProcessHandle first = DeafStandIn.process(obedient), second = DeafStandIn.process(deaf), child = DeafStandIn.process(DeafStandIn.childFile(deaf)),
+                    third = DeafStandIn.process(stubborn);
+            assertTrue(first.isAlive() && second.isAlive() && child.isAlive() && third.isAlive(), "the instrument: the four programs run");
+
+            // the control: a program that ends when its input closes is never told
+            a.close();
+            until("the obedient program ended", () -> !first.isAlive());
+            assertEquals(List.of("started", "input closed"), DeafStandIn.lines(obedient), "it ended by itself when its input closed, untold");
+
+            // a program that sees its input close and goes on: told, after the client gave it its wait; the program it started goes with it
+            b.close();
+            until("the deaf program ended", () -> !second.isAlive());
+            assertEquals(List.of("started", "input closed", "told"), DeafStandIn.lines(deaf), "told to end once its closed input had not ended it");
+            long gave = DeafStandIn.at(deaf, "told") - DeafStandIn.at(deaf, "input closed");   // by the program's own clock
+            assertTrue(gave >= McpClient.END_WAIT_MS * 9 / 10, "its input closed, it was given the client's wait before it was told: " + gave + " ms");
+            until("the program it started ended with it", () -> !child.isAlive());
+
+            // a program that goes on when told: made to end
+            c.close();
+            until("the stubborn program was made to end", () -> !third.isAlive());
+            assertEquals(List.of("started", "input closed", "told"), DeafStandIn.lines(stubborn), "told first, then made to end: its hook was still waiting");
+        } finally {
+            McpClient.END_WAIT_MS = was;
+            for (String n : List.of("obedient.txt", "deaf.txt", "deaf.txt.child", "stubborn.txt")) {   // only what this test started, by its numbers
+                ProcessHandle h = DeafStandIn.process(tmp.resolve(n));
+                if (h != null && h.isAlive()) h.destroyForcibly();
+            }
+        }
+    }
+
+    /** Waits until {@code what} holds, looking every 20 ms, for at most twenty seconds. */
+    static void until(String what, BooleanSupplier is) throws InterruptedException {
+        long end = System.nanoTime() + 20_000_000_000L;
+        while (!is.getAsBoolean()) { assertTrue(System.nanoTime() < end, "within 20 s: " + what); Thread.sleep(20); }
     }
 }

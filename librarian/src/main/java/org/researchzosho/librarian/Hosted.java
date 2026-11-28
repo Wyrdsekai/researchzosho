@@ -182,7 +182,7 @@ public final class Hosted {
     public static final Map<String, Reach> CALLS = new LinkedHashMap<>();
     static {
         for (String machine : new String[]{"share", "db", "mcp", "models", "repo"}) CALLS.put(machine, Reach.MACHINE);
-        for (String library : new String[]{"ask", "search", "get", "read", "established", "submit", "add", "translate", "absorb", "survey", "items", "check", "reading", "questions", "bookmarks",
+        for (String library : new String[]{"ask", "search", "reports", "get", "read", "established", "submit", "add", "translate", "absorb", "survey", "items", "check", "reading", "questions", "bookmarks",
                 "meeting", "holdings", "who", "remove", "bridges", "seeks", "frontier", "inbox", "serials", "subjects", "status", "help", "changes", "map", "perspectives", "sharpen", "explain",
                 "request_access", "access", "subscribe", "unsubscribe", "settings", "sources", "owned", "my_shelf", "prefs", "dna", "follow", "react", "dossier", "export", "suggest", "tell", "video",
                 "look", "candidates", "sift", "patents", "patent_abstracts", "patent_claims", "home", "records", "career", "board", "job", "crews", "spend", "images", "research", "jobs/{id}", "crews/run"})

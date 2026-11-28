@@ -1,0 +1,109 @@
+# The words of this language written as themselves only in the search index (WordForms): no folded form, no stem, so
+# each matches only itself. Besides these, the program takes the language's stop words from Lucene's own list for it.
+# Word, a tab, why. Two parts:
+# 1. The number words: the cardinals from zéro to vingt (dix-sept and the like are cut into their two words), the tens, cent and mille, and the ordinals with their plurals, as the language's grammar gives them.
+#    A number is never another word's form.
+# 2. The measured list: of the 200 commonest pairs of words that the light stemmer (with folding) gives a form in common, in the
+#    50,000 commonest words of the language (OpenSubtitles 2018 frequency lists), the pairs read by hand on 2026-11-27 that are two
+#    different words, by a rule written before the count; one word of each pair. Not meant to be complete: about one pair in
+#    twenty of those read was two different words, and they do not thin out further down.
+
+zéro	number
+un	number
+une	number
+deux	number
+trois	number
+quatre	number
+cinq	number
+six	number
+sept	number
+huit	number
+neuf	number
+dix	number
+onze	number
+douze	number
+treize	number
+quatorze	number
+quinze	number
+seize	number
+vingt	number
+vingts	number
+trente	number
+quarante	number
+cinquante	number
+soixante	number
+cent	number
+cents	number
+mille	number
+premier	number
+première	number
+premiers	number
+premières	number
+second	number
+seconde	number
+seconds	number
+secondes	number
+deuxième	number
+deuxièmes	number
+troisième	number
+troisièmes	number
+quatrième	number
+quatrièmes	number
+cinquième	number
+cinquièmes	number
+sixième	number
+sixièmes	number
+septième	number
+septièmes	number
+huitième	number
+huitièmes	number
+neuvième	number
+neuvièmes	number
+dixième	number
+dixièmes	number
+onzième	number
+onzièmes	number
+douzième	number
+douzièmes	number
+treizième	number
+treizièmes	number
+quatorzième	number
+quatorzièmes	number
+quinzième	number
+quinzièmes	number
+seizième	number
+seizièmes	number
+vingtième	number
+vingtièmes	number
+trentième	number
+trentièmes	number
+quarantième	number
+quarantièmes	number
+cinquantième	number
+cinquantièmes	number
+soixantième	number
+soixantièmes	number
+centième	number
+centièmes	number
+millième	number
+millièmes	number
+
+peu	little (met peux, can)
+sur	on (met sûr, sure)
+pas	not (met passer, to pass)
+moi	me (met mois, month)
+faut	must (met faute, fault)
+payer	to pay (met pays, country)
+dès	as soon as (met des)
+sort	fate, goes out (met sorte, kind)
+sortie	exit (met sorte, kind)
+puis	then (met puisse)
+voix	voice (met vois, see)
+prix	price (met pris, taken)
+arme	weapon (met armée, army)
+armes	weapons (met armée, army)
+salle	room (met sale, dirty)
+par	by (met pars, leave)
+porte	door (met porter, to carry)
+tellement	so much (met télé, television: both cut to tele)
+entre	between (met entrer, to enter)

@@ -43,7 +43,7 @@ public final class Remote {
     static final ObjectMapper M = new ObjectMapper();
     public static final String TOKEN = "RESEARCHZOSHO_TOKEN";
     static final HttpClient HTTP = Outbound.client(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).followRedirects(HttpClient.Redirect.NORMAL).build());
-    public static final String VERBS = "ask, search, get, read, established, submit, help, research, jobs, status, changes, subjects, questions, map, perspectives, inbox and mcp";
+    public static final String VERBS = "ask, search, reports, get, read, established, submit, help, research, jobs, status, changes, subjects, questions, map, perspectives, inbox and mcp";
 
     public static boolean connected() { String l = Config.get("RESEARCHZOSHO_LIBRARY"); return l != null && (l.strip().startsWith("http://") || l.strip().startsWith("https://")); }
     public static String address() { String l = Config.get("RESEARCHZOSHO_LIBRARY"); return l == null ? "" : l.strip().replaceAll("/+$", ""); }
@@ -75,7 +75,7 @@ public final class Remote {
             @Override public JsonNode post(String route, ObjectNode body) throws IOException {
                 try {
                     return switch (route) {
-                        case "ask" -> p.ask(as(body)); case "search" -> p.search(as(body)); case "get" -> p.get(as(body)); case "read" -> p.read(as(body));
+                        case "ask" -> p.ask(as(body)); case "search" -> p.search(as(body)); case "reports" -> p.reports(as(body)); case "get" -> p.get(as(body)); case "read" -> p.read(as(body));
                         case "established" -> p.established(as(body)); case "changes" -> p.changes(as(body)); case "submit" -> p.submit(as(body)); case "help" -> p.help(as(body));
                         case "research" -> p.research(as(body)); case "subjects" -> p.subjects(as(body)); case "frontier" -> p.frontier(as(body)); case "map" -> p.map(as(body));
                         case "perspectives" -> p.perspectives(as(body)); case "inbox" -> p.inbox(as(body)); case "mcp" -> p.mcp(as(body));
@@ -173,21 +173,32 @@ public final class Remote {
                     for (JsonNode e : r.path("entries")) out.println(entryLine(e));
                     return 0;
                 }
-                case "search" -> {
-                    String q = rest(args, 2);
-                    if (q.isEmpty()) { err.println("usage: researchzosho search <words…>"); return 2; }
-                    JsonNode r = c.post("search", M.createObjectNode().put("query", q).put("k", 10));
-                    if (!r.path("note").asText("").isEmpty()) out.println(r.path("note").asText());   // went by words this time: search by meaning is starting
-                    if (r.path("hits").isEmpty()) { out.println("Nothing in the library matches \"" + q + "\"."); return 0; }
-                    for (JsonNode h : r.path("hits")) out.println("- [" + h.path("id").asText() + "] " + h.path("title").asText() + " (" + h.path("kind").asText() + ", " + h.path("state").asText() + ")" + (h.path("snippet").asText("").isEmpty() ? "" : ": " + h.path("snippet").asText().replace('\n', ' ')));
-                    return 0;
-                }
+                case "search" -> { return search(args, out, err, c); }
+                case "reports" -> { return reports(args, out, err, c); }
                 case "get" -> {
-                    String id = rest(args, 2);
-                    if (id.isEmpty()) { err.println("usage: researchzosho get <id>"); return 2; }
-                    JsonNode r = c.post("get", M.createObjectNode().put("id", id));
+                    List<String> idWords = new ArrayList<>(), findWords = new ArrayList<>();
+                    boolean finding = false;
+                    for (int i = 2; i < args.length; i++) { if (args[i].equals("--find")) finding = true; else (finding ? findWords : idWords).add(args[i]); }
+                    String id = String.join(" ", idWords).strip(), find = String.join(" ", findWords).strip();
+                    if (id.isEmpty() || finding && find.isEmpty()) { err.println("usage: researchzosho get <id> [--find <words…>]   (--find: the passages of the entry that hold the words, each under its section)"); return 2; }
+                    ObjectNode ask = M.createObjectNode().put("id", id);
+                    if (!find.isEmpty()) ask.put("find", find);
+                    JsonNode r = c.post("get", ask);
                     JsonNode e = r.path("entry").isObject() ? r.path("entry") : r;
                     out.println(e.path("title").asText("") + "  [" + e.path("id").asText(id) + "]" + (e.path("state").asText("").isEmpty() ? "" : "  " + e.path("state").asText() + (e.path("confidence").asText("").isEmpty() ? "" : ", " + e.path("confidence").asText())));
+                    if (!find.isEmpty()) {   // words found inside it: each passage under its section, or a sentence that none holds them
+                        if (e.path("passages").isEmpty()) { out.println("Nothing in it holds \"" + find + "\"."); return 0; }
+                        out.println(e.path("found").asInt() + (e.path("found").asInt() == 1 ? " passage holds" : " passages hold") + " \"" + find + "\", in the order of the text:");
+                        String last = null;
+                        for (JsonNode pa : e.path("passages")) {
+                            String sec = pa.path("section").asText("");
+                            if (!sec.equals(last)) out.println("\n## " + (sec.isEmpty() ? "(before the first heading)" : sec));
+                            out.println(pa.path("text").asText());
+                            last = sec;
+                        }
+                        out.println("\nresearchzosho get " + shortId(e.path("id").asText(id)) + " opens it whole; the web app's page of it has the same find.");
+                        return 0;
+                    }
                     String text = e.path("text").asText(e.path("body").asText(""));
                     if (!text.isEmpty()) out.println(text);
                     for (JsonNode s : e.path("sources")) out.println("  source: " + (s.isTextual() ? s.asText() : s.path("locator").asText(s.path("url").asText(""))));
@@ -262,7 +273,9 @@ public final class Remote {
                     return 0;
                 }
                 case "jobs" -> {
-                    String id = rest(args, 2);
+                    JobsAsked asked = JobsAsked.of(args);
+                    if (asked.usage() != null) { err.println(asked.usage()); return 2; }
+                    String id = asked.id();
                     if (!id.isEmpty()) {
                         JsonNode j = c.get("jobs/" + URLEncoder.encode(id, StandardCharsets.UTF_8));
                         out.println(j.path("job_id").asText(id) + "  " + j.path("state").asText() + "  " + j.path("kind").asText());
@@ -271,10 +284,11 @@ public final class Remote {
                         if (j.hasNonNull("result") && !j.path("result").asText().isBlank()) out.println("  " + (j.path("is_error").asBoolean(false) ? "error: " : "result: ") + j.path("result").asText());
                         return 0;
                     }
-                    JsonNode r = c.get("jobs?limit=10");
+                    JsonNode r = c.get("jobs?limit=" + asked.limit() + (asked.after().isEmpty() ? "" : "&cursor=" + URLEncoder.encode(asked.after(), StandardCharsets.UTF_8)) + (asked.kind().isEmpty() ? "" : "&kind=" + URLEncoder.encode(asked.kind(), StandardCharsets.UTF_8)));
                     out.println("research runs at " + address() + ": " + r.path("running_ids").size() + " running, " + r.path("queued").asInt(0) + " queued");
                     for (JsonNode j : r.path("active")) out.println("  " + jobRow(j));
-                    if (r.path("finished").size() > 0) { out.println("finished (newest first):"); for (JsonNode j : r.path("finished")) out.println("  " + jobRow(j)); }
+                    if (r.path("finished").size() > 0) { out.println(asked.after().isEmpty() ? "finished (newest first):" : "finished, older than " + asked.after() + ":"); for (JsonNode j : r.path("finished")) out.println("  " + jobRow(j)); }
+                    if (r.hasNonNull("next_cursor")) out.println(asked.olderSaid(r.path("next_cursor").asText()));
                     return 0;
                 }
                 case "changes" -> {
@@ -398,6 +412,224 @@ public final class Remote {
             }
         }
         return 0;
+    }
+
+    /**
+     * {@code search [--reports | --claims | --pages | --articles] <words…> [--more <cursor>]}: kept to one kind, one list; without one, the
+     * reports that match, then the claims, the shelf articles and the saved pages, each under its heading with the command for more of it
+     * (0.8.5: before, one list of every kind, where a report came below the pages it was written from).
+     */
+    static int search(String[] args, PrintStream out, PrintStream err, Caller c) throws IOException {
+        List<String> words = new ArrayList<>(); String kind = "", more = "";
+        for (int i = 2; i < args.length; i++) {
+            switch (args[i]) {
+                case "--reports", "--report" -> kind = "report";
+                case "--claims", "--claim" -> kind = "claim";
+                case "--pages", "--page" -> kind = "page";
+                case "--articles", "--article" -> kind = "article";
+                case "--kind" -> { if (i + 1 < args.length) kind = args[++i]; }
+                case "--more" -> { if (i + 1 < args.length) more = args[++i]; }
+                default -> words.add(args[i]);
+            }
+        }
+        String q = String.join(" ", words).strip();
+        if (q.isEmpty()) { err.println("usage: researchzosho search [--reports | --claims | --pages | --articles] <words…>   (without one: the reports that match first, then the claims and the saved pages)"); return 2; }
+        if (!kind.isEmpty()) {
+            ObjectNode ask = M.createObjectNode().put("query", q).put("k", 10).put("kind", kind);
+            if (!more.isEmpty()) ask.put("cursor", more);
+            JsonNode r = c.post("search", ask);
+            if (!r.path("note").asText("").isEmpty()) out.println(r.path("note").asText());   // went by words this time: search by meaning is starting
+            if (!r.path("instead_said").asText("").isEmpty()) out.println(r.path("instead_said").asText());   // a word no entry holds: the one it searched for instead
+            if (!r.path("offered_said").asText("").isEmpty()) out.println(r.path("offered_said").asText() + " To search for it: researchzosho search --" + kind + "s " + LibraryProtocol.withOffered(q, r.path("offered")));
+            if (r.path("hits").isEmpty()) { out.println("No " + KIND_WORDS.getOrDefault(kind, kind) + " in the library " + (more.isEmpty() ? "match" : "match beyond these") + " \"" + q + "\"."); printSounds(out, List.of(r)); return 0; }
+            boolean said = false, any = false;
+            for (JsonNode h : r.path("hits")) {   // those that hold every word, then those that hold only some, under a line that says so
+                boolean some = "partly".equals(h.path("match").asText(""));
+                if (some && !said) { out.println((any ? "" : "No " + KIND_WORD.getOrDefault(kind, kind) + " holds every one of these words. ") + "These hold only some of them:"); said = true; }
+                if (!some) any = true;
+                out.println(hitLine(h));
+            }
+            if (r.hasNonNull("next_cursor")) out.println("more: researchzosho search --" + kind + "s " + q + " --more " + r.path("next_cursor").asText());
+            printSounds(out, List.of(r));
+            return 0;
+        }
+        boolean any = false, noted = false, insteadNoted = false, offerNoted = false;
+        List<JsonNode> partly = new ArrayList<>();   // the reports and claims that hold only some of the words: three of each, after the pages
+        List<JsonNode> answers = new ArrayList<>();   // each kind's answer, for the names that sound alike, given once after the hits
+        for (String[] g : GROUPS) {
+            JsonNode r = c.post("search", M.createObjectNode().put("query", q).put("k", Integer.parseInt(g[2])).put("kind", g[0]));
+            answers.add(r);
+            if (!noted && !r.path("note").asText("").isEmpty()) { out.println(r.path("note").asText()); noted = true; }
+            if (!insteadNoted && !r.path("instead_said").asText("").isEmpty()) { out.println(r.path("instead_said").asText()); insteadNoted = true; }
+            if (!offerNoted && !r.path("offered_said").asText("").isEmpty()) { out.println(r.path("offered_said").asText() + " To search for it: researchzosho search " + LibraryProtocol.withOffered(q, r.path("offered"))); offerNoted = true; }
+            List<JsonNode> hits = new ArrayList<>();
+            for (JsonNode h : r.path("hits")) {
+                if (!g[3].contains("," + h.path("kind").asText() + ",")) continue;   // a library of before 0.8.5 answers every kind to each
+                if (!"partly".equals(h.path("match").asText(""))) hits.add(h);   // a group holds what matches: every word, or near by meaning
+                else if (("report".equals(g[0]) || "claim".equals(g[0])) && partly.stream().filter(x -> x.path("kind").asText().equals(h.path("kind").asText())).count() < 3) partly.add(h);
+            }
+            if (hits.isEmpty()) continue;
+            any = true;
+            out.println(g[1] + ":");
+            for (JsonNode h : hits) out.println(hitLine(h));
+            if (r.hasNonNull("next_cursor")) out.println("  more: researchzosho search --" + g[0] + "s " + q);
+        }
+        if (!partly.isEmpty()) {
+            out.println("These hold only some of the words:");
+            for (JsonNode h : partly) out.println(hitLine(h));
+            any = true;
+        }
+        if (!any) out.println("Nothing in the library matches \"" + q + "\".");
+        printSounds(out, answers);   // names that sound alike, apart from the hits (0.8.5)
+        return 0;
+    }
+
+    /** The groups of a search without a kind: the kind, its heading, how many hits it shows, the index's kinds it answers with. */
+    static final List<String[]> GROUPS = List.of(new String[]{"report", "Reports", "5", ",investigation,"}, new String[]{"claim", "Claims", "5", ",finding,"},
+            new String[]{"article", "Summaries", "3", ",article,"}, new String[]{"page", "Saved pages", "8", ",raw,chunk,"});
+
+    static final Map<String, String> KIND_WORDS = Map.of("report", "reports", "claim", "claims", "page", "saved pages", "article", "summaries");
+    /** One of a kind, for "No report holds every one of these words." */
+    static final Map<String, String> KIND_WORD = Map.of("report", "report", "claim", "claim", "page", "saved page", "article", "summary");
+
+    /** One hit as a line: its id, title, kind and state; a report's day and the passage under the section it is in. */
+    /** The names that sound like a name of the search (0.8.5), apart from the hits: for each, its sentence, then the entries that hold the names. */
+    static void printSounds(PrintStream out, List<JsonNode> answers) {
+        for (LibraryProtocol.Sounds s : LibraryProtocol.soundsLike(answers)) {
+            out.println(s.said());
+            for (var e : s.entries().entrySet()) {
+                boolean report = "investigation".equals(e.getValue()[0]);
+                out.println("- [" + (report ? shortId(e.getKey()) : e.getKey()) + "] " + e.getValue()[1] + " (" + (report ? "report" : e.getValue()[0]) + ")");
+            }
+        }
+    }
+
+    static String hitLine(JsonNode h) {
+        String kind = h.path("kind").asText(), snippet = h.path("snippet").asText("").replace('\n', ' ');
+        if ("investigation".equals(kind)) return "- [" + shortId(h.path("id").asText()) + "] " + h.path("title").asText() + " (report" + (h.path("day").asText("").isEmpty() ? "" : ", " + h.path("day").asText()) + ", " + h.path("state").asText() + ")"
+                + (snippet.isEmpty() ? "" : "\n    " + (h.path("section").asText("").isEmpty() ? "" : h.path("section").asText() + ": ") + snippet);
+        return "- [" + h.path("id").asText() + "] " + h.path("title").asText() + " (" + kind + ", " + h.path("state").asText() + ")" + (snippet.isEmpty() ? "" : ": " + snippet);
+    }
+
+    /** A report's or a claim's id as the program prints it to be typed: I-0012 for I-0012-why-the-ferry-closed. */
+    static String shortId(String id) { return id.matches("[IFA]-\\d{4,}-.*") ? id.replaceFirst("^([IFA]-\\d{4,})-.*$", "$1") : id; }
+
+    /**
+     * {@code reports [words…] [--since <day>] [--before <day>] [--subject <slug>] [--limit N] [--more <cursor>]}: the library's reports,
+     * newest first, or with words the ones that hold them, best match first, each with the passage under its section (0.8.5).
+     */
+    static int reports(String[] args, PrintStream out, PrintStream err, Caller c) throws IOException {
+        List<String> words = new ArrayList<>();
+        ObjectNode ask = M.createObjectNode();
+        try {
+            for (int i = 2; i < args.length; i++) {
+                switch (args[i]) {
+                    case "--since", "--before", "--subject", "--more", "--limit" -> {
+                        if (i + 1 >= args.length) throw new IllegalArgumentException(args[i] + " needs a value");
+                        String v = args[++i];
+                        switch (args[i - 1]) { case "--more" -> ask.put("cursor", v); case "--limit" -> ask.put("k", Integer.parseInt(v)); default -> ask.put(args[i - 1].substring(2), v); }
+                    }
+                    default -> { if (args[i].startsWith("--")) throw new IllegalArgumentException("unknown option " + args[i]); words.add(args[i]); }
+                }
+            }
+        } catch (IllegalArgumentException e) { err.println(e.getMessage() + "\n" + REPORTS_USAGE); return 2; }
+        String w = String.join(" ", words).strip();
+        if (!w.isEmpty()) ask.put("words", w);
+        JsonNode r = c.post("reports", ask);
+        for (String f : List.of("since", "before")) if (r.hasNonNull(f)) ask.put(f, r.path(f).asText());   // the day the library read the words as: 7 days is 2026-11-20
+        if (!r.path("note").asText("").isEmpty()) out.println(r.path("note").asText());   // went by words this time: search by meaning is starting
+        if (!r.path("instead_said").asText("").isEmpty()) out.println(r.path("instead_said").asText());   // a word no entry holds: the one it searched for instead
+        if (!r.path("offered_said").asText("").isEmpty()) out.println(r.path("offered_said").asText() + " To list by it: researchzosho reports " + LibraryProtocol.withOffered(w, r.path("offered")));   // a word only offered
+        int total = r.path("total").asInt(), shown = r.path("reports").size(), from = ask.path("cursor").asInt(0), partly = r.path("partly_total").asInt(0);
+        if (total == 0 && partly == 0) {
+            out.println(w.isEmpty() && !ask.has("since") && !ask.has("before") && !ask.has("subject") ? "No reports yet. researchzosho research ask \"<question…>\" starts a research run, which writes one."
+                    : "No report " + narrowedSaid(ask, w).strip() + ". researchzosho search " + (w.isEmpty() ? "<words…>" : w) + " looks through everything else the library holds.");
+            return 0;
+        }
+        if (total == 0) out.println("No report holds every one of the words \"" + w + "\"" + narrowedSaid(ask, "") + ".");
+        else {
+            out.println((w.isEmpty() ? (total == 1 ? "1 report" : total + " reports") : aboutAndMentions(r.path("about_total").asInt(total), r.path("mentions_total").asInt(0), w)) + narrowedSaid(ask, "") + (total == 1 ? "" : w.isEmpty() ? ", newest first" : ", best match first")
+                    + (shown < total ? " (" + (from + 1) + " to " + (from + shown) + " shown)" : "") + ":");
+            for (JsonNode o : r.path("reports")) out.println(reportLine(o));
+            if (r.hasNonNull("next_cursor")) out.println("more: researchzosho reports" + (w.isEmpty() ? "" : " " + w) + flagsSaid(ask) + " --more " + r.path("next_cursor").asText());
+        }
+        if (partly > 0) {   // the reports that hold only some of the words: apart, under a line that says so, the best five
+            out.println((partly == 1 ? "1 report holds" : partly + " reports hold") + " only some of these words" + (partly > 5 ? "; the five that match best" : "") + ":");
+            int n = 0; for (JsonNode o : r.path("partly")) { if (n++ >= 5) break; out.println(reportLine(o)); }
+        }
+        out.println("researchzosho get <id> opens one; researchzosho get <id> --find <words> shows the passages of it that hold the words.");
+        return 0;
+    }
+
+    /** "3 reports are about "w", 2 more mention it"; only the half there is when there is one kind. */
+    static String aboutAndMentions(int about, int mentions, String w) {
+        String q = "\"" + w + "\"";
+        if (about == 0) return (mentions == 1 ? "1 report mentions " : mentions + " reports mention ") + q;
+        String head = (about == 1 ? "1 report is about " : about + " reports are about ") + q;
+        return mentions == 0 ? head : head + ", " + mentions + (mentions == 1 ? " more mentions it" : " more mention it");
+    }
+
+    static final String REPORTS_USAGE = "usage: researchzosho reports [words…] [--since <day>] [--before <day>] [--subject <slug>] [--limit N] [--more <n>]\n"
+            + "  a day is 2026-11-20 or 2026-11, or a time ago: \"7 days\", \"2 weeks\", \"3 months\"";
+
+    /** One report as a line: its day, id, question, field, whether it is a draft and how many claims it filed; with words the passage under its section. */
+    static String reportLine(JsonNode o) {
+        StringBuilder b = new StringBuilder(o.path("day").asText()).append("  ").append(shortId(o.path("id").asText())).append("  ").append(Acquisitions.compress(o.path("title").asText(), 90));
+        List<String> said = new ArrayList<>();
+        if (o.hasNonNull("field")) said.add(o.path("field").asText() + " mode");
+        if (o.path("draft").asBoolean(false)) said.add("draft");
+        int n = o.path("claims").asInt();
+        said.add(n == 1 ? "1 claim" : n + " claims");
+        if (o.path("kept_in").size() > 0) { List<String> l = new ArrayList<>(); for (JsonNode x : o.path("kept_in")) l.add(ReadIn.name(x.asText())); said.add("also in " + String.join(", ", l)); }
+        if ("all but one".equals(o.path("holds").asText())) said.add("holds all but one of the words");
+        b.append("  · ").append(String.join(" · ", said));
+        if (o.hasNonNull("passage")) b.append("\n      ").append(o.path("section").asText("").isEmpty() ? "" : o.path("section").asText() + ": ").append(o.path("passage").asText());
+        else if ("translation".equals(o.path("matched_in").asText())) b.append("\n      (the words are in a translation the library keeps of it)");
+        return b.toString();
+    }
+
+    private static String narrowedSaid(ObjectNode ask, String words) {
+        List<String> parts = new ArrayList<>();
+        if (!words.isEmpty()) parts.add("holds \"" + words + "\"");
+        if (ask.has("since")) parts.add("since " + ask.path("since").asText());
+        if (ask.has("before")) parts.add("before " + ask.path("before").asText());
+        if (ask.has("subject")) parts.add("on the subject " + ask.path("subject").asText());
+        return parts.isEmpty() ? "" : (words.isEmpty() ? " " : "") + String.join(", ", parts);
+    }
+
+    private static String flagsSaid(ObjectNode ask) {
+        StringBuilder b = new StringBuilder();
+        for (String f : List.of("since", "before", "subject")) if (ask.has(f)) b.append(" --").append(f).append(" ").append(ask.path(f).asText().contains(" ") ? "\"" + ask.path(f).asText() + "\"" : ask.path(f).asText());
+        if (ask.has("k")) b.append(" --limit ").append(ask.path("k").asInt());
+        return b.toString();
+    }
+
+    /** What {@code jobs} was asked: one run's id, or the list's kind, length and the run it goes on after (0.8.5). */
+    record JobsAsked(String id, String kind, int limit, String after, String usage) {
+        static final String USAGE = "usage: researchzosho jobs [<J-…>] [--kind <kind>] [--limit N] [--after <J-…>]\n  --kind: only runs of that kind (research, translation, collection, career-search…); --after: the finished runs older than that one";
+        static JobsAsked of(String[] args) {
+            String id = "", kind = "", after = ""; int limit = 10;
+            for (int i = 2; i < args.length; i++) {
+                switch (args[i]) {
+                    case "--kind", "--after", "--limit" -> {
+                        if (i + 1 >= args.length) return new JobsAsked("", "", 0, "", args[i] + " needs a value.\n" + USAGE);
+                        String v = args[++i];
+                        switch (args[i - 1]) {
+                            case "--kind" -> kind = v.strip();
+                            case "--after" -> after = v.strip();
+                            default -> { try { limit = Math.min(200, Math.max(1, Integer.parseInt(v.strip()))); } catch (NumberFormatException e) { return new JobsAsked("", "", 0, "", "--limit takes a number.\n" + USAGE); } }
+                        }
+                    }
+                    default -> {
+                        if (args[i].startsWith("--")) return new JobsAsked("", "", 0, "", "unknown option " + args[i] + "\n" + USAGE);
+                        if (!id.isEmpty()) return new JobsAsked("", "", 0, "", "One run at a time: researchzosho jobs " + id + "\n" + USAGE);
+                        id = args[i].strip();
+                    }
+                }
+            }
+            return new JobsAsked(id, kind, limit, after, null);
+        }
+        String olderSaid(String cursor) { return "older: researchzosho jobs" + (kind.isEmpty() ? "" : " --kind " + kind) + (limit == 10 ? "" : " --limit " + limit) + " --after " + cursor; }
     }
 
     static String entryLine(JsonNode e) {

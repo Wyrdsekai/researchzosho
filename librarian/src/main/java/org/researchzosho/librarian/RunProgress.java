@@ -94,7 +94,7 @@ public final class RunProgress {
     }
 
     /** What can interrupt a job, as the sentences of {@link #resumed} name it after "after". */
-    static final List<String> INTERRUPTIONS = List.of("a restart", "an update", "an update to {0}", "a stop the service did not finish (a crash, or the computer went off)");
+    static final List<String> INTERRUPTIONS = List.of("a restart", "an update", "an update to {0}", "a stop the service did not finish (a crash, or the computer went off)", "it failed", "it was stopped");
 
     /** Every sentence {@link #resumed} can say, for the test that holds each language file to them. */
     static List<String> resumedSentences() {
@@ -215,10 +215,14 @@ public final class RunProgress {
         String why = switch (r.path("why").asText("")) {
             case Jobs.RESTART -> "a restart";
             case Jobs.UPDATE -> to.isEmpty() ? "an update" : "an update to {0}";
+            case Jobs.MODEL -> "its model answered again";
+            case Jobs.RESUME -> "stopped".equals(r.path("from").asText("")) ? "it was stopped" : "it failed";   // the person resumed it (0.8.5)
             default -> "a stop the service did not finish (a crash, or the computer went off)";
         };
         boolean queued = "queued".equals(v.path("state").asText(""));
         String said = r.path("said").asText("");
+        if (Jobs.MODEL.equals(r.path("why").asText("")) && queued && !r.hasNonNull("started_over"))   // parked for its model (0.8.5): it waits in line
+            return said.isEmpty() ? c.t("Waits in line for its model; it starts again when the model answers.") : c.t("Waits in line for its model; it goes on from {1} when the model answers.", to, said);
         if (r.hasNonNull("started_over")) return c.t("Started again after " + why + ".", to) + " " + r.path("started_over").asText("");
         if (said.isEmpty()) return queued ? c.t("Starts again after " + why + "; nothing had been kept yet.", to) : c.t("Started again after " + why + "; nothing had been kept yet.", to);
         return queued ? c.t("Resumes after " + why + ", at {1}.", to, said) : c.t("Resumed after " + why + ", at {1}.", to, said);

@@ -12,6 +12,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * A stand-in MCP server for the tests: a small notebook's server, answering over stdio when started as a program ({@link #main}, spawned
@@ -127,20 +129,27 @@ public final class StandInMcp {
         return c;
     }
 
-    /** The stand-in over stdio: one JSON message a line in, one a line out; a hello on stderr; a line of other text on stdout first. */
+    /**
+     * The stand-in over stdio: one JSON message a line in, one a line out; a hello on stderr; a line of other text on stdout first. The
+     * calls are answered in turn on a thread of their own, so that the program ends when its input closes, as a server does when its
+     * client goes, even in the middle of a slow call.
+     */
     public static void main(String[] args) throws Exception {
         PrintStream out = new PrintStream(System.out, true, StandardCharsets.UTF_8);
         System.err.println(STDERR_LINE);
         System.err.flush();
         out.println("this line on stdout is not the protocol");
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        ExecutorService calls = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "stand-in-calls"); t.setDaemon(true); return t; });
         String line;
         while ((line = in.readLine()) != null) {
             if (line.isBlank()) continue;
             JsonNode req;
             try { req = M.readTree(line); } catch (Exception e) { continue; }
-            ObjectNode a = answer(req, null);
-            if (a != null) out.println(M.writeValueAsString(a));
+            calls.execute(() -> {
+                try { ObjectNode a = answer(req, null); if (a != null) out.println(M.writeValueAsString(a)); }
+                catch (Exception e) { System.err.println("the stand-in could not answer: " + e); }
+            });
         }
     }
 }

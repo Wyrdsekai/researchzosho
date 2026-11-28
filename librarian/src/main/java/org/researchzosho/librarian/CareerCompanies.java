@@ -492,7 +492,26 @@ public final class CareerCompanies {
             if (want.isEmpty() || !(st.equals("decided") || st.equals("leaning"))) continue;
             out.put(d.path("dimension").asText(""), new Want(st.equals("decided") ? want : want + " (a guess)", st.equals("decided")));
         }
+        Want domain = out.get("domain"), role = out.get("role");
+        if (domain != null && role != null && namesTheRole(domain.text(), role.text())) out.remove("domain");   // the role written where the field goes: no field to research
         return out;
+    }
+
+    /**
+     * Whether what was taken for the field names the person's role instead (0.8.5): its head word, the last word that tells what it is,
+     * is the head word of a role they named ("engineer" of "Mobile software engineer"); "Security" beside "Security engineer" is a field. A field is what their employers do, a sector or an industry ("Climate", "Medical devices", "Games"); the
+     * reading of a person's words wrote "Mobile software engineer" and "Senior carpenter" there for two of the bench's twelve, in every
+     * setup of both measurements, and the field's research then looked for the employers of a role.
+     */
+    static boolean namesTheRole(String field, String role) {
+        List<String> f = CareerCut.telling(field.replace("(a guess)", ""));
+        if (f.isEmpty()) return false;
+        String head = f.get(f.size() - 1);
+        for (String part : role.replace("(a guess)", "").split("(?i)\\s+or\\s+|[,;/]")) {   // the head of each role it names: "Security engineer or security architect" has engineer and architect
+            List<String> r = CareerCut.telling(part);
+            if (!r.isEmpty() && r.get(r.size() - 1).equals(head)) return true;
+        }
+        return false;
     }
 
     /** The facts of what a company does: its industry line, its own words, and its card's words when a card has landed. */

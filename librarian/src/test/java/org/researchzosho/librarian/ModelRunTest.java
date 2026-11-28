@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -79,8 +80,9 @@ class ModelRunTest {
             String body3 = Files.readString(store.root().resolve("investigations").resolve(m3.group(1) + ".md"));
             assertTrue(body3.contains("Researched by cheap (cheap-model via 127.0.0.1)") && body3.contains("Chosen by best judgement: auto chose cheap: tier A for a tier-A research job"), body3.substring(0, Math.min(900, body3.length())));
             assertEquals(2, Spend.lines(store).size()); assertEquals("cheap", Spend.lines(store).get(1).path("entry").asText()); assertTrue(Spend.lines(store).get(1).path("secs").asLong(0) >= 0 && Spend.lines(store).get(1).path("kind").asText().equals("research"));
-            // a cap already reached: the next run on that entry is refused before any call, with the figures
-            Spend.record(store, "J-manual", "", ModelEntries.get("cheap"), new long[]{1, 0, 0}, 5.0);
+            // a cap already reached: the next run on that entry is refused before any call, with the figures. Since 0.8.5 the cap counts in
+            // its own store, which began the month from the ledger at its first call: what was spent is put there, as a call's cost is
+            Holds.storeOf(store).settle(List.of(new CapsStore.Settle(null, "cheap", "", Holds.month(), 5_000_000, 0)));
             String id2 = daemon.research(ask, Patrons.Patron.PERSON).path("job_id").asText();
             JsonNode j2 = daemon.jobs().get(id2); t0 = System.currentTimeMillis();
             while (!Set.of("done", "failed", "stopped").contains(j2.path("state").asText()) && System.currentTimeMillis() - t0 < 30_000) { Thread.sleep(100); j2 = daemon.jobs().get(id2); }

@@ -10,6 +10,7 @@ import org.researchzosho.tools.PlaceRows;
 import org.researchzosho.tools.WebSearchTool;
 
 import java.net.URI;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -21,11 +22,13 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -35,6 +38,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongConsumer;
 import java.util.function.Predicate;
@@ -68,6 +72,8 @@ public final class CareerSources {
     public record Opening(String id, String company, String title, String location, boolean remote, String url, String posted, String postedNote,
                           String source, String text, String detail, String pay) {
         public Opening withText(String t) { return new Opening(id, company, title, location, remote, url, posted, postedNote, source, t, detail, pay); }
+        public Opening withLocation(String l) { return new Opening(id, company, title, l, remote, url, posted, postedNote, source, text, detail, pay); }
+        public Opening withTitle(String t) { return new Opening(id, company, t, location, remote, url, posted, postedNote, source, text, detail, pay); }
     }
 
     /** A company's feed: the hiring system, the company's name in it, and how it was found. */
@@ -325,12 +331,15 @@ public final class CareerSources {
         } catch (Exception e) { return null; }
     }
 
-    /** The library's own web search, read back as titles and addresses. */
+    /** The library's own web search, read back as titles and addresses; only the free engine while {@link #FREE_ONLY} is set. */
     static List<Hit> search(String query) {
         List<Hit> out = new ArrayList<>();
         try {
-            String text = new WebSearchTool().execute(M.createObjectNode().put("query", query).put("limit", ROWS.get()));
+            WebSearchTool tool = new WebSearchTool();
+            if (FREE_ONLY.get()) tool.keyless();
+            String text = tool.execute(M.createObjectNode().put("query", query).put("limit", ROWS.get()));
             LAST_ENGINE.set(WebSearchTool.ANSWERED.get());
+            PAID_NONE.set(WebSearchTool.PAID_EMPTY.get());
             noted(text);
             String title = null;
             for (String line : (text == null ? "" : text).split("\n")) {
@@ -345,12 +354,28 @@ public final class CareerSources {
     /**
      * How many hits one web search asks for: ten, and twenty for the search by site ({@link #discover}), where three systems share one
      * search's hits and an engine that answers ten crowded the third out (Brave gives twenty at the same price, its documented most;
-     * Google through Serper or SerpApi twenty as the web search asks them; SearXNG answers what its engines give whatever is asked).
+     * Google through Serper answers ten whatever is asked, at one credit, 69 searches of 69 on 2026-11-27, so a page that one system
+     * filled sends the others to a search of their own, {@link #CROWDED_AT}; SearXNG answers what its engines give whatever is asked).
      */
     static final ThreadLocal<Integer> ROWS = ThreadLocal.withInitial(() -> 10);
 
+    /**
+     * Whether this thread's searches go to the free engine only, never a paid place (0.8.5): the search by site asks a search again in a
+     * simpler form only of the free engine, so a paid key pays for the first form of each search and nothing more.
+     */
+    static final ThreadLocal<Boolean> FREE_ONLY = ThreadLocal.withInitial(() -> false);
+
+    /** How {@link WebSearchTool#ANSWERED} names the free engine. */
+    static final String FREE_ENGINE = "SearXNG";
+
     /** Which engine answered this thread's last web search ({@link WebSearchTool#ANSWERED}); the search by site takes no answer of the built-in fallback. */
     static final ThreadLocal<String> LAST_ENGINE = ThreadLocal.withInitial(() -> "");
+
+    /** The paid engine that answered this thread's last web search with nothing ({@link WebSearchTool#PAID_EMPTY}): an answer, not a failure (0.8.5). */
+    static final ThreadLocal<String> PAID_NONE = ThreadLocal.withInitial(() -> "");
+
+    /** Whether a paid web search is set ({@link WebSearchTool#paidSet}); a test puts its own here. */
+    static volatile BooleanSupplier PAID_SET = WebSearchTool::paidSet;
 
     /** What the web search said of the engines it passed over in a career search ("Brave is left off …"), once each. */
     private static final Set<String> NOTES = ConcurrentHashMap.newKeySet();
@@ -514,7 +539,7 @@ public final class CareerSources {
     // ---------------------------------------------------------------- finding a company's feed
 
     static final Pattern[] BOARDS = {
-            Pattern.compile("(?i)(?:job-boards|boards)(?:\\.eu)?\\.greenhouse\\.io/(?:embed/job_board(?:/js)?\\?for=)?([a-z0-9_-]+)"),   // a board on Greenhouse's European host is read through the same service
+            Pattern.compile("(?i)(?:job-boards|boards)(?:\\.eu)?\\.greenhouse\\.io/(?:embed/job_(?:board|app)(?:/js)?\\?for=)?([a-z0-9_-]+)"),   // a board on Greenhouse's European host is read through the same service; its embedded board and application form name it in for=
             Pattern.compile("(?i)boards-api\\.greenhouse\\.io/v1/boards/([a-z0-9_-]+)"),
             Pattern.compile("(?i)jobs\\.lever\\.co/([a-z0-9_.-]+)"),
             Pattern.compile("(?i)jobs\\.ashbyhq\\.com/([a-z0-9_.%-]+)"),
@@ -528,7 +553,7 @@ public final class CareerSources {
             Pattern.compile("(?i)\\b([a-z0-9-]+\\.peopleadmin\\.(?:com|ca))"),
             // 0.8.4: the employer's name in each system's addresses (SmartRecruiters keeps its spelling, as Oracle's and Workday's sites do)
             Pattern.compile("(?i)(?:jobs|careers)\\.smartrecruiters\\.com/(?:oneclick-ui/company/)?([a-z0-9_-]+)"),
-            Pattern.compile("(?i)\\b([a-z0-9-]+)\\.teamtailor\\.com(?![a-z0-9.-])"),
+            Pattern.compile("(?i)\\b([a-z0-9-]+(?:\\.[a-z]{2})?)\\.teamtailor\\.com(?![a-z0-9.-])"),   // with the region of its servers where it has one: miracare.na.teamtailor.com is miracare.na
             Pattern.compile("(?i)ats\\.rippling\\.com/(?:[a-z]{2}-[a-z]{2}/)?([a-z0-9_-]+)"),
             Pattern.compile("(?i)recruiting\\.paylocity\\.com/recruiting/jobs/all/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"),
             Pattern.compile("(?i)\\b([a-z0-9-]+)\\.pinpointhq\\.com(?![a-z0-9.-])"),
@@ -675,11 +700,18 @@ public final class CareerSources {
         ANY_LATER.set(false);
         Found f = searchByName(c, words);
         if (f.feed() == null && ANY_LATER.get())   // a board guessed by its name could not be asked: not known yet, never none (0.8.4), and nothing is kept of it
-            return new Found(c, null, List.of(), "its board is not known yet: a hiring system it may be on asked the library to come back later, so the next search looks again");
+            return new Found(c, null, List.of(), NOT_KNOWN_YET);
         if (f.feed() != null || !asked.unanswered()) CareerLookups.boardFound(c, f, lastCareersPage());   // a board found is kept; that none was found, only after a search that answered
-        else if (asked.starved()) return new Found(c, null, List.of(), "it was not looked up in this search: its paid look-ups were made and no free search engine answered, so the next search looks it up");
+        else if (asked.starved()) return new Found(c, null, List.of(), NOT_LOOKED_UP);
         return f;
     }
+
+    /** What a look-up by the name says when it could not be made in full: a hiring system said "later", or no search engine answered. */
+    static final String NOT_KNOWN_YET = "its board is not known yet: a hiring system it may be on asked the library to come back later, so the next search looks again";
+    static final String NOT_LOOKED_UP = "it was not looked up in this search: its paid look-ups were made and no free search engine answered, so the next search looks it up";
+
+    /** Whether a look-up found no board because it could not be made in full, not because there is none: what it says must stand (2026-11-27). */
+    static boolean unsettled(Found f) { return f != null && f.feed() == null && (NOT_KNOWN_YET.equals(f.note()) || NOT_LOOKED_UP.equals(f.note())); }
 
     /** The search for a company's careers page by its name, and what the page and its hiring feed give. */
     private static Found searchByName(String c, List<String> words) {
@@ -688,10 +720,16 @@ public final class CareerSources {
         for (Hit h : hits) for (Feed f : boardsIn(h.url(), "found in a search for its careers page"))   // a feed address with the company's own name
             if (tokenIs(f, c)) { Found x = read(f, c, words); if (x != null) return x; }
         Map<String, String> careers = new LinkedHashMap<>();   // the company's own careers pages, read once
+        List<String> jobBoards = new ArrayList<>();   // job boards' pages about it: never its careers page (2026-11-27)
         for (Hit h : hits) {
-            if (!looksLikeCareers(h, c) || !boardsIn(h.url(), "").isEmpty() || careers.size() >= 2) continue;
+            if (!looksLikeCareers(h, c) || !boardsIn(h.url(), "").isEmpty() || careers.size() >= 2 || jobBoards.size() >= 2) continue;
             String page = get(h.url());
             if (page == null) continue;
+            if (!CareerPortals.carriesName(host(h.url()), c) && !CareerPortals.jobBoard(h.url(), page, c).isEmpty()) {   // its openings there are the job board's copies; a board it links under the company's own name is the company's
+                jobBoards.add(CareerSize.site(h.url()));
+                for (Feed f : boardsIn(page, "linked from a job board's page about it, " + h.url())) if (tokenIs(f, c)) { Found x = read(f, c, words); if (x != null && !x.openings().isEmpty()) return x; }
+                continue;
+            }
             careers.put(h.url(), page);
             LAST_CAREERS_PAGE.set(plain(page));
             for (Feed f : boardsIn(page, "linked from its careers page, " + h.url())) { Found x = read(f, c, words); if (x != null && !x.openings().isEmpty()) return x; }
@@ -708,6 +746,9 @@ public final class CareerSources {
             List<Opening> links = jobLinks(e.getValue(), e.getKey(), c);
             if (links.size() >= LINKS_MIN) return new Found(c, new Feed("links", e.getKey(), "the job links on its careers page"), links, "");
         }
+        if (careers.isEmpty() && !jobBoards.isEmpty())   // not "it has no board": no board of its own was found, and a search looks again as for none
+            return new Found(c, null, List.of(), "no careers page of its own turned up, only " + (jobBoards.size() == 1 ? "a job board's page" : "job boards' pages") + " about it (" + String.join(", ", jobBoards)
+                    + "), whose postings the library does not take as the employer's");
         return new Found(c, null, List.of(), hits.isEmpty() ? "the search found no careers page for it"
                 : "no hiring feed or job list turned up on its careers pages; some companies build their job lists in the browser, which the library does not run");
     }
@@ -873,9 +914,16 @@ public final class CareerSources {
     static final int EXA_DAYS = 30;
 
     /**
+     * How many postings each search by meaning asks Exa for: 25 (0.8.5). In the trial of 2026-11-27 (212 searches, 24 bench seekers),
+     * results 11 to 25 gave 0.77 employers a search with an opening that fits and that the first ten and the search by site had not
+     * found, as results 7 to 10 had paid as well as 1 to 3; at $0.022 a search against $0.007 for ten (Exa's price on 2026-11-27).
+     */
+    static final int EXA_RESULTS = 25;
+
+    /**
      * Companies hiring now for a title the person wants: the hiring systems' own job pages searched for each term, as it is given, with
      * the first place when there is one. Each posting found names its company's board, so the company comes with its feed. At most
-     * {@code max} companies, from at most {@link #discoverQueries} searches.
+     * {@code max} companies, from at most {@link #discoverQueries} searches a paid place answers ({@link #searchesMost} in all).
      */
     public static List<Discovered> discover(List<String> terms, List<String> places, int max) { return discover(terms, places, max, title -> true, d -> true); }
     public static List<Discovered> discover(List<String> terms, List<String> places, int max, Predicate<String> titleOk) { return discover(terms, places, max, titleOk, d -> true); }
@@ -888,53 +936,204 @@ public final class CareerSources {
      */
     public static List<Discovered> discover(List<String> terms, List<String> places, int max, Predicate<String> titleOk, Predicate<Discovered> live) { return discover(terms, places, max, titleOk, live, new int[1]); }
 
-    /** As above; {@code made[0]} says how many searches it made, and {@code made[1]}, when given, how many of them no search engine answered. */
+    /** As below, with no place judged after the board is read. */
     public static List<Discovered> discover(List<String> terms, List<String> places, int max, Predicate<String> titleOk, Predicate<Discovered> live, int[] made) {
-        ROWS.set(20);
-        try { return discovered(terms, places, max, titleOk, live, made); }
-        finally { ROWS.remove(); }
+        return discover(terms, places, max, titleOk, live, d -> true, made);
     }
 
-    private static List<Discovered> discovered(List<String> terms, List<String> places, int max, Predicate<String> titleOk, Predicate<Discovered> live, int[] made) {
+    /**
+     * As above, with {@code inPlace}: whether the found posting is in a place the person wants, by the cut, once its board is read; asked of
+     * a posting found by a form of the search that did not carry the place words (0.8.5). {@code made}, as long as it is given: [0] the
+     * searches made, [1] those no search engine answered, [2] those whose answer had a page on a hiring site the search named, [3] those
+     * asked again in a simpler form, [4] those the free engine answered, [5] those a paid engine answered with nothing (0.8.5): an answer,
+     * which stands, and the next search asks the paid engine again.
+     */
+    public static List<Discovered> discover(List<String> terms, List<String> places, int max, Predicate<String> titleOk, Predicate<Discovered> live, Predicate<Discovered> inPlace, int[] made) {
+        return discover(terms, places, max, titleOk, live, inPlace, null, made);
+    }
+
+    /**
+     * As above, with {@code fits}: whether a found posting, its board read, is an opening that fits the person (0.8.5). Such a find is
+     * the best evidence the list has: it is never one of the {@code max}, and the search makes every search it has planned while one
+     * may still come; {@code max} holds the other finds. Null: none fits, as before.
+     */
+    public static List<Discovered> discover(List<String> terms, List<String> places, int max, Predicate<String> titleOk, Predicate<Discovered> live, Predicate<Discovered> inPlace, Predicate<Discovered> fits, int[] made) {
+        ROWS.set(20);
+        try { return discovered(terms, places, max, titleOk, live, inPlace, fits, made); }
+        finally { ROWS.remove(); FREE_ONLY.remove(); }
+    }
+
+    /** The place words of the search by site as a query carries them: one quoted, several joined by OR in parentheses; "" for none. */
+    static String placeWords(List<String> ps) {
+        return ps.isEmpty() ? "" : ps.size() == 1 ? " \"" + ps.get(0) + "\"" : " (\"" + String.join("\" OR \"", ps) + "\")";
+    }
+
+    /**
+     * The forms of one search by site, the fullest first (0.8.5): [0] the title with the place words and the systems; [1] the title and
+     * the systems; [2] the title and each system alone, one search each. A free engine keeps to the sites a query names in some of these
+     * forms and not in others, and which ones changes from day to day (2026-11-27: Yahoo through SearXNG kept to them for every search of
+     * the night before and for none that morning; Naver keeps to one site and answers nothing to several joined by OR), so none is
+     * dropped: the search goes down this list only as far as the answers make it, and only for the systems no answer has reached yet.
+     * Empty where a form is no other than the one before it: no place words, or one system left.
+     */
+    static List<String> form(int level, String title, String place, List<Site> systems) {
+        return switch (level) {
+            case 0 -> place.isEmpty() ? List.of() : List.of(title + place + " " + sitesOf(systems));
+            case 1 -> List.of(title + " " + sitesOf(systems));
+            default -> { if (systems.size() < 2) yield List.of(); List<String> each = new ArrayList<>(); for (Site x : systems) each.add(title + " " + sitesOf(List.of(x))); yield each; }
+        };
+    }
+
+    /** How many forms {@link #form} knows. */
+    static final int FORMS = 3;
+
+    /** How many of a search's hits stand on a system the query named. */
+    static int onSites(List<Hit> hits, List<Site> named) {
+        int n = 0;
+        for (Hit h : hits == null ? List.<Hit>of() : hits) if (h != null && h.url() != null && named.stream().anyMatch(x -> x.hosts(h.url()))) n++;
+        return n;
+    }
+
+    /** The systems of a group a query of {@link #form} names by their site operators. */
+    static List<Site> named(String query, List<Site> group) {
+        Set<String> sites = new HashSet<>();
+        Matcher m = Pattern.compile("site:([^\\s)]+)").matcher(query);
+        while (m.find()) sites.add(m.group(1).toLowerCase(Locale.ROOT));
+        List<Site> out = new ArrayList<>();
+        for (Site x : group) if (sites.contains(x.searched().toLowerCase(Locale.ROOT))) out.add(x);
+        return out;
+    }
+
+    /** The most searches one discovery makes in all, the free engine's simpler forms with them: three times {@link #discoverQueries}. */
+    static int searchesMost() { return 3 * discoverQueries(); }
+
+    /**
+     * After how many searches by site in a row whose answers held pages but none on the sites they named the search stops: the free engine
+     * does not keep to the sites today, in any form, and more searches would only take the person's time.
+     */
+    static final int LEFT_MOST = 2;
+
+    /**
+     * A paid answer that may have crowded a system out: Google's whole page, ten hits, all on the sites named (Serper answers ten whatever
+     * more is asked: 69 of 69 searches on 2026-11-27, 35 of them full; Brave gives twenty, and fewer only when it has no more).
+     */
+    static final int CROWDED_AT = 10;
+
+    /** One search by site to make: a title, the systems it names, and whether it is the narrower search for systems a full answer crowded out. */
+    private record Slot(String title, List<Site> group, boolean narrower) { }
+
+    private static List<Discovered> discovered(List<String> terms, List<String> places, int max, Predicate<String> titleOk, Predicate<Discovered> live, Predicate<Discovered> inPlace, Predicate<Discovered> fits, int[] made) {
         List<Discovered> out = new ArrayList<>();
+        int weak = 0;   // the finds without an opening that fits: at most max of them
         Set<String> seen = new LinkedHashSet<>();
         List<String> ps = places == null ? List.of() : places.subList(0, Math.min(3, places.size()));
-        String place = ps.isEmpty() ? "" : ps.size() == 1 ? " \"" + ps.get(0) + "\"" : " (\"" + String.join("\" OR \"", ps) + "\")";
-        int queries = 0;
+        String place = placeWords(ps);
+        int queries = 0, searches = 0, from = 0, left = 0;   // the slots asked (each at most one paid search), the searches made, the form the free engine starts a slot at (learned from what comes back), the slots in a row the engine left the sites
+        boolean keyed = PAID_SET.getAsBoolean();
         long last = 0;
-        Set<String> asked = new LinkedHashSet<>();
+        Set<String> asked = new LinkedHashSet<>(), slotsAsked = new LinkedHashSet<>();
         List<Discovered> pending = new ArrayList<>();   // candidates whose board said "later": checked once at the end
-        outer:
-        for (String w : terms) {
-            for (List<Site> group : siteGroups(SITES)) {
-                if (out.size() >= max || queries >= discoverQueries()) break outer;
-                String query = w + place + " " + sitesOf(group);
-                if (!asked.add(query)) continue;   // a title given twice
-                queries++;
-                made[0] = queries;
-                long wait = last + searchGap() - System.currentTimeMillis();
-                if (last > 0 && wait > 0) { try { Thread.sleep(wait); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break outer; } }
-                last = System.currentTimeMillis();
-                List<String> must = new ArrayList<>();
-                Matcher q = Pattern.compile("\"([^\"]+)\"").matcher(w);
-                while (q.find()) must.add(q.group(1));
-                LAST_ENGINE.set("");
-                List<Hit> hits = searched(query);
-                if (WebSearchTool.FALLBACK_NAME.equals(LAST_ENGINE.get())) { if (made.length > 1) made[1]++; continue; }   // no search engine answered: the fallback holds no posting
-                for (Hit h : hits) {
-                    Site site = siteOf(h.url());
-                    String how = "found hiring: a search of " + (site == null ? "the hiring systems'" : site.system() + "'s") + " job pages for " + String.join(" ", must) + (ps.isEmpty() ? "" : " in " + String.join(" or ", ps)) + " gave ";
-                    ANY_LATER.set(false);
-                    Discovered d = hiring(h, jobTitle(h), must, titleOk, seen, how, "search");
-                    if (d == null) continue;   // not a posting the cut lets through, or a company found already
-                    if (!live.test(d)) { if (ANY_LATER.get()) pending.add(d); continue; }   // the board no longer lists it (the search engine's copy was stale), or its site said "later"
-                    out.add(d);
-                    if (out.size() >= max) break outer;
+        Checks checks = Checks.now();
+        Set<String> placeLater = new HashSet<>();   // of them, the ones found by a form without the place words
+        ArrayDeque<Slot> slots = new ArrayDeque<>();
+        for (String w : terms) for (List<Site> group : siteGroups(SITES)) slots.add(new Slot(w, group, false));
+        List<Slot> narrower = new ArrayList<>();   // the systems a paid answer's whole page crowded out, searched in the slots the titles leave
+        all:
+        while (!slots.isEmpty() || !narrower.isEmpty()) {
+            if (slots.isEmpty()) { slots.addAll(narrower); narrower.clear(); }
+            Slot slot = slots.poll();
+            String w = slot.title();
+            List<Site> group = slot.group();
+            if (fits == null && out.size() >= max || queries >= discoverQueries() || searches >= searchesMost()) break;   // a full share ends the search only where no find can fit (0.8.5)
+            if (!slotsAsked.add(w + place + " " + sitesOf(group))) continue;   // a title given twice
+            queries++;
+            List<String> must = new ArrayList<>();
+            Matcher q = Pattern.compile("\"([^\"]+)\"").matcher(w);
+            while (q.find()) must.add(q.group(1));
+            boolean kept = false, wentOff = false, down = false, stands = false;
+            int deepest = 0, first = place.isEmpty() ? 1 : 0, mine = 0, freeFrom = 0;   // the form that reached the last systems; the slot's own first form; its searches so far; the form the free engine goes on at when the paid engine failed the slot's first search
+            List<Site> unreached = new ArrayList<>(group);   // the systems of the slot no answer has reached yet
+            int level = slot.narrower() ? 0 : keyed ? first : Math.max(first, Math.min(from, FORMS - 1));   // with a paid search set, each slot's first search is its fullest form, to the paid engine, whatever the free engine did before (0.8.5)
+            for (; level < FORMS && !unreached.isEmpty() && !down && !stands; level = Math.max(level + 1, freeFrom)) {
+                boolean withPlace = !place.isEmpty() && level == 0;   // the narrower search of a crowded slot is its first form with fewer systems
+                List<String> asks = slot.narrower() ? List.of(w + place + " " + sitesOf(group)) : form(level, w, place, List.copyOf(unreached));
+                for (String query : asks) {
+                    if (fits == null && out.size() >= max || searches >= searchesMost()) break all;
+                    if (!asked.add(query)) continue;
+                    boolean again = mine++ > 0 || level > first;   // a simpler form, or the slot's second search: the free engine only, so a paid key pays for one search a slot
+                    long wait = last + searchGap() - System.currentTimeMillis();
+                    if (last > 0 && wait > 0) { try { Thread.sleep(wait); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break all; } }
+                    last = System.currentTimeMillis();
+                    searches++;
+                    made[0] = searches;
+                    if (again && made.length > 3) made[3]++;
+                    LAST_ENGINE.set("");
+                    PAID_NONE.set("");
+                    FREE_ONLY.set(again);
+                    List<Hit> hits;
+                    try { hits = searched(query); } finally { FREE_ONLY.set(false); }
+                    boolean none = !PAID_NONE.get().isEmpty();   // a paid engine answered that nothing matches, and the ladder went on for it: an answer, not a failure (0.8.5)
+                    if (WebSearchTool.FALLBACK_NAME.equals(LAST_ENGINE.get())) {
+                        if (!none) { if (made.length > 1) made[1]++; down = true; break; }   // no search engine answered: the fallback holds no posting, and a simpler form would fare no better
+                        hits = List.of();   // the paid engine's answer stands; the fallback's pages are no postings
+                    }
+                    if (hits == null) hits = List.of();
+                    boolean free = FREE_ENGINE.equals(LAST_ENGINE.get());
+                    if (free && made.length > 4) made[4]++;
+                    if (none && made.length > 5) made[5]++;
+                    List<Site> on = named(query, group);
+                    int onSite = onSites(hits, on);
+                    if (onSite > 0) { kept = true; deepest = level; if (made.length > 2) made[2]++; }
+                    else if (free && !none && !hits.isEmpty()) wentOff = true;   // the free engine answered with other sites' pages
+                    for (Site x : on) if (onSites(hits, List.of(x)) > 0) unreached.remove(x);
+                    if (free && !none && keyed && mine == 1) freeFrom = Math.min(from, FORMS - 1);   // the paid engine failed (an error, a refusal, its month used): the free engine goes on where it keeps to the sites, and the next slot asks the paid engine again
+                    if (!free || none) {   // a paid answer stands as it is, an empty one too: nothing on those sites for those words, and no second search for the same thing
+                        stands = true;
+                        if (!free && !none && !slot.narrower() && hits.size() == CROWDED_AT && onSite == CROWDED_AT && !unreached.isEmpty())
+                            narrower.add(new Slot(w, List.copyOf(unreached), true));   // Google's whole page of ten, every one on the sites: the systems it gave nothing of are searched without the others, in a slot the titles leave
+                    }
+                    for (Hit h : hits) {
+                        Site site = siteOf(h.url());
+                        String how = "found hiring: a search of " + (site == null ? "the hiring systems'" : site.system() + "'s") + " job pages for " + String.join(" ", must) + (ps.isEmpty() || !withPlace ? "" : " in " + String.join(" or ", ps)) + " gave ";
+                        ANY_LATER.set(false);
+                        Discovered d = hiring(h, jobTitle(h), must, titleOk, seen, how, "search");
+                        if (d == null) continue;   // not a posting the cut lets through, or a company found already
+                        Boolean ok = checked(d, live, checks);
+                        if (ok == null) continue;   // as many of its employer's postings checked as a search checks
+                        if (!ok) { if (ANY_LATER.get()) { pending.add(d); if (!withPlace && !ps.isEmpty()) placeLater.add(d.url()); } else if (moreOf(d, checks)) seen.remove(d.feed().label()); continue; }   // the board no longer lists it (the search engine's copy was stale), or its site said "later"; another of its postings found is checked in turn
+                        if (!withPlace && !ps.isEmpty() && !inPlace.test(d)) continue;   // found without the place words: its posting, as its board gives it, must be in a place the cut lets through
+                        if (fits != null && fits.test(d)) { out.add(d); continue; }   // an opening that fits: never one of the max (0.8.5)
+                        if (weak >= max) { if (moreOf(d, checks)) seen.remove(d.feed().label()); continue; }   // the share is full: another of its postings found may still fit
+                        out.add(d);
+                        weak++;
+                        if (fits == null && out.size() >= max) break all;
+                    }
+                    if (stands) break;
                 }
+                if (slot.narrower()) break;
             }
+            if (kept && !slot.narrower()) from = deepest;   // the next slot starts at the form that reached the last of its systems
+            if (kept) left = 0;
+            else if (wentOff && ++left >= LEFT_MOST) break;   // the free engine left the sites in every form, twice in a row
         }
-        out.addAll(again(pending, live, max - out.size()));
+        for (Discovered d : again(pending, live, max - weak, fits)) if (!d.checked() || !placeLater.contains(d.url()) || inPlace.test(d)) out.add(d);
         return out;
+    }
+
+    /**
+     * The found posting as its board or its own record gives it, for its place (0.8.5): the record, for a system that answers for one
+     * posting ({@link CareerSystems#ownAnswer}); else the row with its id, or its title, on the board's list, which the check that it is
+     * still listed read a moment ago and the search's wants keep. Null when neither says.
+     */
+    public static Opening foundRow(Discovered d, List<String> words) {
+        if (d == null || d.url() == null || d.feed() == null) return null;
+        if (CareerSystems.ownAnswer(d.url())) { Posting p = CareerSystems.postingAt(d.url()); return p == null ? null : p.opening(); }
+        Found f = read(d.feed(), d.company(), words);
+        if (f == null) return null;
+        String id = postingId(d.url()), k = CareerSearch.key(d.posting());
+        if (!id.isEmpty()) for (Opening o : f.openings()) if (id.equals(postingId(o.url()))) return o;
+        for (Opening o : f.openings()) if (!k.isEmpty() && k.equals(CareerSearch.key(o.title()))) return o;
+        return null;
     }
 
     /**
@@ -942,9 +1141,12 @@ public final class CareerSources {
      * comes within what the search may still wait ({@link #LATER_SEARCH_MS} in all), after that one wait; a candidate whose site still
      * says "later", or whose time is beyond the search's wait, is carried unchecked, its board kept to be read at the next search.
      */
-    static List<Discovered> again(List<Discovered> pending, Predicate<Discovered> live, int room) {
+    static List<Discovered> again(List<Discovered> pending, Predicate<Discovered> live, int room) { return again(pending, live, room, null); }
+
+    /** As above, with {@code fits} (0.8.5): a candidate that fits once checked is never one of the {@code room}; null: none fits. */
+    static List<Discovered> again(List<Discovered> pending, Predicate<Discovered> live, int room, Predicate<Discovered> fits) {
         List<Discovered> out = new ArrayList<>();
-        if (pending.isEmpty() || room <= 0) return out;
+        if (pending.isEmpty() || room <= 0 && fits == null) return out;
         Wanted w = WANTED.get();
         long until = 0;
         if (w != null) for (long u : w.laterSites().values()) until = Math.max(until, u);
@@ -952,14 +1154,19 @@ public final class CareerSources {
         boolean ask = w == null || wait <= w.laterLeft().get();
         if (ask && wait > 0) { w.laterLeft().addAndGet(-wait); SLEEP.accept(wait); }
         if (ask && w != null) { final long u = until; for (String h : w.laterSites().keySet()) LATER.computeIfPresent(h, (k, v) -> v <= u ? null : v); }   // their time has come
+        int weak = 0;
         for (Discovered d : pending) {
-            if (out.size() >= room) break;
+            if (weak >= room && (fits == null || !ask)) break;   // past the room only a candidate checked now can join: one that fits
             if (ask) {
                 ANY_LATER.set(false);
-                if (live.test(d)) { out.add(d); continue; }
+                if (live.test(d)) {
+                    if (fits != null && fits.test(d)) out.add(d);
+                    else if (weak < room) { out.add(d); weak++; }
+                    continue;
+                }
                 if (!ANY_LATER.get()) continue;   // checked now: its board no longer lists it
             }
-            out.add(d.unchecked());
+            if (weak < room) { out.add(d.unchecked()); weak++; }
         }
         return out;
     }
@@ -969,21 +1176,30 @@ public final class CareerSources {
 
     /**
      * Companies hiring now, found by meaning through Exa (0.8.4): each query (a description of the posting wanted, from the role's words and
-     * the place, nothing else of the person's) searched on the hosts of {@link #SITES} for postings published in the last {@link #EXA_DAYS}
-     * days, through {@link ExaSearchTool}'s key, tally and monthly limit. Every hit goes through what a hit of the search by site goes
+     * the place, nothing else of the person's) searched on the hosts of {@link #SITES} for {@link #EXA_RESULTS} postings published in the
+     * last {@link #EXA_DAYS} days, through {@link ExaSearchTool}'s key, tally and monthly limit. Every hit goes through what a hit of the search by site goes
      * through: a page the site list or the person's refused list leaves out is dropped, it must be one posting on a system of the table,
      * its own title must pass the cut, and the company's own board, read now, must still list it. So Exa adds candidates and never a new
      * kind of trust. At most {@code max} companies, one search per query, the queries in order.
      */
-    public static ByMeaning byMeaning(List<String> queries, int max, Predicate<String> titleOk, Predicate<Discovered> live) {
+    public static ByMeaning byMeaning(List<String> queries, int max, Predicate<String> titleOk, Predicate<Discovered> live) { return byMeaning(queries, max, titleOk, live, null); }
+
+    /**
+     * As above, with {@code fits}: whether a found posting, its board read, is an opening that fits the person (0.8.5). Such a find is
+     * never one of the {@code max}, and every query is searched while one may still come: a full share is no reason to leave off an
+     * employer that has the person's job, nor to stop before the searches planned. Null: none fits.
+     */
+    public static ByMeaning byMeaning(List<String> queries, int max, Predicate<String> titleOk, Predicate<Discovered> live, Predicate<Discovered> fits) {
         List<Discovered> out = new ArrayList<>(), pending = new ArrayList<>();
+        int weak = 0;   // the finds without an opening that fits: at most max of them
         Set<String> seen = new LinkedHashSet<>();
         int made = 0;
         String note = "";
+        Checks checks = Checks.now();
         LocalDate since = LocalDate.now().minusDays(EXA_DAYS);
         for (String query : queries) {
-            if (out.size() >= max) break;
-            ExaSearchTool.Answer a = ExaSearchTool.postings(query, siteHosts(), since, Fetch.Policy.DEFAULT.siteList());
+            if (fits == null && out.size() >= max) break;
+            ExaSearchTool.Answer a = ExaSearchTool.postings(query, siteHosts(), since, Fetch.Policy.DEFAULT.siteList(), EXA_RESULTS);
             if (a.status() == -1) { note = a.said(); break; }   // no key, or this month's searches are used: no call went
             made++;
             if (!a.answered()) { note = "Exa did not answer: " + a.said(); continue; }
@@ -997,12 +1213,17 @@ public final class CareerSources {
                 ANY_LATER.set(false);
                 Discovered d = hiring(h, title, List.of(), titleOk, seen, "found hiring: a search by meaning through Exa of " + (site == null ? "the hiring systems'" : site.system() + "'s") + " job pages gave ", "exa");
                 if (d == null) continue;
-                if (!live.test(d)) { if (ANY_LATER.get()) pending.add(d); continue; }
+                Boolean ok = checked(d, live, checks);
+                if (ok == null) continue;   // as many of its employer's postings checked as a search checks
+                if (!ok) { if (ANY_LATER.get()) pending.add(d); else if (moreOf(d, checks)) seen.remove(d.feed().label()); continue; }   // a posting its board no longer lists: another of the company's that Exa gave is checked in turn
+                if (fits != null && fits.test(d)) { out.add(d); continue; }   // an opening that fits: never one of the max (0.8.5)
+                if (weak >= max) { if (moreOf(d, checks)) seen.remove(d.feed().label()); continue; }   // the share is full: another of its postings Exa gave may still fit
                 out.add(d);
-                if (out.size() >= max) break;
+                weak++;
+                if (fits == null && out.size() >= max) break;
             }
         }
-        out.addAll(again(pending, live, max - out.size()));
+        out.addAll(again(pending, live, max - weak, fits));
         return new ByMeaning(out, made, note);
     }
 
@@ -1018,7 +1239,8 @@ public final class CareerSources {
         Feed f = fs.get(0);
         if (!seen.add(f.label())) return null;
         String name = boardName(f);
-        if (name.isEmpty()) name = nameFromHit(h, f);
+        if (name.isEmpty()) name = nameFromHit(h, f, x -> titleOk.test(x) && must.stream().allMatch(m -> CareerCut.has(x, m)));
+        if (name.isEmpty()) return null;   // a board addressed by an identifier, and nothing names its employer: no name to list it under (0.8.5)
         return new Discovered(name, new Feed(f.kind(), f.token(), how + clip(job, 90)), job, h.url(), way);
     }
 
@@ -1039,7 +1261,7 @@ public final class CareerSources {
     static boolean posting(String url) {
         String u = url.toLowerCase(Locale.ROOT);
         for (Site s : SITES) if (s.posting().matcher(u).find()) return true;
-        return u.matches(".*greenhouse\\.io/.*[?&]gh_jid=\\d+.*");
+        return u.matches(".*greenhouse\\.io/.*[?&]gh_jid=\\d+.*") || u.matches(".*greenhouse\\.io/embed/job_app\\?(?:.*&)?token=\\d+.*");   // the posting's number in gh_jid, or in token on its embedded application form
     }
 
     /**
@@ -1061,7 +1283,7 @@ public final class CareerSources {
     static String postingId(String url) {
         if (url == null) return "";
         if (url.contains("myworkdayjobs.com")) url = CareerSystems.workdayPostingUrl(url);   // an apply page's address names the posting before /apply
-        String[] shapes = {"[?&]gh_jid=(\\d+)", "greenhouse\\.io/[^/]+/jobs/(\\d+)", "apply\\.workable\\.com/(?:[^/]+/)?j/([0-9a-z]{6,})", "myworkdayjobs\\.com/.*/(?:job|details)/(?:.*/)?([^/?#]+)",
+        String[] shapes = {"[?&]gh_jid=(\\d+)", "greenhouse\\.io/embed/job_app\\?(?:[^#]*&)?token=(\\d+)", "greenhouse\\.io/[^/]+/jobs/(\\d+)", "apply\\.workable\\.com/(?:[^/]+/)?j/([0-9a-z]{6,})", "myworkdayjobs\\.com/.*/(?:job|details)/(?:.*/)?([^/?#]+)",
                 "recruitee\\.com/o/([^/?#]+)", "jobs\\.personio\\.(?:de|com)/job/(\\d+)", "jobs\\.smartrecruiters\\.com/[^/]+/(\\d{6,})", "teamtailor\\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?jobs/(\\d+)",
                 "paylocity\\.com/recruiting/jobs/details/(\\d+)", "bamboohr\\.com/careers/(\\d+)", "applytojob\\.com/apply/([a-z0-9]{6,})",
                 "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"};
@@ -1116,14 +1338,32 @@ public final class CareerSources {
     }
 
     /** A company's name from a search result for one of its postings: "Job Application for X at Acme", "X @ Acme", "Acme - X"; else its board's name. */
-    static String nameFromHit(Hit h, Feed f) {
+    static String nameFromHit(Hit h, Feed f) { return nameFromHit(h, f, x -> false); }
+
+    /**
+     * As above; {@code isJob} tells the job's title from the employer's name in a title of two parts, for a board whose address holds an
+     * identifier and no name (0.8.5): "Acme Health - Application Security Engineer II" is Acme Health, and so is "… at Acme Health". Such
+     * an address never gives the name: "" when the title does not.
+     */
+    static String nameFromHit(Hit h, Feed f, Predicate<String> isJob) {
         String t = h.title().replaceAll("\\s+", " ").strip();
         Matcher m = Pattern.compile("(?i)^job application for .+? at (.+)$").matcher(t);
         if (m.find()) return m.group(1).strip();
         if (t.contains(" @ ")) return t.substring(t.lastIndexOf(" @ ") + 3).replaceFirst("\\s*[|–-].*$", "").strip();
         if (f.kind().equals("lever") && t.contains(" - ")) return t.substring(0, t.indexOf(" - ")).strip();
         if (f.kind().equals("workday")) { String org = CareerSystems.workdayEmployer(h.url()); if (!org.isEmpty()) return org; }   // the hiring organisation its own record names, not the site's name in its address; a refused record leaves the name its address gives
-        String tok = f.token().split("[./]")[0].replaceFirst("-\\d{6,}$", "").replace('-', ' ').replace('_', ' ');   // a Teamtailor site's numbered tail is not part of the name
+        if (CareerSystems.identifier(decoded(f.token().split("[./]")[0]))) {   // an identifier in place of a name: the title's other part than the job's, else none
+            for (String sep : List.of(" - ", " – ", " | ")) {
+                int i = t.indexOf(sep);
+                if (i <= 0) continue;
+                String a = t.substring(0, i).strip(), b = t.substring(i + sep.length()).strip();
+                if (isJob.test(b) && !isJob.test(a)) return a;
+                if (isJob.test(a) && !isJob.test(b)) return b;
+            }
+            Matcher at = Pattern.compile("(?i)^(.+?)\\s+at\\s+([^|@]+)$").matcher(t);
+            return at.find() && isJob.test(at.group(1)) ? at.group(2).strip() : "";
+        }
+        String tok = decoded(f.token().split("[./]")[0]).replaceFirst("-\\d{6,}$", "").replace('-', ' ').replace('_', ' ');   // a Teamtailor site's numbered tail is not part of the name
         return tok.isEmpty() ? f.token() : Character.toUpperCase(tok.charAt(0)) + tok.substring(1);
     }
 
@@ -1162,11 +1402,53 @@ public final class CareerSources {
      * a row the cut lets through; 57 SmartRecruiters postings, 4 of them.
      */
     public record Wanted(Predicate<String> title, Predicate<String> place, AtomicInteger reads, Map<String, Found> boards, Map<String, Fetch.Result> answers,
-                         AtomicLong laterLeft, Map<String, Long> laterSites, Map<String, Integer> laterTimes) {
+                         AtomicLong laterLeft, Map<String, Long> laterSites, Map<String, Integer> laterTimes, Checks checks) {
         public Wanted(Predicate<String> title, Predicate<String> place, int reads) {
-            this(title, place, new AtomicInteger(reads), new ConcurrentHashMap<>(), new ConcurrentHashMap<>(), new AtomicLong(LATER_SEARCH_MS), new ConcurrentHashMap<>(), new ConcurrentHashMap<>());
+            this(title, place, new AtomicInteger(reads), new ConcurrentHashMap<>(), new ConcurrentHashMap<>(), new AtomicLong(LATER_SEARCH_MS), new ConcurrentHashMap<>(), new ConcurrentHashMap<>(), Checks.fresh());
         }
     }
+
+    /**
+     * The postings a search checked on their boards (0.8.5): each posting's answer, so an address the search by site and Exa both give,
+     * or two searches of one pass, is checked once; and how many of each employer's postings were checked, at most
+     * {@link #EMPLOYER_CHECKS}. The whole career search's (its {@link Wanted}), else one pass's own.
+     */
+    public record Checks(Map<String, Boolean> listed, Map<String, Integer> ofEmployer) {
+        static Checks fresh() { return new Checks(new ConcurrentHashMap<>(), new ConcurrentHashMap<>()); }
+        static Checks now() { Wanted w = WANTED.get(); return w == null ? fresh() : w.checks(); }
+    }
+
+    /**
+     * The most postings of one employer a search checks (0.8.5). An employer's first posting found may be gone from its board while a later
+     * one is still listed. On the saved answers of 2026-11-26/27 (the search by site and Exa), 138 employers found by a posting were not
+     * kept; 25 of them had more postings found, two to five; for 7 of those a later posting was listed the day after: checking two of an
+     * employer's postings kept 6 of the 7, three kept all 7, as five did.
+     */
+    static final int EMPLOYER_CHECKS = 3;
+
+    /** A posting's name in a search's checks: its board and its own id, else its address. */
+    static String postingKey(Discovered d) {
+        String id = postingId(d.url());
+        return d.feed().label() + "#" + (id.isEmpty() ? d.url().split("#")[0].replaceFirst("/+$", "").toLowerCase(Locale.ROOT) : id);
+    }
+
+    /**
+     * Whether a found posting is still on its board: the search's answer when it checked that posting already, else a check now, unless
+     * {@link #EMPLOYER_CHECKS} of its employer's postings were checked; null then. An answer that says "later" is not kept.
+     */
+    static Boolean checked(Discovered d, Predicate<Discovered> live, Checks c) {
+        String k = postingKey(d), e = d.feed().label();
+        Boolean had = c.listed().get(k);
+        if (had != null) return had;
+        if (c.ofEmployer().getOrDefault(e, 0) >= EMPLOYER_CHECKS) return null;
+        c.ofEmployer().merge(e, 1, Integer::sum);
+        boolean ok = live.test(d);
+        if (!ANY_LATER.get()) c.listed().put(k, ok);
+        return ok;
+    }
+
+    /** Whether another of an employer's postings may still be checked in this search. */
+    static boolean moreOf(Discovered d, Checks c) { return c.ofEmployer().getOrDefault(d.feed().label(), 0) < EMPLOYER_CHECKS; }
 
     /**
      * The most a whole career search waits on sites that said "later", in all (0.8.4): once, at the end of the search by site (and of
@@ -1194,12 +1476,15 @@ public final class CareerSources {
      * Whether one more request past a board's list is worth making for a row: in a search, its title can be shown, its place too where
      * the list line names one ("N Locations" names none), and the search has such reads left; outside one, its title holds a word given.
      */
-    static boolean worthReading(String title, String place, List<String> words) {
+    static boolean worthReading(String title, String place, List<String> words) { return worthReading(title, place, false, words); }
+
+    /** As above, for a row the list says is remote: a remote row whose place names no country may be one, and its posting says (0.8.5). */
+    static boolean worthReading(String title, String place, boolean remote, List<String> words) {
         Wanted w = WANTED.get();
         if (w == null) return words == null || words.isEmpty() || words.stream().anyMatch(x -> CareerCut.has(title, x));
         if (!w.title().test(title)) return false;
         String p = place == null ? "" : place.strip();
-        if (!p.isEmpty() && !p.matches("\\d+ Locations") && !w.place().test(p)) return false;
+        if (!p.isEmpty() && !p.matches("\\d+ Locations") && !w.place().test(p) && !(remote && CareerCut.remoteFromNowhere(p))) return false;   // a remote row whose place names no country: its posting may
         return w.reads().getAndDecrement() > 0;
     }
 
@@ -1230,8 +1515,11 @@ public final class CareerSources {
                     if (b == null) return null;
                     for (JsonNode j : M.readTree(b).path("jobs")) {
                         if (j.has("isListed") && !j.path("isListed").asBoolean(true)) continue;
-                        String loc = j.path("location").asText("").strip();
-                        boolean rem = j.path("isRemote").asBoolean(false) || j.path("workplaceType").asText("").equalsIgnoreCase("remote") || remote(loc);
+                        String loc = j.path("location").asText("").strip(), how = j.path("workplaceType").asText("");
+                        boolean rem = ashbyRemote(how, j.path("isRemote").asBoolean(false), loc);
+                        String elsewhere = rem || how.isBlank() ? "" : ashbyRemoteElsewhere(j.path("secondaryLocations"));   // hybrid in one office, remote from a country
+                        if (how.equalsIgnoreCase("hybrid") && !rem) loc = hybridSaid(loc);
+                        if (!elsewhere.isEmpty()) { loc = loc.isEmpty() ? elsewhere : loc + "; " + elsewhere; rem = true; }
                         out.add(opening(company, j.path("title").asText(""), loc, rem, j.path("jobUrl").asText(""), day(j.path("publishedAt").asText("")), "", f.label(),
                                 j.path("descriptionPlain").asText(""), "", j.path("compensation").path("compensationTierSummary").asText("")));
                     }
@@ -1290,19 +1578,35 @@ public final class CareerSources {
                         }
                     }
                     int several = 0, asked = 0, placed = 0;
+                    String named = "";   // the employer the first record read names: the board's name, the same in every run (0.8.5)
                     for (JsonNode j : got.values()) {
                         String path = j.path("externalPath").asText(""), loc = j.path("locationsText").asText("").strip(), title = j.path("title").asText("");
                         String[] posted = workdayPosted(j.path("postedOn").asText(""), LocalDate.now());
-                        boolean rem = remote(loc);
-                        if (loc.matches("\\d+ Locations")) {   // a row in several places names none of them: its record names them all, read for a row whose title holds a word wanted
+                        String day = posted[0], age = posted[0].isEmpty() ? posted[1] : "about";   // "Posted 5 Days Ago" counts Workday's days, not ours: about that day
+                        boolean rem = remote(loc), many = loc.matches("\\d+ Locations");
+                        String[] at = null;
+                        if ((many || day.isEmpty()) && asked < CareerSystems.WORKDAY_PLACES_MAX && worthReading(title, null, words)) { asked++; at = CareerSystems.workdayPlaces(api + path, t[0]); }   // a row in several places, or "30+ days": its record names them and its day
+                        if (at != null && at[0].equals("gone")) continue;   // its record says it is no longer posted
+                        if (at != null) {
+                            if (!at[2].isEmpty()) { day = at[2]; age = ""; }
+                            if (named.isEmpty()) named = at[3];
+                        }
+                        if (many) {
                             several++;
-                            String[] at = null;
-                            if (asked < CareerSystems.WORKDAY_PLACES_MAX && worthReading(title, null, words)) { asked++; at = CareerSystems.workdayPlaces(api + path); }
-                            if (at != null && at[0].equals("gone")) { several--; continue; }   // its record says it is no longer posted
-                            if (at != null) { loc = at[0]; rem = rem || at[1].equals("remote"); placed++; }
+                            if (at != null && !at[0].isEmpty()) { loc = at[0]; rem = rem || at[1].equals("remote"); placed++; }
                             else loc = CareerSystems.workdayFirstPlace(path, loc);   // not read: the first place, as its address spells it, and how many more
                         }
-                        out.add(opening(company, title, loc, rem || remote(loc), base + "/" + t[2] + path, posted[0], posted[1], f.label(), "", api + path, ""));
+                        out.add(opening(company, title, loc, rem || remote(loc), base + "/" + t[2] + path, day, age, f.label(), "", api + path, ""));
+                    }
+                    boolean bySite = CareerSearch.key(company).equals(CareerSearch.key(CareerSystems.nameOf(t[0])));   // the board named by its site's name only ("Kcura", "Att")
+                    if (bySite && named.isEmpty() && !got.isEmpty()) {   // its first record says whose board it is
+                        String first = got.values().iterator().next().path("externalPath").asText("");
+                        String[] at = first.isEmpty() ? null : CareerSystems.workdayPlaces(api + first, t[0]);
+                        if (at != null && !at[0].equals("gone")) named = at[3];
+                    }
+                    if (bySite && !named.isEmpty() && !CareerSearch.key(named).equals(CareerSearch.key(company))) {   // a name the list or the person gave stands
+                        String by = named;
+                        out.replaceAll(o -> o.company().equals(company) ? new Opening(o.id(), by, o.title(), o.location(), o.remote(), o.url(), o.posted(), o.postedNote(), o.source(), o.text(), o.detail(), o.pay()) : o);
                     }
                     if (!terms.get(0).isEmpty()) note = "Workday lists its openings only by search, so the library read those matching the titles you want: " + String.join(", ", terms) + ".";
                     else if (total > got.size()) note = "Workday shows " + total + " openings; the library read the first " + got.size() + ".";
@@ -1313,6 +1617,7 @@ public final class CareerSources {
                 case "jobposting", "links" -> {   // the careers page itself, its address kept as the feed's name
                     String page = get(f.token());
                     if (page == null) return null;
+                    if (!CareerPortals.carriesName(host(f.token()), company) && !CareerPortals.jobBoard(f.token(), page, company).isEmpty()) return null;   // a job board's page kept as its careers page before 2026-11-27: not read, and the company is looked up again
                     out.addAll(f.kind().equals("links") ? jobLinks(page, f.token(), company) : jobPostings(page, f.token(), company));
                     if (out.isEmpty() || (f.kind().equals("links") && out.size() < LINKS_MIN)) return null;
                 }
@@ -1320,6 +1625,42 @@ public final class CareerSources {
             }
             return new Found(company, f, out, note);
         } catch (Exception e) { return null; }
+    }
+
+    /**
+     * Whether an Ashby posting is remote (0.8.5): its workplace type says Remote, or its place's own words do. Ashby's {@code isRemote} is
+     * true for Remote and for Hybrid alike (its documentation: "Use workplaceType to tell fully remote jobs apart from hybrid ones"), so it
+     * counts only for a posting that gives no workplace type. Six hybrid jobs in a Paris office were taken for remote work in France.
+     */
+    static boolean ashbyRemote(String workplaceType, boolean isRemote, String loc) {
+        String how = workplaceType == null ? "" : workplaceType.strip();
+        if (how.isEmpty()) return isRemote || remote(loc);
+        return how.equalsIgnoreCase("remote") || remote(loc);
+    }
+
+    /**
+     * The other places of an Ashby posting that say remote work in their own words, each with the country its address gives when its words
+     * name no country or region, joined by "; " (0.8.5): a hybrid job in San Francisco that may also be done remotely from the United States is "Remote
+     * (United States)" there. "" when none does.
+     */
+    static String ashbyRemoteElsewhere(JsonNode secondary) {
+        List<String> out = new ArrayList<>();
+        for (JsonNode s : secondary == null ? M.createArrayNode() : secondary) {
+            String w = s.path("location").asText("").strip(), country = s.path("address").path("postalAddress").path("addressCountry").asText("").strip();
+            if (!remote(w)) continue;
+            String one = !country.isEmpty() && CareerCut.namesNoCountry(w) ? w + " (" + country + ")" : w;
+            if (!out.contains(one)) out.add(one);
+        }
+        return String.join("; ", out);
+    }
+
+    /**
+     * A hybrid job's place, with "hybrid" said (0.8.5): it is a job at its place, not remote work. "Paris" is "Paris, hybrid"; a posting
+     * that gives no place stays one whose place is not given.
+     */
+    static String hybridSaid(String loc) {
+        String l = loc == null ? "" : loc.strip();
+        return l.isEmpty() || l.toLowerCase(Locale.ROOT).contains("hybrid") ? l : l + ", hybrid";
     }
 
     /** One Lever posting as its service gives it, in a board's list or alone. */
@@ -1330,6 +1671,24 @@ public final class CareerSources {
         String text = j.path("descriptionPlain").asText("") + "\n" + lists(j.path("lists")) + j.path("additionalPlain").asText("");
         return opening(company, j.path("text").asText(""), loc, rem, j.path("hostedUrl").asText(""), at > 0 ? Instant.ofEpochMilli(at).toString().substring(0, 10) : "", "",
                 source, text, "", pay(j.path("salaryRange")));
+    }
+
+    /** The days postings were posted on, by the opening, as the records read for their words on this thread said them (0.8.5). */
+    static final ThreadLocal<Map<String, String>> READ_DAYS = ThreadLocal.withInitial(LinkedHashMap::new);
+
+    /** A name as an address writes it, decoded: "Local%20infusion" is "Local infusion"; as given when it is no such writing. */
+    static String decoded(String s) {
+        if (s == null || !s.contains("%")) return s == null ? "" : s;
+        try { return URLDecoder.decode(s, StandardCharsets.UTF_8); } catch (IllegalArgumentException e) { return s; }
+    }
+
+    /**
+     * When an opening was posted, as a person reads it (0.8.5): "posted 2026-11-22"; "posted about 2026-11-22" when the day was counted
+     * back from a board's "Posted 5 Days Ago", in the board's own days; the board's own words when it gave no day.
+     */
+    public static String postedSaid(Opening o) {
+        if (!o.posted().isBlank()) return "posted " + (o.postedNote().equals("about") ? "about " : "") + o.posted();
+        return !o.postedNote().isBlank() ? "posted " + o.postedNote() : "";
     }
 
     /** What Workday says of a posting's age, as a day and a note: "Posted Today", "Posted Yesterday", "Posted 5 Days Ago", "Posted 30+ Days Ago". */
@@ -1355,6 +1714,8 @@ public final class CareerSources {
         try {
             if (o.source().startsWith("workday:")) {
                 JsonNode info = M.readTree(b).path("jobPostingInfo");
+                String started = day(info.path("startDate").asText(""));
+                if (!started.isEmpty() && !started.equals(o.posted())) READ_DAYS.get().put(o.id(), started);   // the record says the day it was posted (0.8.5)
                 return clip(plain(info.path("jobDescription").asText("")) + (info.path("remoteType").asText("").isBlank() ? "" : "\nWorkplace: " + info.path("remoteType").asText("")));
             }
         } catch (Exception e) { return ""; }
@@ -1519,10 +1880,17 @@ public final class CareerSources {
     // ---------------------------------------------------------------- small things
 
     static Opening opening(String company, String title, String location, boolean remote, String url, String posted, String postedNote, String source, String text, String detail, String pay) {
-        String t = plain(title).replaceAll("\\s+", " ").strip();
+        String t = withoutCode(plain(title).replaceAll("\\s+", " ").strip());
         return new Opening(id(url.isBlank() ? source + "|" + company + "|" + t : url), company == null ? "" : company.strip(), t, location == null ? "" : location.strip(), remote, url,
                 posted, postedNote, source, clip(text == null ? "" : text.strip()), detail == null ? "" : detail, pay == null ? "" : pay.strip());
     }
+
+    /**
+     * A title without the number an employer's system puts before it (0.8.5): "88678 - Registered Nurse" is "Registered Nurse". A number of
+     * five digits or more before " - " is a job's code; a year ("2027 | Summer Analyst") or a level ("L3 - Support") stays.
+     */
+    static String withoutCode(String title) { Matcher m = JOB_CODE.matcher(title); return m.find() ? title.substring(m.end()) : title; }
+    static final Pattern JOB_CODE = Pattern.compile("^\\d{5,}\\s+[-–]\\s+(?=\\S)");
 
     /** An opening's short name: ten letters of the hash of its own address, the same on every read. */
     static String id(String s) {
