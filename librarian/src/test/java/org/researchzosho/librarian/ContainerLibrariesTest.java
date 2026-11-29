@@ -120,10 +120,13 @@ class ContainerLibrariesTest {
         assertTrue(standIn.ran.stream().noneMatch(c -> c.get(0).equals("network")), "no network is made: the containers have none " + standIn.ran);
 
         List<List<String>> runs = standIn.ran("run");
-        assertEquals(2, runs.size(), runs.toString());
+        // a container each. A library whose port another program took in the meantime is started again on the next port (ChildLibraries:
+        // up to five tries), so a library may have been run twice on a machine busy with other suites (the release gates, 2026-11-28:
+        // three suites at once, one library run on ports 6263 and then 4899); the run that stood is its last
+        assertEquals(2, runs.stream().map(r -> values(r, "--name")).distinct().count(), runs.toString());
         for (AccountService.Made m : List.of(ann, bo)) {
             AccountStore.Library lib = m.library(), other = (m == ann ? bo : ann).library();
-            List<String> run = runs.stream().filter(r -> values(r, "--name").equals(List.of("researchzosho-" + lib.id()))).findFirst().orElseThrow();
+            List<String> run = runs.stream().filter(r -> values(r, "--name").equals(List.of("researchzosho-" + lib.id()))).reduce((first, later) -> later).orElseThrow();
             Path folder = Path.of(lib.folder());
             // its own four folders and its sockets' folder, at the paths it sees, and nothing of the other library's or of the machine's
             Path sockets = ContainerLibraries.sockets(lib);

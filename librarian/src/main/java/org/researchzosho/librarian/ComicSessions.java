@@ -29,6 +29,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -55,6 +56,10 @@ import java.util.function.Supplier;
  * keeps MetricX-24 (several gigabytes on its processor), LaBSE and the other helpers loaded beside it.
  */
 final class ComicSessions implements AutoCloseable {
+
+    /** Told, as a request's answer is about to go out, whether its session is still held ("answering, held") or free ("answering, free"): for a test. */
+    static volatile Consumer<String> AT = where -> { };
+
     private static final Logger log = LoggerFactory.getLogger(ComicSessions.class);
     private static final ObjectMapper M = new ObjectMapper();
 
@@ -176,26 +181,33 @@ final class ComicSessions implements AutoCloseable {
         Session s = sessions.get(id);
         if (s == null) { ObjectNode o = error("no such session: it was closed, stopped, or ended after " + minutes(IDLE) + " without a request"); o.put("gone", true); reply(x, 404, o, List.of(), List.of()); return; }
         if (!s.busy.tryLock()) { reply(x, 409, error("this session has a request under way already: one at a time"), List.of(), List.of()); return; }
+        // The session is let go BEFORE its answer goes out, never after: a caller that has the answer finds the session free. Let go
+        // after the answer, the caller's next request could arrive while it was still held and was refused "one at a time", and the
+        // idle watch took the session for busy (both seen on 2026-11-28, the first on the public CI). What goes back is this request's
+        // own files, in its own folder, which is removed once the answer is out.
+        boolean[] held = {true};
+        Runnable letGo = () -> { if (held[0]) { held[0] = false; s.last = NOW.getAsLong(); s.busy.unlock(); } };
         Path req = s.dir.resolve(String.valueOf(s.requests.incrementAndGet()));
         try {
             s.used = true; s.last = NOW.getAsLong();
             String length = x.getRequestHeaders().getFirst("Content-length");
             long declared = -1;
             try { declared = length == null ? -1 : Long.parseLong(length.strip()); } catch (NumberFormatException ignored) { }
-            if (declared > ComicWire.BODY_MOST + ComicWire.LINE_MOST) { reply(x, 413, error("the request is " + ComicWire.mb(declared) + ", more than the " + ComicWire.mb(ComicWire.BODY_MOST) + " of pictures this machine takes at once"), List.of(), List.of()); return; }
+            if (declared > ComicWire.BODY_MOST + ComicWire.LINE_MOST) { letGo.run(); reply(x, 413, error("the request is " + ComicWire.mb(declared) + ", more than the " + ComicWire.mb(ComicWire.BODY_MOST) + " of pictures this machine takes at once"), List.of(), List.of()); return; }
             ComicWire.Body b;
             try (InputStream in = x.getRequestBody()) { b = ComicWire.read(in, req.resolve("in")); }
-            catch (ComicWire.Refused r) { reply(x, r.tooLarge ? 413 : 400, error(r.getMessage()), List.of(), List.of()); return; }
+            catch (ComicWire.Refused r) { letGo.run(); reply(x, r.tooLarge ? 413 : 400, error(r.getMessage()), List.of(), List.of()); return; }
             Path out = Files.createDirectories(req.resolve("out"));
             ObjectNode answer; List<Path> files = new ArrayList<>(); List<String> names = new ArrayList<>();
             try { answer = run(s, op, b, out, files, names); }
             catch (ComicHelper.Failed f) { answer = M.createObjectNode(); answer.put("ok", false); answer.putObject("error").put("type", f.type()).put("message", f.getMessage()); files.clear(); names.clear(); }
             catch (IOException e) { answer = M.createObjectNode(); answer.put("ok", false); answer.putObject("error").put("helper", true).put("message", String.valueOf(e.getMessage())); files.clear(); names.clear(); }
             ObjectNode helper = answer.putObject("helper"); helper.put("loaded", s.local.loaded()); ArrayNode ls = helper.putArray("languages"); for (String l : s.local.languages()) ls.add(l);
+            letGo.run();
+            AT.accept(held[0] ? "answering, held" : "answering, free");
             reply(x, 200, answer, files, names);
         } finally {
-            s.last = NOW.getAsLong();
-            s.busy.unlock();
+            letGo.run();
             try { Checkpoint.deleteTree(req); } catch (IOException ignored) { /* the session's folder goes when it ends */ }
         }
     }

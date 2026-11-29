@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -106,6 +107,33 @@ class ComicHelperRemoteTest {
 
     /** A reply as it is compared: the files it names by their names alone, wherever each side wrote them. */
     static String plain(JsonNode j, Path a, Path b) { ObjectNode c = j.deepCopy(); c.remove("id"); return c.toString().replace(a.toAbsolutePath().toString(), "<out>").replace(b.toAbsolutePath().toString(), "<out>"); }
+
+    // ---- a session is free before its answer goes out ----
+
+    @Test void aSessionIsLetGoBeforeItsAnswerGoesOutSoTheNextRequestIsNeverRefused(@TempDir Path tmp) throws Exception {
+        Path script = tmp.resolve("script");
+        byte[] one = ComicStandIn.png(ComicStandIn.page(1, 500, 700));
+        Path in = Files.createDirectories(tmp.resolve("in"));
+        Path p1 = in.resolve("p1.png");
+        Files.write(p1, one);
+        int[][] b = ComicStandIn.balloons(500, 700);
+        ComicStandIn.says(script, one, ComicStandIn.read(500, 700, ComicStandIn.block("b01", "speech", "의사 선생님은 어디에 계세요?", b[0]), ComicStandIn.block("b02", "speech", "수술은 3시부터입니다", b[1])));
+        Front f = front(tmp, script, SECRET);
+        uses(f);
+        // Let go after the answer, a caller that asked again the moment it had the answer could find its session still held and was
+        // refused "one at a time" (seen on the public CI, 2026-11-28), and the idle watch took such a session for busy. Whether it is
+        // held is told as each answer is about to go out: no race is waited for here
+        List<String> answering = new CopyOnWriteArrayList<>();
+        ComicSessions.AT = answering::add;
+        try (ComicHelper.Reader h = new ComicHelper.Remote(f.comic())) {
+            assertNotNull(h.read(p1, "ko", "ltr"));
+            assertNotNull(h.cut(p1, tmp.resolve("cut")));
+            // told of every answer of every session in this process, so a request another test's reader still had under way may be among
+            // them (the release gates, 2026-11-28: three answers here, all free): what matters is that none went out held
+            assertFalse(answering.contains("answering, held"), "each session was free before its answer went out: " + answering);
+            assertTrue(answering.stream().filter("answering, free"::equals).count() >= 2, "the two requests here were answered: " + answering);
+        } finally { ComicSessions.AT = where -> { }; }
+    }
 
     // ---- every request there and back ----
 

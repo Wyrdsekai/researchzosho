@@ -31,6 +31,7 @@ What's new: better search, a list of your past reports, research that survives a
 - Spending in the last or first hours of a month could be counted in the wrong month, or in none, depending on your time zone. The month now follows your own clock.
 - Search showed results that held only some of your words as if they matched. They are now listed separately.
 - Chat: when the model was not answering, you got a technical error message. Now it says so plainly and asks you to try again.
+- Comic translation sometimes failed when the comic helper runs on another computer. The helper wrongly answered that it was still busy with the page before. It now waits a moment for that page to finish, and carries on.
 - Job search showed remote jobs in other countries when you had not said where you want to work remotely. It now assumes your own country, and tells you how to change that.
 - Job search hid remote jobs that named only a city, even when the city was in your country.
 - Job search: when the town you named exists in more than one country (there are several Valencias), the search picked the biggest one without asking and counted the towns around that one as nearby. Now it asks which one you mean, once, at the top of your results. Until you answer, it looks for the town by its name only. The search never stops to wait for the answer, and if you answer wrong you can change it the same way.
