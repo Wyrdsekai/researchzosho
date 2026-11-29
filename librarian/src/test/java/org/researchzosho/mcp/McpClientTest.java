@@ -11,6 +11,8 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -152,6 +154,19 @@ class McpClientTest {
     void aProgramThatIgnoresItsClosedInputIsToldToEndAndOneThatIgnoresThatIsMadeToWithWhatItStarted(@TempDir Path tmp) throws Exception {
         long was = McpClient.END_WAIT_MS;
         McpClient.END_WAIT_MS = 200;
+        // each wait of the client begins only once the program has said it noticed the step before it (its own line in its file), so no
+        // program is told, or made to end, before it had the time to say so: on a loaded machine a program can need longer than the
+        // client's shortened wait to answer a closed input or a signal (the public CI, 2026-11-28: the stubborn one was made to end
+        // before its hook had written "told")
+        Map<Long, Path> files = new ConcurrentHashMap<>();
+        List<String> steps = new CopyOnWriteArrayList<>();
+        McpClient.END_STEP = (step, program) -> {
+            Path file = files.get(program.pid());
+            if (file == null) return;
+            steps.add(step + " " + file.getFileName());
+            try { until("the program said \"" + step + "\"", () -> DeafStandIn.lines(file).contains(step) || !program.isAlive()); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        };
         try {
             // the three programs are started together, so that their starts overlap: obedient, deaf with a program of its own, stubborn
             Path obedient = tmp.resolve("obedient.txt"), deaf = tmp.resolve("deaf.txt"), stubborn = tmp.resolve("stubborn.txt");
@@ -163,9 +178,13 @@ class McpClientTest {
             ProcessHandle first = DeafStandIn.process(obedient), second = DeafStandIn.process(deaf), child = DeafStandIn.process(DeafStandIn.childFile(deaf)),
                     third = DeafStandIn.process(stubborn);
             assertTrue(first.isAlive() && second.isAlive() && child.isAlive() && third.isAlive(), "the instrument: the four programs run");
+            files.put(first.pid(), obedient); files.put(second.pid(), deaf); files.put(third.pid(), stubborn);
 
-            // the control: a program that ends when its input closes is never told
+            // the control: a program that ends when its input closes is never told. It is given a long wait to end in, which it does
+            // not use: the client goes on the moment the program has ended
+            McpClient.END_WAIT_MS = 20_000;
             a.close();
+            McpClient.END_WAIT_MS = 200;
             until("the obedient program ended", () -> !first.isAlive());
             assertEquals(List.of("started", "input closed"), DeafStandIn.lines(obedient), "it ended by itself when its input closed, untold");
 
@@ -181,8 +200,11 @@ class McpClientTest {
             c.close();
             until("the stubborn program was made to end", () -> !third.isAlive());
             assertEquals(List.of("started", "input closed", "told"), DeafStandIn.lines(stubborn), "told first, then made to end: its hook was still waiting");
+            assertEquals(List.of("input closed obedient.txt", "input closed deaf.txt", "told deaf.txt", "input closed stubborn.txt", "told stubborn.txt"), steps,
+                    "the instrument: the client's steps were seen for these three programs, and the obedient one was never told");
         } finally {
             McpClient.END_WAIT_MS = was;
+            McpClient.END_STEP = (step, program) -> { };
             for (String n : List.of("obedient.txt", "deaf.txt", "deaf.txt.child", "stubborn.txt")) {   // only what this test started, by its numbers
                 ProcessHandle h = DeafStandIn.process(tmp.resolve(n));
                 if (h != null && h.isAlive()) h.destroyForcibly();

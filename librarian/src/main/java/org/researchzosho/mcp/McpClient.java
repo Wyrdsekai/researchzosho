@@ -43,6 +43,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -176,6 +177,13 @@ public final class McpClient implements AutoCloseable {
     static final long SLICE_MS = 250;
     /** How long a closing client gives a server's program to end after each word: its input closed, then told. A test shortens it. */
     static volatile long END_WAIT_MS = 2_000;
+    /**
+     * Told at each step of ending a server's program, before the wait that follows it: "input closed", then "told" (when it did not end
+     * by itself). For a test, which waits there until the program has said it noticed, so that a program is never told or made to end
+     * before it had the time to say so on a slow machine (the public CI, 2026-11-28: 200 ms was not enough for a program to answer a
+     * signal there).
+     */
+    static volatile BiConsumer<String, Process> END_STEP = (step, program) -> { };
 
     JsonNode rpc(String method, ObjectNode params, Duration timeout, boolean again) throws IOException { return rpc(method, params, timeout, again, NEVER); }
 
@@ -356,8 +364,10 @@ public final class McpClient implements AutoCloseable {
             try { process.descendants().forEach(kids::add); } catch (RuntimeException ignored) { }
             try { toServer.close(); } catch (IOException ignored) { }
             try {
+                END_STEP.accept("input closed", process);
                 if (!process.waitFor(END_WAIT_MS, TimeUnit.MILLISECONDS)) {
                     process.destroy();
+                    END_STEP.accept("told", process);
                     if (!process.waitFor(END_WAIT_MS, TimeUnit.MILLISECONDS)) process.destroyForcibly();
                 }
             } catch (InterruptedException e) { Thread.currentThread().interrupt(); process.destroyForcibly(); }
