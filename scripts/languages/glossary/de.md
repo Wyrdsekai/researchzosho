@@ -32,7 +32,7 @@ The chat is spoken to with "du", as people type to a chat program; the interface
 | yes | ja |
 | no | nein |
 | find out … | finde heraus … |
-| render Acme Corp as アクメ社 in Japanese | Glossar: Acme Corp → アクメ社 (Japanisch) |
+| always render Acme Corp as アクメ社 in Japanese | Glossar: Acme Corp → アクメ社 (Japanisch) |
 
 The phrases that name a model ("using deepseek", "translated by kimi", "checked by kimi", "have kimi k3 do a
 thorough check", "checked by the strongest other model") stay in English, and the German text says they are

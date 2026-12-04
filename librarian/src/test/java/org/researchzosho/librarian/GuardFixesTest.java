@@ -251,6 +251,7 @@ class GuardFixesTest {
                 Map.entry("library_follow.which", "a show by its name or its feed, looked up among the shows followed; nothing is asked for"),
                 Map.entry("library_read.locator", "the address a saved copy was fetched from: read from the shelves"),
                 Map.entry("library_submit.sources", "citations kept with a claim; one with its scheme is read as every value is"),
+                Map.entry("library_verify.sources", "the addresses a draft's numbers stand for: only one written with http or https is read (Verify.web), and one with its scheme is read as every value is"),
                 Map.entry("library_bookmarks.text", "lines pasted: every address in them is read as every value's is, and each must be given"),
                 Map.entry("library_share.mail", "mail addresses for the tunnel's own sign-in"),
                 Map.entry("library_mcp.header", "a header's name"), Map.entry("library_mcp.header_key", "a setting's name"), Map.entry("library_mcp.header_value", "a key"), Map.entry("library_mcp.op", "a word from a list"),

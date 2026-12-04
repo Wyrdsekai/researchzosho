@@ -134,7 +134,7 @@ the measure word the noun wants: {0}个问题 / 个来源 / 个主题 / 个任�
 | what happened | 怎么回事 |
 | show it | 给我看 |
 | find me some pictures of … | 帮我找几张…的图片 |
-| render Acme Corp as アクメ社 in Japanese | 在日语里把 Acme Corp 译成アクメ社 |
+| always render Acme Corp as アクメ社 in Japanese | 在日语里把 Acme Corp 一律译成アクメ社 |
 | from the shelves only / the web only / the web too | 只用书架上的资料 / 只用网上的 / 也用网上的 |
 
 Buttons and labels (not typed): Yes 是, No 否, Like 喜欢, Pass 跳过.

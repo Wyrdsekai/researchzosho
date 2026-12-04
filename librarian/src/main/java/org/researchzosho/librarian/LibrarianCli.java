@@ -12,6 +12,8 @@ import java.util.regex.Matcher;
 import java.time.LocalDate;
 
 import org.researchzosho.drive.OpenRouterProviders;
+import org.researchzosho.drive.ContentJudge;
+import org.researchzosho.drive.PageGuard;
 import org.researchzosho.drive.DriveClient;
 import org.researchzosho.drive.Judge;
 
@@ -182,7 +184,7 @@ public final class LibrarianCli {
                                            password); reset takes away the password, passkeys, one-time code and every signed-in browser
               connect <address> <token | --file path> · connect off · connect
                                            point these commands at a library elsewhere (the address `share` printed there, the token a reader got):
-                                           ask, search, reports, get, read, established, research, jobs, status, changes, subjects, questions,
+                                           ask, search, reports, get, read, established, research, quick, verify, jobs, status, changes, subjects, questions,
                                            map, perspectives, inbox and mcp go there; the folder's verbs say to run them on the library's computer
               share [status | off | --public | --cloudflare [--mail <address…>] | --door N]
                                            reach the library from outside your home, behind a relay it dials out to: Tailscale on your tailnet
@@ -213,6 +215,12 @@ public final class LibrarianCli {
               images describe <picture> [<question…>]   the seeing model's words about a picture (a web address, a path, a kept picture, a shelf entry)
               images judge "<criteria>" <picture>…   yes, no or unsure for each picture, with one sentence why
               sharpen <question…>          refine a rough question into a better one: the question to run, what it assumed, what you already have. Runs nothing
+              quick "<question…>" [--sources N] [--model <name>] [--json]
+                                           a quick answer from the web in seconds: up to three searches, up to five pages read (--sources, at most 8), and every
+                                           statement checked against the page it cites; only the statements that stood are given. Nothing is kept in the library
+              verify <file | -> [--model <name>] [--json]
+                                           check a draft of your own against the pages it cites ([n] with a source list at its end, an address in round
+                                           brackets, a markdown link): each statement with whether its page says it. Nothing is searched or kept
               settings [list | set <name> <value> | set <name> --file <path> | unset <name> | read-in <language>]   every setting, with its value; a key is shown only as set or not;
                                            set --file reads the value from a file of one line, so a key never stands on the command line; read-in: the language you read reports in
               services [check]                 the outside services the library can use with a key: what each adds, free or paid with the allowance, where a key comes from, this month's use; check asks each whether its key is accepted and what is left
@@ -957,6 +965,7 @@ public final class LibrarianCli {
                     }
                 }
                 case "research" -> { return research(store, args); }
+                case "quick", "verify" -> { return Remote.run(args, System.out, System.err, Remote.local(store)); }   // the same lines as when connected to a library elsewhere
                 case "jobs" -> { return jobs(store, args); }
                 case "chat" -> { return chat(store, args, baseUrl, model); }
                 case "stats" -> { return stats(store, args); }
@@ -2138,6 +2147,35 @@ public final class LibrarianCli {
         }
     }
 
+    /**
+     * The guard model in a sentence for `status`: the one the settings name, the one the library found by itself (beside the model, on
+     * this machine's card, on the helpers machine), off, or none and why when this machine's model server has none; "" when there is
+     * nothing to say.
+     */
+    static String guardStatus() {
+        Chrome c = Chrome.now();
+        if (PageGuard.off()) return c.t("The guard model is off (page_guard_drive off), so the model checks every page alone.");
+        String[] set = PageGuard.seat();
+        if (set != null) return c.t("Pages are screened first by a guard model: the model {0} at {1}.", set[1], set[0]);
+        PageGuard found = PageGuard.configuredNow(Config.get("RESEARCHZOSHO_DRIVE"));   // a command: the looks that are due made now
+        if (found != null) {
+            String at = found.client().baseUrl();
+            return switch (found.where()) {
+                case GuardFound.ON_THIS_MACHINE -> c.t("Pages are screened first by the guard model on this machine's card, at {0}.", at);
+                case GuardFound.ON_HELPERS -> c.t("Pages are screened first by the guard model the helpers machine serves, at {0}.", at);
+                default -> c.t("Pages are screened first by the guard model beside the model, at {0}.", at);
+            };
+        }
+        try {
+            Map<String, String> m = ModelServer.guardState(ModelServer.dir());
+            return switch (m.getOrDefault("guard", "")) {
+                case "no-room" -> c.t("No guard model: the card has no room for it beside the model, so the model checks every page alone.");
+                case "taken-out" -> c.t("No guard model: it was tried beside the model on {0} and taken out again; researchzosho model status says why.", m.getOrDefault("guard_tried", "?"));
+                default -> "";
+            };
+        } catch (Exception e) { return ""; }
+    }
+
     /** The most `status` waits for its look at the embeddings server; the look's own bounds end it sooner (two seconds to connect, ten to answer). */
     static final Duration STATUS_LOOK_WAIT = Duration.ofSeconds(20);
 
@@ -2168,6 +2206,10 @@ public final class LibrarianCli {
         long waiting = AccessRequests.pending(store);
         if (waiting > 0) System.out.println("  access requests waiting: " + waiting + "   (researchzosho reader requests)");
         System.out.println("  " + Share.statusLine());
+        String[] pageCheck = ContentJudge.ownPageSeat();   // the page check on a model server of its own: said, since it is not the research model
+        if (pageCheck != null) System.out.println("  " + Chrome.now().t("The page check is asked of a model server of its own: the model {0} at {1}.", pageCheck[1], pageCheck[0]));
+        String guardLine = guardStatus();   // the guard model that screens pages first: said, since it decides which questions the page check asks
+        if (!guardLine.isEmpty()) System.out.println("  " + guardLine);
         System.out.println("  subjects: " + Cataloger.vocabulary(store).size()
                 + "   saved searches: " + Serials.shelves(store).size());
         System.out.println("  " + SearchByMeaning.standingNow(STATUS_LOOK_WAIT).sentence());   // a command run once knows nothing before it asks: the look made now, within its own bounds
@@ -2574,6 +2616,8 @@ public final class LibrarianCli {
             catch (IOException e) { taken = Chrome.now().t("That did not work: {0}", e.getMessage()); }
             System.out.print("\r   \r"); System.out.flush();
             if (taken != null) { for (String l : ChatIo.plain(taken).split("\n")) System.out.println("  " + l); continue; }   // a report read in, a field's reply: words a model may have written
+            QuickTurn.Asked quickly = QuickTurn.parse(line);   // a quick answer or a draft check: what it does, and the most time it takes
+            if (quickly != null && !quickly.words().isEmpty()) System.out.println("  " + QuickTurn.waiting(store, current[0], quickly.kind()));
             System.out.print("  …"); System.out.flush();
             String reply;
             int before = current[0].size();

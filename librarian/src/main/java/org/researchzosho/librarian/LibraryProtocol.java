@@ -3968,6 +3968,46 @@ public final class LibraryProtocol {
     static boolean filed(JsonNode run) { return run != null && !run.path("job_id").asText("").isBlank(); }
 
     /**
+     * library_quick: a quick answer from the web, each of its statements checked against the text of the page it cites, by the report
+     * check's discipline ({@link QuickAnswer}). Seconds, not minutes; nothing is kept on the shelves; the call's one line goes on the
+     * spending ledger. Write access, as library_research: it spends the model and the searches.
+     */
+    public ObjectNode quick(JsonNode args) throws IOException {
+        Patrons.Patron patron = Patrons.Patron.from(args);
+        Patrons.check(store, patron, Patrons.Level.write);
+        return quick(args, patron, (e, question, limits) -> QuickAnswer.live(store, question, e, limits));
+    }
+
+    /**
+     * library_verify: a draft the caller wrote, checked against the pages it cites, statement by statement, by the report check's discipline
+     * ({@link Verify}). Nothing is searched and nothing is kept on the shelves; the call's one line goes on the spending ledger. Write access,
+     * as library_quick.
+     */
+    public ObjectNode verify(JsonNode args) throws IOException {
+        Patrons.Patron patron = Patrons.Patron.from(args);
+        Patrons.check(store, patron, Patrons.Level.write);
+        return verify(args, patron, (e, limits) -> Verify.live(store, e, limits));
+    }
+
+    /** library_verify with the parts given (a test's stand-ins). */
+    ObjectNode verify(JsonNode args, Patrons.Patron patron, Verify.PartsFor parts) throws IOException {
+        ObjectNode v = Verify.call(store, args, patron, parts, e -> Verify.Limits.configured(CiteCheck.hosted(e.drive())));
+        ObjectNode r = envelope();
+        r.setAll(v);
+        store.circulate("verify", patron.label() + " :: " + v.path("checked").path("claims").asInt() + " statement(s), " + v.path("sources").size() + " source(s)");
+        return r;
+    }
+
+    /** library_quick with the parts given (a test's stand-ins). */
+    ObjectNode quick(JsonNode args, Patrons.Patron patron, QuickAnswer.PartsFor parts) throws IOException {
+        ObjectNode q = QuickAnswer.call(store, args, patron, parts, e -> QuickAnswer.Limits.configured(QuickAnswer.DEFAULT_SOURCES, CiteCheck.hosted(e.drive())));
+        ObjectNode r = envelope();
+        r.setAll(q);
+        store.circulate("quick-answer", patron.label() + " :: " + Acquisitions.compress(q.path("question").asText(), 120));
+        return r;
+    }
+
+    /**
      * library_sharpen: a rough question in, a better one out — before anything runs. What the shelves hold
      * on it, who studies it and what each would ask, then one judge call: the question rewritten, its assumptions owned up
      * to, a brief (scope, sub-questions, sources wanted, deliverables), at most three questions back, a mode and a size.

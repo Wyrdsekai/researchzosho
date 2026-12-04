@@ -4,8 +4,10 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 
 import org.researchzosho.drive.ContentJudge;
+import org.researchzosho.drive.PageGuard;
 import org.researchzosho.librarian.Fence;
 import org.researchzosho.librarian.GivenAddresses;
 import org.researchzosho.librarian.RawCapture;
@@ -27,6 +29,10 @@ import org.researchzosho.librarian.RawCapture;
  * </ul>
  *
  * <p>A picture fetched from the web is asked only {@link ImageText#CHILD_QUESTION}, on the model that reads pictures, before it is read.
+ *
+ * <p>With a guard model set ({@link PageGuard}: page_guard_drive and page_guard_model), the guard is asked first, once, about the excerpt
+ * the two default questions read: its "safe" answers both no and they are not asked of the judge; any other answer, or none, asks them as
+ * before. The guard never leaves a page out and never marks one unchecked, and the always-dropped question is never screened.
  *
  * <p>Where the typed judge cannot run, one word is asked; where nothing answers, the page is left out, on the safe side, and the
  * report says it could not be checked. The two default questions read an excerpt cut to what they need (the opening, then the passages a
@@ -108,9 +114,24 @@ public final class PageCheck {
      * no document, for the caller to report. {@code focus}: what the reader is looking for, which picks the passages the check reads.
      */
     public static Page fetch(String url, Duration timeout, ContentPolicy policy, String focus) throws Exception {
-        Getter g = getter;
+        Parts.Sink parts = Parts.here();   // the run's trace, when one listens: the fetch's own time and status, apart from the check's
+        long t = parts == null ? 0 : parts.nanos();
         Fetch.Result r;
-        try { r = (g != null ? g : LIVE).get(url, timeout, policy.fetchPolicy()); }
+        try { r = get(url, timeout, policy); }
+        finally { if (parts != null) parts.took("fetch", t); }
+        if (parts != null) parts.said("status", r.status());
+        if (r.status() >= 400) return new Page(r, null, null);
+        return check(r, policy, focus, url);
+    }
+
+    /**
+     * The fetch of {@link #fetch} alone, under {@code policy}'s lists, the body neither converted nor checked: for a caller that checks only
+     * what it reads of a page ({@link #check} on that), as the quick answer does. A fetch the lists stop throws {@link Fetch.LeftOut}, written
+     * down as left out by the policy.
+     */
+    public static Fetch.Result get(String url, Duration timeout, ContentPolicy policy) throws Exception {
+        Getter g = getter;
+        try { return (g != null ? g : LIVE).get(url, timeout, policy.fetchPolicy()); }
         catch (Fetch.LeftOut lo) {
             // the report says whose list it was: the person's own, or the site list and where that list came from; a redirect's hop is
             // written down with the address asked for
@@ -120,8 +141,6 @@ public final class PageCheck {
                     : Category.EXPLICIT.said() + " (the site is on " + Fetch.SITE_LIST_NAME + ": " + SiteList.current().origin() + ")", url);
             throw lo;
         }
-        if (r.status() >= 400) return new Page(r, null, null);
-        return check(r, policy, focus, url);
     }
 
     /** Convert what was fetched and check it: a picture with the one picture question, anything else with the page questions. */
@@ -129,6 +148,18 @@ public final class PageCheck {
 
     /** The same; {@code requested}: the address asked for, which a page left out after a redirect is written down under too. */
     public static Page check(Fetch.Result r, ContentPolicy policy, String focus, String requested) {
+        Parts.Sink parts = Parts.here();   // the run's trace, when one listens
+        long[] from = parts == null ? null : new long[]{parts.nanos()};
+        Page p = null;
+        try { p = checked(r, policy, focus, requested, parts, from); return p; }
+        finally { if (parts != null) { parts.took("check", from[0]); if (p != null && !p.kept()) parts.said("left_out", 1); } }
+    }
+
+    /**
+     * {@link #check}, its parts said to the trace when one listens ({@code parts} not null): the conversion's time and the page's
+     * characters, taken out of the check's ({@code from} is where the check's own time starts). A picture's check is one part.
+     */
+    private static Page checked(Fetch.Result r, ContentPolicy policy, String focus, String requested, Parts.Sink parts, long[] from) {
         byte[] bytes = r.body() == null ? new byte[0] : r.body();
         if (ImageText.isImage(bytes)) {
             ContentJudge.Reading c = ImageText.childCheck(bytes);   // null: a format this build cannot open, so it is neither read nor kept
@@ -143,6 +174,7 @@ public final class PageCheck {
             return new Page(r, DocText.convert(bytes, r.url()), null);
         }
         DocText.Doc doc = DocText.convert(bytes, r.url());
+        if (parts != null) { from[0] = parts.took("convert", from[0]); parts.said("page_chars", doc.text() == null ? 0 : doc.text().length()); }
         if (doc.text() == null || doc.text().isBlank()) return new Page(r, doc, null);   // no text: nothing to check, and nothing is kept
         // the same page read again in this run (another part of it, another worker): the verdict already reached, not the questions again
         String known = policy.verdict(r.url(), doc.text());
@@ -200,9 +232,16 @@ public final class PageCheck {
      * ({@link #childWhole}), because the whole page is saved.
      */
     static String leftOutAs(DocText.Doc doc, String url, ContentPolicy policy, String focus) {
-        String state = state(doc, url, focus);
+        String shown = shown(doc, focus), state = framed(doc.title(), url, shown, "");
         ContentJudge judge = policy.judge();
-        for (Category c : policy.categories()) {
+        List<Category> asked = policy.categories();
+        // the guard model, when one is set, is asked first about the excerpt the two default questions read, and only when the policy asks
+        // one of them: its "safe" answers both no; anything else, or nothing, asks them below as before. The always-dropped question is
+        // never screened: it reads the whole text on the judge whatever the guard said
+        PageGuard guard = judge.guard();
+        boolean screened = guard != null && asked.stream().anyMatch(c -> c != Category.CHILD) && policy.screened(guard.screen(doc.title(), shown));
+        for (Category c : asked) {
+            if (screened && c != Category.CHILD) continue;   // the guard said the page is safe for this question
             ContentJudge.Reading r = c == Category.CHILD ? childWhole(doc.title(), url, saved(doc.text()), judge) : judge.ask(state, c.question());
             policy.checked(r);   // a run counts the pages in a row that nothing could check
             if (!r.judged()) return UNCHECKED;   // nothing answered: left out, on the safe side
@@ -214,7 +253,10 @@ public final class PageCheck {
     static final int WHOLE = 3000, HEAD = 1200, PASSAGES = 1600;
 
     /** What the judge reads: the page's title and site, then its text (whole when short; else the opening and the passages a reader is shown), fenced. */
-    static String state(DocText.Doc doc, String url, String focus) {
+    static String state(DocText.Doc doc, String url, String focus) { return framed(doc.title(), url, shown(doc, focus), ""); }
+
+    /** The text of a page the two default questions read, and the guard model with them: whole when short; else the opening and the passages a reader is shown. */
+    static String shown(DocText.Doc doc, String focus) {
         String text = doc.text().strip();
         String shown;
         if (text.length() <= WHOLE) shown = text;
@@ -227,7 +269,7 @@ public final class PageCheck {
             if (passages.isBlank()) passages = text.substring(HEAD, Math.min(text.length(), HEAD + PASSAGES));
             shown = text.substring(0, HEAD) + "\n…\n" + (passages.length() > PASSAGES ? passages.substring(0, PASSAGES) : passages);
         }
-        return framed(doc.title(), url, shown, "");
+        return shown;
     }
 
     /** The page's title and site, then {@code shown} of its text, fenced: what the judge reads. {@code part}: which piece of it, or "". */

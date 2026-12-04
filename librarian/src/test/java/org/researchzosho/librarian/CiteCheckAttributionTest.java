@@ -117,4 +117,30 @@ class CiteCheckAttributionTest {
         assertEquals(plain, CiteCheck.said(plain, refs), "a clause that attributes nothing is judged whole");
         assertEquals("Its crew agreed to the change in 1938 [1].", CiteCheck.said("Its crew agreed to the change in 1938 [1].", refs), "a crew is no source: its words are the claim");
     }
+
+    /**
+     * The attribution after its claim: the claim is what the source is asked about, with the citation that closes it. Read as a subject and
+     * its verb, the whole claim had been taken for the subject and the judge was asked about the bare citation.
+     */
+    @Test
+    void anAttributionThatFollowsItsClaimLeavesTheClaimToBeJudged() throws Exception {
+        List<CiteCheck.Ref> refs = shelves();
+        assertEquals("The MV Corrie carried up to 220 passengers and twelve cars [1].", CiteCheck.said("The MV Corrie carried up to 220 passengers and twelve cars, as the heritage page records [1].", refs));
+        assertEquals("The service closed in 1968 (" + COASTAL + ").", CiteCheck.said("The service closed in 1968, as the source says (" + COASTAL + ").", refs));
+        assertEquals("The first vessel was the steamer SS Wren [3]", CiteCheck.said("The first vessel was the steamer SS Wren — as the museum's collection also notes [3]", refs));
+        String cause = "The ferry was withdrawn, as passenger numbers reported in the 1960s had fallen [1].";
+        assertEquals(cause, CiteCheck.said(cause, refs), "\"as\" with a reason after it is part of the claim");
+        assertNull(CiteCheck.said("The heritage page says (" + HERITAGE + ").", refs), "a citation is not a claim: nothing follows the attribution to check");
+        assertNull(CiteCheck.said("So it was, as the source says [1].", refs), "three words before the attribution are nothing to check");
+        // through the whole check: the judge reads the claim, and a claim its source does not hold is marked after its citation
+        String text = "The MV Corrie carried up to 220 passengers and twelve cars, as the heritage page records [1].\n"
+                + "The ferry was sold to a Norwegian owner in 1971, as the museum's page records [3].";
+        CiteCheck.Outcome out = CiteCheck.run(store(), text, refs, literal, new Researcher.Budget(60));
+        assertEquals(List.of("The ferry was sold to a Norwegian owner in 1971 [3]"), List.copyOf(judged), "the judge reads the claim, never the attribution or a bare citation (the first claim stands by its own words in the page, with no judge)");
+        assertEquals(2, out.checked(), out.problems().toString());
+        assertEquals(1, out.supported());
+        assertEquals(1, out.unsupported(), out.problems().toString());
+        assertTrue(out.text().contains("as the museum's page records [3]. [not supported by the cited source on check]"), out.text());
+        assertTrue(out.text().contains("as the heritage page records [1].\n"), "the supported one is left as written: " + out.text());
+    }
 }

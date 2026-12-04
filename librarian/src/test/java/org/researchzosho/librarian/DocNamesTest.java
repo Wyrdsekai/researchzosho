@@ -161,9 +161,10 @@ class DocNamesTest {
         assertTrue(note.contains("## Names and terms decided for this document\n\nCandidates the program found in the document: ") && note.contains("Decided: 3; not decided, the words named standing in too few of the units or being another string's: 0; not decided, the words named standing in none of them: 0; turned down: ")
                 && note.contains("| 山田太郎 | Taro Yamada | person | 5 of 6 | 6 |") && note.contains("| 厚生労働省 | Ministry of Health, Labour and Welfare | organisation | 3 of 3 |  |")
                 && note.contains("A unit that writes a decided name or term otherwise is flagged, a name as major and a term as minor, and revised toward the decided form. Units that still differ after the revisions: 0."), note);
-        assertTrue(note.contains("researchzosho glossary add \"<source>\" en \"<rendering>\", or \"render <source> as <rendering> in English\" in the chat"), note);
-        Map<String, String> read = ChatWords.ask("glossary.add", "render 山田太郎 as Taro Yamada in English", TranslateTurn.places(), false, x -> !ChatWords.language(x.getOrDefault("lang", "")).isEmpty() && x.get("term") != null && x.get("rendering") != null);
+        assertTrue(note.contains("researchzosho glossary add \"<source>\" en \"<rendering>\", or \"always render <source> as <rendering> in English\" in the chat"), note);
+        Map<String, String> read = ChatWords.ask("glossary.add", "always render 山田太郎 as Taro Yamada in English", TranslateTurn.places(), false, x -> !ChatWords.language(x.getOrDefault("lang", "")).isEmpty() && x.get("term") != null && x.get("rendering") != null);
         assertTrue(read != null && read.get("term").equals("山田太郎") && read.get("rendering").equals("Taro Yamada"), "the note's chat phrase is one the chat reads: " + read);
+        assertNull(ChatWords.ask("glossary.add", "render 山田太郎 as Taro Yamada in English", TranslateTurn.places(), false, x -> !ChatWords.language(x.getOrDefault("lang", "")).isEmpty() && x.get("term") != null && x.get("rendering") != null), "without \"always\" the words make no entry");
         assertTrue(o.summary().contains("Compared across the document after the first pass, names and terms written one way in most of their units: 3; units revised toward that way: 1. 2 names carry their original in parentheses where each first appears."), o.summary());
         // the plan says it before the run, with the count the run compares
         Translation.Plan plan = Translation.plan(store, in, "en", "", "checked", "stand-in", "");

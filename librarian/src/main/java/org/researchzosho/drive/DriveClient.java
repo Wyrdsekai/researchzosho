@@ -34,6 +34,7 @@ import java.io.InputStreamReader;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.ArrayDeque;
 import java.util.Map;
@@ -44,9 +45,11 @@ import java.util.function.LongFunction;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.function.BooleanSupplier;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import org.researchzosho.drive.aws.AwsCredentials;
@@ -261,6 +264,52 @@ public final class DriveClient {
         return "";
     }
 
+    /**
+     * How fast the model read and wrote for a piece of work (a quick answer, a draft check): each call on a thread that counts into it
+     * ({@link #readsInto}), timed from its send to its answer, with the prompt tokens the server did not have in its cache and the tokens it
+     * wrote. The reading pace is the tokens read by the calls that wrote little (at most 16 tokens, so their time is the reading; at least
+     * 200 tokens read, so there is something to time) over the time at least one of them was under way: what the server read while the
+     * work's calls were before it, three side by side or one alone, which is what one call alone, as the work's next one, can be read at.
+     * The writing pace is what the calls that wrote more (8 tokens or more) wrote over their time less the reading of their prompts at that
+     * reading pace.
+     */
+    public static final class Reads {
+        private final List<long[]> reads = new ArrayList<>();    // [start, end, tokens read]
+        private final List<long[]> writes = new ArrayList<>();   // [tokens read, tokens written, nanos]
+        synchronized void add(long read, long started, long ended, long wrote) {
+            if (ended <= started || read < 0) return;
+            if (wrote <= READ_WROTE_MOST && read >= READ_LEAST) reads.add(new long[]{started, ended, read});
+            if (wrote >= WROTE_LEAST) writes.add(new long[]{read, wrote, ended - started});
+        }
+        /** The tokens read a second; 0 when too little was timed to say (fewer than two calls, or 2,000 tokens). */
+        public synchronized double perSecond() {
+            long tokens = 0;
+            for (long[] r : reads) tokens += r[2];
+            if (reads.size() < 2 || tokens < 2_000) return 0;
+            List<long[]> spans = new ArrayList<>(reads);
+            spans.sort(Comparator.comparingLong(x -> x[0]));
+            long busy = 0, from = spans.get(0)[0], to = spans.get(0)[1];
+            for (long[] r : spans) {
+                if (r[0] > to) { busy += to - from; from = r[0]; to = r[1]; }
+                else to = Math.max(to, r[1]);
+            }
+            busy += to - from;
+            return busy <= 0 ? 0 : tokens / (busy / 1e9);
+        }
+        /** The tokens written a second, its calls' reading taken off at {@code readPace}; 0 when nothing wrote enough to say, or no reading pace is known. */
+        public synchronized double writesPerSecond(double readPace) {
+            if (writes.isEmpty() || readPace <= 0) return 0;
+            double wrote = 0, seconds = 0;
+            for (long[] w : writes) { wrote += w[1]; seconds += Math.max(0.001, w[2] / 1e9 - w[0] / readPace); }
+            return wrote / seconds;
+        }
+    }
+    static final int READ_WROTE_MOST = 16, READ_LEAST = 200, WROTE_LEAST = 8;
+    private static final ThreadLocal<Reads> READS = new ThreadLocal<>();
+    private static final ThreadLocal<long[]> SEND_STARTED = new ThreadLocal<>();
+    /** The calls on this thread from now count into {@code r} (null for none); the one it replaces is returned, to be put back. */
+    public static Reads readsInto(Reads r) { Reads was = READS.get(); if (r == null) READS.remove(); else READS.set(r); return was; }
+
     /** Process-lifetime token counters, for /cost on metered drives. Static on purpose: a chat
      *  session swaps DriveClient instances on /model, and the person's question is "what has this
      *  SESSION spent", not "this client object". */
@@ -270,9 +319,60 @@ public final class DriveClient {
     private static final ThreadLocal<long[]> LAST_USAGE = new ThreadLocal<>();
     public static long[] lastUsage() { long[] u = LAST_USAGE.get(); return u == null ? null : u.clone(); }
     /** Forget this thread's last usage before a call whose usage is read next: a drive that reports none leaves no earlier call's reading behind. */
-    public static void forgetUsage() { LAST_USAGE.remove(); }
+    public static void forgetUsage() { LAST_USAGE.remove(); LAST_CACHED.remove(); }
     /** Put back a reading taken with {@link #lastUsage}: a question asked about a reply (the decline judge's) never takes the turn's place. */
     static void restoreUsage(long[] u) { if (u == null) LAST_USAGE.remove(); else LAST_USAGE.set(u.clone()); }
+
+    /**
+     * How much of the last call's prompt on this thread the server read from its cache, as its answer said it ({@link #cachedSaid}: the
+     * same figure the run's count and the report's "N % of it from the cache" take); -1 when the server did not say. Read by a run's trace
+     * beside {@link #lastUsage}, and by nothing else.
+     */
+    private static final ThreadLocal<long[]> LAST_CACHED = new ThreadLocal<>();
+    public static long lastCached() { long[] c = LAST_CACHED.get(); return c == null ? -1 : c[0]; }
+    private static void cachedNow(JsonNode usage) { long c = usage == null ? -1 : cachedSaid(usage); if (c < 0) LAST_CACHED.remove(); else LAST_CACHED.set(new long[]{c}); }
+
+    /** The cached prompt tokens a usage object says, from the field the count reads ({@link #accept}); -1 when it says none. */
+    public static long cachedSaid(JsonNode usage) {
+        if (usage.hasNonNull("cache_read_input_tokens")) return usage.path("cache_read_input_tokens").asLong(0);
+        JsonNode d = usage.path("prompt_tokens_details");
+        return d.hasNonNull("cached_tokens") ? d.path("cached_tokens").asLong(0) : -1;
+    }
+
+    /** This thread's last usage reading with its cache figure, taken before a question about a reply and put back after it ({@link #restore}). */
+    public record UsageNow(long[] usage, long cached) { }
+    public static UsageNow usageNow() { return new UsageNow(lastUsage(), lastCached()); }
+    public static void restore(UsageNow u) {
+        restoreUsage(u == null ? null : u.usage());
+        if (u == null || u.cached() < 0) LAST_CACHED.remove(); else LAST_CACHED.set(new long[]{u.cached()});
+    }
+
+    /**
+     * What watches a research run's calls to its model servers on this thread: its trace ({@code RunTrace}). Every billable send passes
+     * {@link #billed}, the one place every send to a model server goes through, and a judge of the library's own (the page check, the
+     * decline check) says each question it asks; the watch writes each one that no other line of the trace covers. Set on a run's threads
+     * only while its trace is on; where none is set, nothing is read, timed or kept.
+     */
+    public interface Watch {
+        /** A send to {@code drive} for {@code model} of {@code sent} begins on this thread: the mark to end it with, or null when another line covers it. */
+        Object sending(String drive, String model, String sent);
+        /** The send ended: what came back ({@code answer}, null when nothing did), or how it failed. */
+        void sent(Object mark, Sent answer, Throwable failed);
+        /** A question of the library's own judge begins: {@code seat} says what it is for, {@code chars} how much it reads. The mark to end it with, or null. */
+        Object asking(String seat, int chars);
+        /** The same, {@code server} naming the server it is asked of where that is not the run's own model ("page-check": the page check's own); "" for the run's. */
+        default Object asking(String seat, int chars, String server) { return asking(seat, chars); }
+        /** The question ended, read {@code by} the way the judge answered (or failed); its sends are its own line's. */
+        void asked(Object mark, String by, Throwable failed);
+        /** The same, with what the question decided in a word or two ({@code decided}: the guard model's "let through" or "asked on"); "" for none. */
+        default void asked(Object mark, String by, Throwable failed, String decided) { asked(mark, by, failed); }
+    }
+
+    private static final ThreadLocal<Watch> WATCH = new ThreadLocal<>();
+    /** The watch on this thread, or null. */
+    public static Watch watching() { return WATCH.get(); }
+    /** {@code w} watches this thread's sends from now (null for none); the one it replaces is returned, to be put back. */
+    public static Watch watchSends(Watch w) { Watch was = WATCH.get(); if (w == null) WATCH.remove(); else WATCH.set(w); return was; }
     public static final AtomicLong SESSION_COMPLETION_TOKENS =
             new AtomicLong();
 
@@ -999,6 +1099,8 @@ public final class DriveClient {
      */
     public interface Purse {
         void add(String drive, String model, long prompt, long cached, long completion);
+        /** A call counted apart from the work's own model (the page check on a server of its own, {@link DriveClient#countedApart}); by default as any other. */
+        default void addApart(String drive, String model, long prompt, long cached, long completion) { add(drive, model, prompt, cached, completion); }
         /** The use the work is, under an account service (0.8.0): every call that costs carries it; null in a library of one's own. */
         default String use() { return null; }
         /** The lane its calls go in at the service's model: {@link Gated#WAITING} for a person who waits, else {@link Gated#BACKGROUND}. */
@@ -1012,6 +1114,13 @@ public final class DriveClient {
     /** Where a call made outside any piece of work goes (a request answered at once, a command): the library this process serves; null for nowhere. */
     private static volatile Purse OUTSIDE;
     public static void outsideWork(Purse p) { OUTSIDE = p; }
+    /**
+     * The purse of the work each research run is part of, by the run's count ({@link #countInto}): where a call counted apart from the run
+     * ({@link #countedApart}) goes from a thread of the run that holds no purse of its own, a reader's. The run sets it when it begins and
+     * takes it away when it ends.
+     */
+    private static final Map<long[], Purse> RUN_PURSES = new ConcurrentHashMap<>();
+    public static void runPurse(long[] count, Purse p) { if (count == null) return; if (p == null) RUN_PURSES.remove(count); else RUN_PURSES.put(count, p); }
     private static final ThreadLocal<int[]> METERED = ThreadLocal.withInitial(() -> new int[1]);
     /**
      * A step that meters its own calls and puts them on the ledger itself (a translation's seats, the pictures' eyes) says so around its
@@ -1035,18 +1144,24 @@ public final class DriveClient {
     }
 
     private void counted(long prompt, long cached, long completion) {
+        Reads reads = READS.get();
+        long[] started = SEND_STARTED.get();
+        SEND_STARTED.remove();
+        if (reads != null && started != null) reads.add(prompt - Math.max(0, cached), started[0], System.nanoTime(), completion);
         if (METERED.get()[0] > 0) return;   // the step that made it puts it on the ledger: first, or a research run's count would hold it too
         long[] acc = COUNT.get();
-        if (acc != null) {
+        if (acc != null && !apart) {
             synchronized (acc) {
                 acc[0] += prompt; acc[1] += cached; acc[2] += completion;
                 if (acc.length >= 6) { acc[3] += prompt; acc[4] += cached; acc[5] += completion; }   // this run's own calls, apart from those given back from kept work
             }
             return;
         }
-        Purse p = PURSE.get() != null ? PURSE.get() : OUTSIDE;
+        Purse p = PURSE.get();
+        if (p == null && acc != null) p = RUN_PURSES.get(acc);   // a call counted apart, on a reader's thread: the purse of the run's work
+        if (p == null) p = OUTSIDE;
         if (p == null || prompt + completion == 0) return;
-        try { p.add(baseUrl, model, prompt, cached, completion); }
+        try { if (apart) p.addApart(baseUrl, model, prompt, cached, completion); else p.add(baseUrl, model, prompt, cached, completion); }
         catch (RuntimeException e) { log.warn("the spending ledger could not take a call ({})", e.toString()); }   // a record, never a reason to lose the answer
     }
 
@@ -1194,6 +1309,86 @@ public final class DriveClient {
      * its hold back at nothing; every other failure is taken as having reached the server.
      */
     public static <T> T billed(String drive, String model, String sent, Duration limit, Send<T> send, Function<T, Sent> seen) throws IOException, InterruptedException {
+        RunGate g = RUN_GATE.get();
+        if (g == null || IN_TURN.get()[0] > 0 || GATED.get()[0] > 0 || !g.holds(drive, model)) return billedNow(drive, model, sent, limit, send, seen);
+        // the run's own model on its server, asked outside a turn of the run: one such call at a time, whatever thread of the run asks it
+        if (!g.one.tryAcquire()) {
+            g.waited.incrementAndGet();
+            Runnable told = g.whenWaited;
+            if (told != null) told.run();
+            while (!g.one.tryAcquire(GATE_LOOK_MS, TimeUnit.MILLISECONDS)) Stopping.check();
+        }
+        GATED.get()[0]++;
+        int now = g.in.incrementAndGet();
+        g.most.accumulateAndGet(now, Math::max);
+        try { return billedNow(drive, model, sent, limit, send, seen); }
+        finally { g.in.decrementAndGet(); GATED.get()[0]--; g.one.release(); }
+    }
+
+    /**
+     * A research run's own model on its server, when the server says how many calls it answers at once (a llama.cpp server's slots): what
+     * the run asks of that model outside its turns (the page check's questions, a picture asked about there, a tool's own question to the
+     * model, a reader's question to the judge whether a side matter is pursued) goes one call at a time, from every thread of the run, so
+     * those calls take one slot between them and leave the readers' kept conversations in theirs. A run sets it on its threads
+     * ({@link #runGate(RunGate)}, and {@code Stopping.carried} carries it to the threads they start). Not held here: a send inside a turn
+     * of the run ({@link #inTurn}), which holds the workers' gate; a send to another server; and a send to another model at the same
+     * address (a guard model or a page check's own model behind the same llama-swap proxy, each a server with slots of its own). So the
+     * run's model carries at most the turns the workers' gate lets through, and one more.
+     */
+    public static final class RunGate {
+        final String server, model;
+        private final Semaphore one = new Semaphore(1, true);
+        private final AtomicInteger in = new AtomicInteger(), most = new AtomicInteger(), waited = new AtomicInteger();
+        private volatile Runnable whenWaited;
+        /** The gate of a run on {@code model} at {@code server}; a blank model holds every call to the address. */
+        public RunGate(String server, String model) { this.server = Config.driveBase(server == null ? "" : server); this.model = model == null ? "" : model.strip(); }
+        /** Whether a send of {@code model} to {@code drive} is the run's own model's: the same address in any of its forms, the same model name. */
+        boolean holds(String drive, String model) {
+            return server.equals(Config.driveBase(drive == null ? "" : drive)) && (this.model.isEmpty() || this.model.equals(model == null ? "" : model.strip()));
+        }
+        /** The most calls held here at once so far: one, when the gate works. */
+        public int most() { return most.get(); }
+        /** How many calls found another going and waited for it. */
+        public int waited() { return waited.get(); }
+        /** {@code r} is run each time a call begins to wait here (tests: a call held at the gate). */
+        public void whenWaited(Runnable r) { whenWaited = r; }
+    }
+
+    private static final ThreadLocal<RunGate> RUN_GATE = new ThreadLocal<>();
+    /** The run's turns this thread is inside (a reader's, the writer's): a send of a turn holds the workers' gate, not the run's. */
+    private static final ThreadLocal<int[]> IN_TURN = ThreadLocal.withInitial(() -> new int[1]);
+    /** Whether this thread holds its run's gate: a send inside a send (none today) never waits for it again. */
+    private static final ThreadLocal<int[]> GATED = ThreadLocal.withInitial(() -> new int[1]);
+    private static final long GATE_LOOK_MS = 250;
+
+    /** The run's gate on this thread from now (null for none); the one it replaces is returned, to be put back. */
+    public static RunGate runGate(RunGate g) { RunGate was = RUN_GATE.get(); if (g == null) RUN_GATE.remove(); else RUN_GATE.set(g); return was; }
+    /** {@code work}, to run on another thread as part of this thread's: under this thread's run gate, when it has one. */
+    public static <T> Callable<T> gateCarried(Callable<T> work) {
+        RunGate g = RUN_GATE.get();
+        if (g == null) return work;
+        return () -> { RunGate was = runGate(g); try { return work.call(); } finally { runGate(was); } };
+    }
+
+    /** A turn of the run begins ({@code true}) or ends ({@code false}) on this thread: its sends are the workers' gate's. */
+    public static void inTurn(boolean begin) { IN_TURN.get()[0] += begin ? 1 : -1; }
+    /** Whether this thread is inside a turn of the run now. */
+    public static boolean inTurn() { return IN_TURN.get()[0] > 0; }
+
+    /** {@link #billed}, held by nothing of a run's own. */
+    private static <T> T billedNow(String drive, String model, String sent, Duration limit, Send<T> send, Function<T, Sent> seen) throws IOException, InterruptedException {
+        Watch w = WATCH.get();   // a research run's trace, on its threads while it is on: the send is on it unless another line covers it
+        Object watched = w == null ? null : w.sending(drive, model, sent);
+        if (watched == null) return billing(drive, model, sent, limit, send, seen, null);
+        Sent[] last = new Sent[1];
+        Throwable failed = null;
+        try { return billing(drive, model, sent, limit, send, seen, last); }
+        catch (IOException | InterruptedException | RuntimeException e) { failed = e; throw e; }
+        finally { w.sent(watched, last[0], failed); }
+    }
+
+    /** {@link #billed}; {@code last}, when a watch reads the send: what came back of it, as the hold read it. */
+    private static <T> T billing(String drive, String model, String sent, Duration limit, Send<T> send, Function<T, Sent> seen, Sent[] last) throws IOException, InterruptedException {
         long began = CLOCK.now();
         int gateNotNow = 0;
         while (true) {
@@ -1208,6 +1403,7 @@ public final class DriveClient {
             catch (IOException | InterruptedException | RuntimeException e) {
                 Sent partial = null;   // what came of it before it broke (a stream's pieces), for what it may have cost
                 try { partial = seen.apply(null); } catch (RuntimeException none) { partial = null; }
+                if (last != null) last[0] = partial;
                 // a send that never left the machine (a stop asked before it went, the library's gate shut, a slot wait ended: each says so)
                 // costs nothing; any other failure may have reached the server, whatever transport it went by
                 boolean left = Stopping.unsent() == unsent;
@@ -1215,6 +1411,7 @@ public final class DriveClient {
                 throw e;
             } finally { Gated.askingAgain(false); }
             Sent s = seen.apply(answer);
+            if (last != null) last[0] = s;
             if (gateSaysWait(s)) {
                 room.settle(s.status(), "", s.type(), false);
                 gateNotNow++;
@@ -1239,6 +1436,7 @@ public final class DriveClient {
 
     /** This client's own billable send of {@code sent} to its server: held, waited for, settled ({@link #billed}). */
     private HttpResponse<String> sendBilled(HttpRequest req, String sent, Duration limit) throws IOException, InterruptedException {
+        SEND_STARTED.set(new long[]{System.nanoTime()});   // how long the call took, for what reads its prompt's pace (Reads)
         return billed(baseUrl, model, sent, limit, () -> send(req, HttpResponse.BodyHandlers.ofString(), limit),
                 r -> new Sent(r.statusCode(), r.body(), r.headers().firstValue("content-type").orElse("")));
     }
@@ -1293,8 +1491,8 @@ public final class DriveClient {
                 long wrote = written(u, bedrock != null);   // the thinking a server bills as written, counted once
                 SESSION_COMPLETION_TOKENS.addAndGet(wrote);
                 counted(u.path("prompt_tokens").asLong(0), cached, wrote);
-                LAST_USAGE.set(new long[]{u.path("prompt_tokens").asLong(0), wrote});
-            } else LAST_USAGE.set(null);
+                LAST_USAGE.set(new long[]{u.path("prompt_tokens").asLong(0), wrote}); cachedNow(u);
+            } else { LAST_USAGE.set(null); cachedNow(null); }
             // the model declined: said once, where the caller can say it; the reply is not handed on as if it were an answer
             raiseDecline(parsed);
             JsonNode msg = parsed.path("choices").path(0).path("message");
@@ -1391,7 +1589,10 @@ public final class DriveClient {
      */
     public static volatile Supplier<String> GATE;
 
-    private <T> HttpResponse<T> send(HttpRequest req, HttpResponse.BodyHandler<T> body, Duration limit) throws IOException, InterruptedException {
+    private <T> HttpResponse<T> send(HttpRequest req, HttpResponse.BodyHandler<T> body, Duration limit) throws IOException, InterruptedException { return send(req, body, limit, true); }
+
+    /** The same; {@code slotted} false: no place among the requests the server serves at once is taken or waited for (the guard model's one call, {@link #guard}). */
+    private <T> HttpResponse<T> send(HttpRequest req, HttpResponse.BodyHandler<T> body, Duration limit, boolean slotted) throws IOException, InterruptedException {
         // a billed send to a node's gate says it waits when told "not now"; this client's requests were built before the send began
         if (Gated.asksAgain() && Gated.billable(req.uri().toString()) && req.headers().firstValue(Gated.WAITS).isEmpty())
             req = HttpRequest.newBuilder(req, (name, value) -> true).header(Gated.WAITS, "1").build();
@@ -1401,7 +1602,7 @@ public final class DriveClient {
         Outbound.owners(baseUrl);   // said again at each use: the owner's while it is used, and not for good once it was ever used (Outbound.OWNERS_FOR)
         boolean chat = req.uri().getPath().endsWith("/chat/completions");
         Semaphore slot;
-        try { slot = chat ? takeSlot() : null; }
+        try { slot = chat && slotted ? takeSlot() : null; }
         catch (InterruptedException | Stopping.Requested ended) { Stopping.neverLeft(); throw ended; }   // a wait for the slot that ended: never left the machine
         try { return Stopping.send(http, req, body, limit, who(), chat ? lost() : null); }
         catch (Stopping.LostRequest l) { log.warn("drive ← {}", l.getMessage()); throw l; }
@@ -1572,6 +1773,14 @@ public final class DriveClient {
     public DriveClient decisionTimeout(Duration limit) { this.decisionLimit = limit; return this; }
 
     /**
+     * This client's calls are never a research run's own, though a run's thread makes them (the page check on a server of its own): their
+     * tokens are not in the run's count, whose cost is reckoned at the run's model's prices, but in the purse of the work, which puts them on
+     * the ledger under the entry of this client's own server and model ({@link #counted}).
+     */
+    private volatile boolean apart = false;
+    public DriveClient countedApart() { this.apart = true; return this; }
+
+    /**
      * One chat-completions request as it stands, the whole response back: the seat for a typed decision ({@link Judge}). Not for Bedrock,
      * which carries no grammar or token probabilities. A request that got no answer throws an IOException, an error status in place of a
      * reply among them ({@link #noAnswer}); the server's refusal of the request's shape (400, 404 …) an IllegalStateException.
@@ -1604,6 +1813,59 @@ public final class DriveClient {
     }
 
     public String model() { return model; }
+
+    /** The address of the server this client asks. */
+    public String baseUrl() { return baseUrl; }
+
+    /**
+     * One question of a guard model ({@link PageGuard}): {@code text} as the one user message, so that the guard's own chat template makes
+     * its prompt; at most {@code maxTokens} written, at temperature 0. Sent exactly as {"model", "messages": [{"role": "user", "content":
+     * text}], "max_tokens", "temperature": 0, "stream": false}, the text's chat-template markers taken out as from every send. It never
+     * holds the work it is for: one send, the caps' room and the answer both inside {@code limit}; no place among the server's requests
+     * taken or waited for, no wait while the server loads its model, no job parked for it, no ask again (a pooled connection the server had
+     * closed is the transport's one resend, within the same limit). It goes through the drive client as every billable send does, and is
+     * counted as this client's calls are ({@link #countedApart}). No answer from the server (no connection, the limit passed, a 5xx in
+     * place of a reply) throws an IOException; an answer about this request (a 4xx, such as llama.cpp's 400 for a text longer than its
+     * context; a reply that is no chat completion) an IllegalStateException; otherwise the answer's content, "" when it has none.
+     */
+    public String guard(String text, int maxTokens, Duration limit) throws IOException, InterruptedException { return guard(text, maxTokens, limit, null); }
+
+    /** The same; {@code bearer}: the key the request carries in place of this client's own (a helpers machine's secret, when the guard is served there); null for the client's own. */
+    public String guard(String text, int maxTokens, Duration limit, String bearer) throws IOException, InterruptedException {
+        if (bedrock != null || anthropic != null || openai != null)
+            throw new IllegalStateException("a guard model is asked over a model server's chat completions, which " + (bedrock != null ? "Bedrock" : anthropic != null ? "Anthropic's API" : "OpenAI's API") + " is not asked for");
+        ArrayNode messages = json.createArrayNode();
+        messages.addObject().put("role", "user").put("content", text == null ? "" : text);
+        withoutTemplateMarkers(messages);
+        ObjectNode body = json.createObjectNode();
+        body.put("model", model);
+        body.set("messages", messages);
+        body.put("max_tokens", maxTokens);
+        body.put("temperature", 0);
+        body.put("stream", false);
+        String sent = routed(json.writeValueAsString(body));
+        long began = System.nanoTime();
+        HttpResponse<String> resp = billed(baseUrl, model, sent, limit, () -> {
+            Duration left = limit.minusNanos(System.nanoTime() - began);   // the wait for the caps' room is inside the one limit
+            if (left.toMillis() < 50) { Stopping.neverLeft(); throw new HttpTimeoutException("the time for the guard's question had run out before it was sent"); }
+            HttpRequest.Builder rb = Gated.request(Config.v1(baseUrl) + "/chat/completions");
+            HttpRequest req = (bearer == null || bearer.isBlank() ? auth(rb) : auth(rb, bearer)).timeout(left).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(sent)).build();
+            return send(req, HttpResponse.BodyHandlers.ofString(), left, false);
+        }, r -> new Sent(r.statusCode(), r.body(), r.headers().firstValue("content-type").orElse("")));
+        if (resp.statusCode() != 200) {
+            Gated.throwIfRefused(resp.statusCode(), resp.body()); notServed(resp.statusCode(), resp.body());   // a node's gate: a cap reached, said as it is
+            String said = who() + " answered HTTP " + resp.statusCode() + ": " + serverSaid(resp.body());
+            if (resp.statusCode() >= 500) throw new IOException(said);   // the server's trouble: no answer
+            throw new IllegalStateException(said);   // about this request (a text longer than the guard's context, a model it does not have): the server is fine
+        }
+        JsonNode parsed;
+        try { parsed = json.readTree(resp.body()); }
+        catch (JsonProcessingException notJson) { throw new IllegalStateException(who() + " answered with something that is not a chat completion"); }
+        JsonNode u = parsed.path("usage");
+        if (u.isObject()) counted(u.path("prompt_tokens").asLong(0), u.path("prompt_tokens_details").path("cached_tokens").asLong(0), written(u, false));
+        return parsed.path("choices").path(0).path("message").path("content").asText("");
+    }
 
     /**
      * The seed a picture's reading is asked with on llama.cpp. At temperature 0 the server takes the likeliest token and a seed
@@ -1675,6 +1937,7 @@ public final class DriveClient {
         body.put("stream", false);
         CLASSIFY_PROBLEM.set("");
         CLASSIFY_UNANSWERED.remove();
+        CLASSIFY_REFUSED.remove();
         Duration limit = decisionLimitFor(promptChars(body), maxTokens);
         if (decisionLimit != null) {
             limit = decisionLimit.minus(Duration.ofNanos(DECISION_NANOS.getAsLong() - began));
@@ -1699,6 +1962,7 @@ public final class DriveClient {
                 return content.isBlank() ? msg.path("reasoning_content").asText("") : content;
             } catch (Declined | Stopping.Requested d) { throw d; }   // a decline is the model's answer, never an empty one; a stop ends the call
             catch (RuntimeException e) {
+                if (e instanceof Gated.Refused r) CLASSIFY_REFUSED.set(r);   // a cap or the provider's credit: "" as before, and the refusal kept for a caller that says it
                 unanswered("classify() failed against " + where + ": " + e.getMessage(), (bedrock != null ? "Bedrock (" : anthropic != null ? "Anthropic (" : "OpenAI (") + model + ") could not be reached: " + e.getMessage());
                 CLASSIFY_PROBLEM.set("the server answered: " + e.getMessage());
                 IOException none = bedrock != null ? bedrockUnanswered(e) : anthropic != null ? anthropicUnanswered(e) : openaiUnanswered(e);
@@ -1721,9 +1985,9 @@ public final class DriveClient {
             HttpResponse<String> resp = sendWaitingWhileLoading(req, sent, limit);
             try {
                 JsonNode cu = json.readTree(resp.body()).path("usage");
-                LAST_USAGE.set(cu.isObject() ? new long[]{cu.path("prompt_tokens").asLong(0), written(cu, bedrock != null)} : null);
+                LAST_USAGE.set(cu.isObject() ? new long[]{cu.path("prompt_tokens").asLong(0), written(cu, bedrock != null)} : null); cachedNow(cu.isObject() ? cu : null);
                 if (cu.isObject() && resp.statusCode() == 200) counted(cu.path("prompt_tokens").asLong(0), cu.path("prompt_tokens_details").path("cached_tokens").asLong(0), written(cu, bedrock != null));
-            } catch (Exception e) { LAST_USAGE.set(null); }
+            } catch (Exception e) { LAST_USAGE.set(null); cachedNow(null); }
             if (resp.statusCode() != 200) {
                 Gated.throwIfRefused(resp.statusCode(), resp.body()); notServed(resp.statusCode(), resp.body());   // a node's gate: a cap reached, said as it is, never tried again
                 Declined filtered = filteredRequest(resp.statusCode(), resp.body());
@@ -1780,6 +2044,7 @@ public final class DriveClient {
         } catch (Stopping.Requested stop) {
             throw stop;   // a person stopped the run: no empty answer, the run ends
         } catch (Exception e) {
+            if (e instanceof Gated.Refused r) CLASSIFY_REFUSED.set(r);   // a cap or the provider's credit: "" as before, and the refusal kept for a caller that says it
             unanswered("classify() failed against " + baseUrl + ": " + e, "The model server at " + baseUrl + " " + unreached(e));
             CLASSIFY_PROBLEM.set("the server could not be reached or did not answer in time (" + e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage()) + ")");
             if (e instanceof IOException io && !(e instanceof JsonProcessingException)) CLASSIFY_UNANSWERED.set(io);
@@ -1865,7 +2130,14 @@ public final class DriveClient {
     private static final ThreadLocal<String> CLASSIFY_PROBLEM = ThreadLocal.withInitial(() -> "");
     public static String lastClassifyProblem() { return CLASSIFY_PROBLEM.get(); }
     /** Forget this thread's last classify problem and unanswered call, before a call whose outcome is read next. */
-    public static void forgetClassify() { CLASSIFY_PROBLEM.set(""); CLASSIFY_UNANSWERED.remove(); CLASSIFY_THOUGHT.set(false); CLASSIFY_CUT.set(false); }
+    public static void forgetClassify() { CLASSIFY_PROBLEM.set(""); CLASSIFY_UNANSWERED.remove(); CLASSIFY_THOUGHT.set(false); CLASSIFY_CUT.set(false); CLASSIFY_REFUSED.remove(); }
+
+    /**
+     * The refusal the last {@link #classify} on this thread met and answered "" for, as every classify does (0.8.5): a cap reached, the
+     * provider's credit gone, a node's gate. Null when it met none. A caller that tells its person why nothing came back reads it here.
+     */
+    private static final ThreadLocal<Gated.Refused> CLASSIFY_REFUSED = new ThreadLocal<>();
+    public static Gated.Refused lastClassifyRefused() { return CLASSIFY_REFUSED.get(); }
 
     /** Whether the text the last {@link #classify} on this thread returned is the model's thinking: its answer was empty. */
     private static final ThreadLocal<Boolean> CLASSIFY_THOUGHT = ThreadLocal.withInitial(() -> false);
@@ -2306,7 +2578,7 @@ public final class DriveClient {
         }
         if (used != null) {   // a streamed call counts as a plain one does
             counted(used.path("prompt_tokens").asLong(0), used.path("prompt_tokens_details").path("cached_tokens").asLong(0), written(used, bedrock != null));
-            LAST_USAGE.set(new long[]{used.path("prompt_tokens").asLong(0), written(used, bedrock != null)});
+            LAST_USAGE.set(new long[]{used.path("prompt_tokens").asLong(0), written(used, bedrock != null)}); cachedNow(used);
         }
         ObjectNode msg = json.createObjectNode();
         msg.put("role", "assistant");

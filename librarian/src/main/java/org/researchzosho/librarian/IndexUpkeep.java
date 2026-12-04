@@ -69,6 +69,12 @@ final class IndexUpkeep {
     /** When the looks found the search model awake, in the stretch of looks that found it so; 0 while it is not. */
     static volatile long awakeSince = 0;
 
+    /** Told where the upkeep's thread stands: "begins" as it comes to run, "looks" before each look at the index. For a test. */
+    static volatile Consumer<String> AT = where -> { };
+
+    /** Whether the library's folder is no longer there (removed, or moved away): nothing of it is opened, which would put it back. */
+    static boolean gone(LibraryStore store) { return !Files.isDirectory(store.root()); }
+
     /** The service's background work, on a thread of its own: started with the service, ended with it. Nights on. */
     static Thread start(LibraryStore store) { return start(store, true); }
 
@@ -76,11 +82,18 @@ final class IndexUpkeep {
     static Thread start(LibraryStore store, boolean nights) {
         try { if (!givenUp(store) && Files.isDirectory(store.luceneDir())) State.nights(store, nights); } catch (RuntimeException ignored) { }
         Thread t = new Thread(() -> {
+            AT.accept("begins");
+            // a service ended before this thread came to run (a busy machine), or a library whose folder is gone: nothing is looked at.
+            // Opening the index of a folder that was removed puts the folder back (seen 2026-11-28: 62 of 400 libraries deleted right
+            // after their service stopped had an .index folder again)
+            if (Thread.currentThread().isInterrupted() || gone(store)) return;
+            AT.accept("looks");
             try { if (shapeNow(store).wordsWait()) convert(store, Embeddings.configured(false), line -> { }); } catch (Exception e) { if (!givenUp(store)) Crews.log(store, "upgrade", "the search index could not be brought to this version's shape: " + e.getMessage() + ". researchzosho refresh tries again", 0); }
             long wait = LOOK_MS;
             while (!Thread.currentThread().isInterrupted()) {
                 try { LibrarianIndex.CLOCK.sleep(wait); } catch (InterruptedException e) { return; }
-                if (Thread.currentThread().isInterrupted() || givenUp(store)) return;   // the library is ending: a look that slept through a freeze does not run
+                if (Thread.currentThread().isInterrupted() || givenUp(store) || gone(store)) return;   // the library is ending: a look that slept through a freeze does not run
+                AT.accept("looks");
                 try { wait = look(store) ? AGAIN_MS : LOOK_MS; } catch (Exception ignored) { wait = LOOK_MS; /* the next look tries again */ }
             }
         }, "index-upkeep");

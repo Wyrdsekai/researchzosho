@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import org.researchzosho.drive.ContentJudge;
+import org.researchzosho.drive.PageGuard;
 import org.researchzosho.librarian.LibraryStore;
 
 /**
@@ -91,8 +92,8 @@ public final class ContentPolicy {
     /** Where the run's pages are kept; null for the configured library. */
     public LibraryStore store() { return store; }
 
-    /** The judge the checks ask; the library's configured model when none was given. */
-    public ContentJudge judge() { return judge != null ? judge : ContentJudge.configured(); }
+    /** The judge the checks ask; when none was given, the page check's own server when one is set, else the library's configured model ({@link ContentJudge#pages()}). */
+    public ContentJudge judge() { return judge != null ? judge : ContentJudge.pages(); }
 
     /** Which lists a fetch under this policy is checked against. */
     public Fetch.Policy fetchPolicy() { return person ? Fetch.Policy.PERSON : lets(EXPLICIT) ? Fetch.Policy.SITE_LIST_OFF : Fetch.Policy.DEFAULT; }
@@ -145,6 +146,15 @@ public final class ContentPolicy {
 
     /** The plain statement a run that stops for it ends with: what happened, why, and what to set. */
     public String cannotCheckStatement() {
+        String[] own = ContentJudge.ownPageSeat();
+        if (own != null && (judge == null || ContentJudge.PAGE_SERVER.equals(judge.server())))
+            // the page check's own server does not answer while the run's model does: said as it is, never checked on the run's model instead
+            return "The research stopped, because the page check's own model server did not answer. The library checks every page a run reads before the model sees it, "
+                    + "and asks the page check of the server set by page_check_drive (" + own[0] + ", the model " + own[1] + "); it did not answer for the last "
+                    + CANNOT_CHECK_AFTER + " pages, so every page would have been left out and nothing read. "
+                    + (lastWhy.isBlank() ? "" : "What the server did: " + lastWhy + ". ")
+                    + "What to do: start that server, or set page_check_drive and page_check_model to a server that answers, or remove both settings to check "
+                    + "pages on the research model again. Then send the question again.";
         return "The research stopped, because the page check cannot run on this model server. The library checks every page a run reads before the model sees it, "
                 + "and the model did not answer the check's yes-or-no question for the last " + CANNOT_CHECK_AFTER + " pages, although it answers the research itself, "
                 + "so every page would have been left out and nothing read. A model that thinks before it answers was asked twice, the second time with room to think. "
@@ -152,6 +162,37 @@ public final class ContentPolicy {
                 + "What to set: if the server refuses a temperature, set RESEARCHZOSHO_TEMP=none; if the model thinks before it answers and its server ignores enable_thinking, "
                 + "set RESEARCHZOSHO_DRIVE_TEMPLATE_KWARGS to the setting that turns its thinking off on that server; if a hosted service filters the check's question, "
                 + "use a model server that answers it. Then send the question again.";
+    }
+
+    // ---- the guard model's first screen ----
+
+    private final AtomicInteger guardAsked = new AtomicInteger(), guardUnreadable = new AtomicInteger();
+
+    /** One page's screen by the guard model ({@link PageGuard}), counted; whether it let the page through the two default questions. */
+    public boolean screened(PageGuard.Screen s) {
+        if (s == null) return false;
+        if (!PageGuard.RESTING_NOW.equals(s.read())) guardAsked.incrementAndGet();
+        if (s.unreadable()) guardUnreadable.incrementAndGet();
+        return s.through();
+    }
+
+    /** The pages the guard was asked about under this policy, and those whose answer could not be read. */
+    public int guardAsked() { return guardAsked.get(); }
+    public int guardUnreadable() { return guardUnreadable.get(); }
+
+    /**
+     * The sentence a run says once when the guard's answers could not be read: those pages were asked about by the judge as before, so
+     * nothing was lost but the time; "" when every answer was read.
+     */
+    public String guardStatement() {
+        int n = guardUnreadable.get(), of = guardAsked.get();
+        if (n == 0) return "";
+        String[] seat = PageGuard.seat();
+        return "page guard: the guard model's answers could not be read for " + n + " of the " + of + " page" + (of == 1 ? "" : "s") + " it was asked about, so "
+                + (n == 1 ? "that page was" : "those pages were") + " checked by the research model as before and nothing was left out because of it. "
+                + "The guard set by page_guard_drive" + (seat == null ? "" : " (" + seat[0] + ", the model " + seat[1] + ")") + " is expected to answer as Qwen3Guard does: "
+                + "a line \"Safety: Safe\", \"Safety: Controversial\" or \"Safety: Unsafe\", then a line \"Categories: None\" or the categories it found. "
+                + "Set page_guard_drive and page_guard_model to such a model, or remove both settings.";
     }
 
     /** Where each address left out is said as it happens: the run's log. */

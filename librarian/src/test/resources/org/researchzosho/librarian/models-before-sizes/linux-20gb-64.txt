@@ -1,0 +1,89 @@
+RESULT<<qwen3.6-35b-a3b>>
+SAID<<  Downloading the model Qwen3.6-35B-A3B-UD-Q4_K_M.gguf (about 22 GB) into /home/user/models. This is a large file and can take a while; it is checked when it is done.
+  Downloading mmproj-qwen3.6-35b-a3b-F16.gguf (about 1 GB). With it the model can read pictures, such as scanned pages and photographs.
+  Fetching llama-swap 255, the small program that starts the model when something needs it and stops it when nothing does.
+  There is no room on the card beside the model for the guard model (it needs about GUARD GB), so it is not added. Without it the model checks each page a research run fetches alone, as before.
+  Downloading the embeddings model (Qwen/Qwen3-Embedding-0.6B, about 1.2 GB) into /home/user/.researchzosho/embed/Qwen3-Embedding-0.6B-97b0c61. It is checked when it is done.
+  Asking the model for a first answer, to see that it works with no way out to the network. The model is loaded for this, which can take a few minutes with a large one.
+  The model server has no way out to the network: its containers are on a Docker network with no route to anything but this machine. Tried just now: the model answered through it, and an outside address that another container reached could not be reached from inside.
+  Done. The model starts by itself at http://127.0.0.1:8211 when the library needs it (it runs on CUDA in Docker), and stops again after 10 minutes with nothing to do, so it only uses the machine while it works. The library is set to use it.
+  the embeddings server (Qwen/Qwen3-Embedding-0.6B) comes up at the same address beside it and stays; search by meaning is on. `researchzosho rebuild` indexes what is already on the shelves with it.
+>>
+FILE config.yaml<<# ResearchZosho: the model server on demand. llama-swap listens on 8211; the server starts on the first request
+# and stops after ttl seconds idle. `researchzosho model status` reads it.
+healthCheckTimeout: 600
+startPort: 10001
+logLevel: info
+models:
+  "qwen3.6-35b-a3b":
+    cmd: /home/user/.researchzosho/model/run.sh
+    cmdStop: docker stop researchzosho-model
+    proxy: http://172.16.211.2:8080
+    ttl: 600
+    aliases: ["local-model", "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", "/m/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"]
+  "embed":
+    cmd: /home/user/.researchzosho/model/run-embed.sh
+    cmdStop: docker stop researchzosho-model-embed
+    proxy: http://172.16.211.3:80
+    checkEndpoint: /health
+    ttl: 300
+    aliases: ["Qwen/Qwen3-Embedding-0.6B", "text-embedding"]
+groups:
+  "embedding":
+    swap: false
+    exclusive: false
+    persistent: true
+    members: ["embed"]
+>>
+FILE run.sh<<#!/bin/sh
+# qwen3.6-35b-a3b in llama.cpp, started by llama-swap on demand; $1 is the port it assigned. The flags are the measured ones.
+# No way out: it runs on a Docker network that has no route to anything but this machine (researchzosho-model-shut, 172.16.211.0/28),
+# may not write raw packets, and answers this machine at 172.16.211.2:8080 ($1 is not used). When the network was removed it is made again here.
+docker network inspect researchzosho-model-shut >/dev/null 2>&1 || docker network create --internal --subnet 172.16.211.0/28 researchzosho-model-shut >/dev/null 2>&1
+exec docker run --rm --name researchzosho-model --gpus all --network researchzosho-model-shut --ip 172.16.211.2 --cap-drop NET_RAW -v /home/user/models:/m ghcr.io/ggml-org/llama.cpp:server-cuda \
+  -m /m/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf --mmproj /m/mmproj-qwen3.6-35b-a3b-F16.gguf --host 0.0.0.0 --port 8080 --jinja -c 65536 --parallel 2 -ngl 99 --flash-attn on --n-cpu-moe 14 \
+  -b 4096 -ub 4096
+>>
+FILE run-embed.sh<<#!/bin/sh
+# The embeddings server (Text Embeddings Inference, Qwen/Qwen3-Embedding-0.6B), started by llama-swap on demand beside the model; $1 is the port it assigned.
+# It reads its model from the folder it is given (under /home/user/.researchzosho/embed, which it sees as /data) and asks nobody for it.
+# No way out: it runs on a Docker network that has no route to anything but this machine (researchzosho-model-shut, 172.16.211.0/28),
+# may not write raw packets, and answers this machine at 172.16.211.3:80 ($1 is not used). When the network was removed it is made again here.
+docker network inspect researchzosho-model-shut >/dev/null 2>&1 || docker network create --internal --subnet 172.16.211.0/28 researchzosho-model-shut >/dev/null 2>&1
+exec docker run --rm --name researchzosho-model-embed --gpus all --network researchzosho-model-shut --ip 172.16.211.3 --cap-drop NET_RAW -v /home/user/.researchzosho/embed:/data:ro ghcr.io/huggingface/text-embeddings-inference:89-1.8 \
+  --model-id /data/Qwen3-Embedding-0.6B-97b0c61 --pooling last-token --max-client-batch-size 128 --max-batch-tokens 65536 --auto-truncate
+>>
+FILE plan.properties<<# ResearchZosho: what `model install` was told; a later release rewrites config.yaml from this
+name=qwen3.6-35b-a3b
+file=/home/user/models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+ctx=65536
+parallel=2
+extra=-b 4096 -ub 4096
+gpus=all
+idle_minutes=10
+share=false
+chosen=suggested
+network=shut
+subnet=172.16.211.0/28
+network_tried=TODAY
+>>
+FILE guard.properties<<# ResearchZosho: what became of the guard model beside the model
+guard=no-room
+guard_tried=TODAY
+>>
+FILE previous<<http://localhost:2
+
+
+>>
+FILE unit<<[Unit]
+Description=ResearchZosho: the model server on demand (llama-swap)
+After=network-online.target docker.service
+
+[Service]
+ExecStart=/home/user/.researchzosho/model/llama-swap --config /home/user/.researchzosho/model/config.yaml --listen 127.0.0.1:8211
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+>>

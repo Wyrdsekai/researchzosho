@@ -131,7 +131,7 @@ the noun first with a colon so it holds for every number: "pesquisas por noite: 
 | show it | mostre |
 | what happened | o que aconteceu |
 | find me some pictures of … | encontre umas imagens de … |
-| render Acme Corp as アクメ社 in Japanese | traduza Acme Corp como アクメ社 em japonês |
+| always render Acme Corp as アクメ社 in Japanese | traduza sempre Acme Corp como アクメ社 em japonês |
 
 The phrases that name a model ("using deepseek", "translated by kimi", "checked by kimi", "have kimi k3 do a
 thorough check", "checked by the strongest other model") are kept in English and the text says they are written

@@ -48,7 +48,7 @@ final class ChatWords {
             "pictures.find", "pictures.keep", "pictures.keep_all", "pictures.judge", "pictures.describe", "pictures.same", "pictures.like",
             "kind.picture", "kind.person", "kind.place", "kind.thing", "kind.animal",
             "models.model", "models.default", "models.hosted", "models.key", "models.ours", "models.using", "models.research", "models.setup", "models.thing", "models.change",
-            "hint.yes_no", "go", "go.share", "go.public");
+            "hint.yes_no", "go", "go.share", "go.public", "quick.ask", "check.ask", "quick.deeper", "quick.again");
     /** The tiers, in the order the words are read for them: the most thorough named wins. */
     static final List<String> TIERS = List.of(Translation.THOROUGH, Translation.REVIEWED, Translation.CHECKED, Translation.QUICK);
 

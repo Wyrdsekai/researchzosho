@@ -3,8 +3,12 @@ package org.researchzosho.librarian;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -52,6 +56,42 @@ class IndexUpkeepEndsTest {
         assertTrue(s.partsWaiting() > 0, "and the sections': " + s);
         assertEquals(3, IndexShapeChangeTest.count(store, "sclass", "carry"), "the older entries' vectors carried until the sections have theirs");
         assertEquals(IndexShapeChangeTest.SHIPS, new LibrarianIndex(store, model).search("seabed", 5).get(0).id(), "by meaning as before, meanwhile");
+    }
+
+    @Test
+    void aStoppedServicesUpkeepHasEndedWhenStopReturnsAndLooksAtNothingAfterIt(@TempDir Path tmp) throws Exception {
+        // the upkeep's thread is held as it comes to run, as on a busy machine, until the service is stopped. Told to end and not waited
+        // for, it went on to open the index after the stop, and put an .index folder back into a library's folder that had been removed
+        // (62 of 400 in a probe, 2026-11-28; "Failed to delete temp directory" in the suite on a loaded machine)
+        CountDownLatch never = new CountDownLatch(1);
+        AtomicInteger looks = new AtomicInteger();
+        IndexUpkeep.AT = where -> {
+            if (where.equals("begins")) { try { never.await(20, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
+            else looks.incrementAndGet();
+        };
+        try {
+            LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
+            LibrarianDaemon d = LibrarianDaemon.start(store, "127.0.0.1", 0, "http://127.0.0.1:1", "none", -1);
+            Thread upkeep = d.indexUpkeep();
+            d.stop();
+            assertFalse(upkeep.isAlive(), "the upkeep has ended when stop returns");
+            assertEquals(0, looks.get(), "and it looked at nothing: the service was told to end before it came to run");
+        } finally { IndexUpkeep.AT = where -> { }; never.countDown(); }
+    }
+
+    @Test
+    void theUpkeepOpensNothingOfALibraryWhoseFolderIsGone(@TempDir Path tmp) throws Exception {
+        LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
+        Checkpoint.deleteTree(store.root());
+        AtomicInteger looks = new AtomicInteger();
+        IndexUpkeep.AT = where -> { if (where.equals("looks")) looks.incrementAndGet(); };
+        try {
+            Thread t = IndexUpkeep.start(store, false);
+            t.join(10_000);
+            assertFalse(t.isAlive(), "it ends at once");
+            assertEquals(0, looks.get(), "and looks at nothing");
+            assertFalse(Files.exists(store.root()), "the folder is not put back");
+        } finally { IndexUpkeep.AT = where -> { }; }
     }
 
     @Test

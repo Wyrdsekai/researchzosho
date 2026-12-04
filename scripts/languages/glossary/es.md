@@ -153,7 +153,7 @@ se traduce «Leer en», como el japonés.
 | yes | sí |
 | no | no |
 | Find out … | Averigua … |
-| render Acme Corp as アクメ社 in Japanese | traduce Acme Corp como アクメ社 en japonés |
+| always render Acme Corp as アクメ社 in Japanese | traduce siempre Acme Corp como アクメ社 en japonés |
 | what happened | qué pasó |
 | show it | muéstralo |
 | find me some pictures of … | búscame imágenes de … |

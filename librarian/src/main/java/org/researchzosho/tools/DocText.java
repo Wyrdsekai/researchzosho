@@ -126,7 +126,7 @@ public final class DocText {
 
     // ---- sniffing -----------------------------------------------------------------
 
-    static boolean isPdf(byte[] b) {
+    public static boolean isPdf(byte[] b) {
         return b.length > 4 && b[0] == '%' && b[1] == 'P' && b[2] == 'D' && b[3] == 'F';
     }
 

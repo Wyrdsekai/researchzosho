@@ -814,6 +814,19 @@ final class Holds {
         return null;
     }
 
+    /**
+     * The sentence for work that does not start because its named model {@code e} has reached its monthly cap: what it has spent (the cap's
+     * own figure, rounded up as every cap sentence rounds what was spent), the cap, {@code notStarted}, and what to do. Null when it has
+     * no cap or is under it.
+     */
+    static String capReached(LibraryStore lib, ModelEntries.Entry e, String notStarted) {
+        if (e == null || e.cap() <= 0) return null;
+        long spent = spentForEntry(lib, e.name());
+        if (spent < micros(e.cap())) return null;
+        return "The model " + e.name() + " has spent " + Caps.dollarsUp(spent) + " this month against its cap of " + Spend.dollars(e.cap()) + ". " + notStarted
+                + " Raise the cap (researchzosho models set " + e.name() + " --cap <dollars>) or ask again with another model.";
+    }
+
     // ---- what a person is told before a run starts ----
 
     static final String BEFORE_EXPECT = "This run is expected to cost about {0} on {1}.";

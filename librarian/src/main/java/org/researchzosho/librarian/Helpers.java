@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.drive.PageGuard;
 import org.researchzosho.tools.Outbound;
 import org.researchzosho.drive.Gated;
 
@@ -66,7 +67,9 @@ public final class Helpers {
         LIKENESS("likeness", "RESEARCHZOSHO_LIKENESS", "the likeness helper"),
         WHISPER("whisper", "RESEARCHZOSHO_WHISPER", "speech-to-text"),
         EMBED("embed", "RESEARCHZOSHO_EMBED", "the embeddings server"),
-        COMIC("comic", ComicHelper.SETTING, "the comic helper");
+        COMIC("comic", ComicHelper.SETTING, "the comic helper"),
+        /** The guard model (2026-12-03): the model server of the helpers machine serves it, and the front passes {@code /guard} on to it. */
+        GUARD("guard", PageGuard.DRIVE, "the guard model");
         public final String path, setting, said;
         Helper(String path, String setting, String said) { this.path = path; this.setting = setting; this.said = said; }
         public static Helper of(String name) { for (Helper h : values()) if (h.path.equalsIgnoreCase(name)) return h; return null; }

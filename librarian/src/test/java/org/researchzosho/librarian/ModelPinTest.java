@@ -133,9 +133,14 @@ class ModelPinTest {
                 assertTrue(p.mainUrl().contains("/resolve/main/"), p.mainUrl());
             } else assertTrue(p.url().matches("https://raw\\.githubusercontent\\.com/[^/]+/[^/]+/[0-9a-f]{40}/.+"), "elsewhere at a commit: " + p.url());
         }
-        // six rows, five picture files, the embeddings model twice over (one file, six files), the comic helper's eighteen
-        assertEquals(6 + 5 + 1 + 6 + 18, onHuggingFace, all.stream().map(ModelServer.Pinned::url).toList().toString());
+        // six rows, five picture files, the embeddings model twice over (one file, six files), the guard model (2026-12-03), the comic helper's eighteen
+        assertEquals(6 + 5 + 1 + 6 + 1 + 18, onHuggingFace, all.stream().map(ModelServer.Pinned::url).toList().toString());
         assertTrue(ModelServer.EMBED_URL.startsWith("https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/d20cf9c16f82914a21dbd9c645f56895fb1d7750/"), ModelServer.EMBED_URL);
+        // the guard's file, at the repository's commit, with Hugging Face's own sha256 and size for it, in the list `model check` reads and in the install's checks
+        ModelServer.Pinned guard = all.stream().filter(p -> p.url().equals(ModelServer.GUARD_URL)).findFirst().orElseThrow();
+        assertEquals("https://huggingface.co/mradermacher/Qwen3Guard-Gen-0.6B-GGUF/resolve/2a59799e089fba3807d534a89c6b95bdf38ee76a/Qwen3Guard-Gen-0.6B.Q8_0.gguf", guard.url());
+        assertEquals("127e8833aa16c6839613cd08df5409440302e8c61e90617914b3100f2141411a", guard.sha256()); assertEquals(804_753_920L, guard.bytes());
+        assertEquals(guard.sha256(), ModelServer.sums.get(ModelServer.GUARD_FILE)); assertEquals(guard.bytes(), ModelServer.sizes.get(ModelServer.GUARD_FILE));
         for (String f : Embed.FILES.keySet()) assertEquals(Embed.SIZES.get(f), ModelServer.sizes.get(Embed.FOLDER + "/" + f), f);
         assertEquals(Embed.FILES.keySet(), Embed.SIZES.keySet());
     }

@@ -102,7 +102,7 @@
 | what happened | que s'est-il passé |
 | show it | montre-le |
 | find me some pictures of … | trouve-moi des images de … |
-| render Acme Corp as アクメ社 in Japanese | traduis Acme Corp par アクメ社 en japonais |
+| always render Acme Corp as アクメ社 in Japanese | traduis toujours Acme Corp par アクメ社 en japonais |
 
 The terminal's (y/N) prompts stay "(y/N)"; the program already accepts oui/non beside y/yes.
 

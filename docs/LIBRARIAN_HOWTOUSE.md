@@ -67,8 +67,8 @@ programmers. The protocol for programs is in [LIBRARY_PROTOCOL.md](LIBRARY_PROTO
   read (1 against 26). The steps that judge a write-up ask for structured answers, and a small model
   mangles them. A 27B-class model, local or hosted, does the whole job.
   On a 16 GB card a 27B at 4-bit does not fit. Three choices do well there on the same questions:
-  - gpt-oss-20b: right, eight claims, about five minutes a question, 13 GB in use with two
-    16,000-token slots.
+  - gpt-oss-20b: right, eight claims, about five minutes a question; `model install` sets it up for
+    one 32,000-token conversation at a time.
   - Gemma 4 26B-A4B: right and the most careful writer, ten claims, about nine times slower.
   - Gemma 4 12B: right, ten claims, six times slower, 9 GB in use.
 
@@ -76,12 +76,14 @@ programmers. The protocol for programs is in [LIBRARY_PROTOCOL.md](LIBRARY_PROTO
   19 GB with a working context. The 27B at 3-bit was careful but slow and missed twice.
   Phi-4-reasoning-plus and the 8B and 9B models copied the prompt's own words or answered from
   memory without sources.
-  Smaller cards, with one 16,000-token slot:
-  - 8 GB: Qwen3.5 9B (right and deep, ten claims, 5.9 GB in use), or Gemma 4 12B's smaller 4-bit
-    file (right, 7.3 GB in use, slower).
-  - 4 GB: Gemma 4 E4B (right, nine claims, the best citation reader of the small models).
-  - 2 GB: Gemma 4 E2B got the claims right but wrote empty sections. A hosted API is the better
-    answer at this size.
+  Smaller cards: `researchzosho model install` sets up the best of Qwen3.5 9B (right and deep, ten
+  claims), Gemma 4 E4B (right, nine claims, the best citation reader of the small models) and Gemma 4
+  E2B (got the claims right but wrote empty sections) that fits the memory free on the card, beside
+  the embeddings server. `researchzosho models` says which one a card of your size gets and what each
+  needs, from the sizes measured on 2026-12-03 (MODELS.md lists them). On the smallest cards the
+  embeddings server gives way so that the model fits, and nothing measured fits a 2 GB card: a hosted
+  API is the better answer there. Gemma 4 12B's smaller 4-bit file also did well (right, slower); it
+  is not one `model install` sets up.
 
   Not recommended on small cards: Qwen3 8B and Llama 3.1 8B (thin), Granite 4.1 8B (needs 9.4 GB),
   Falcon-H1 7B and SmolLM3 3B (answered without fetching a source), Nemotron 3 Nano 4B and Granite
@@ -182,7 +184,7 @@ host only. The library's own drive and model are the entry called `default`.
 Each report says under its question who researched it and what it cost at the entry's prices, from the tokens the server
 counted. `researchzosho spend` adds the runs up by host and by model, this month and in all, and says apart what the calls
 outside a run came to: a chat turn, the nightly work, the steps of a job around its run. It also adds everything up by use:
-the chat, the nightly work, research, translation, pictures and other work. A call is counted when it costs money, on a hosted
+the chat, the nightly work, research, quick answers, draft checks, translation, pictures and other work. A call is counted when it costs money, on a hosted
 service or a named model with prices; a model on your own machine with no prices leaves nothing to count. An entry with
 `--cap <dollars>` holds every call on it to that figure in the month, the chat's, the nightly work's and a command's too. Before
 a call is sent, the most it could cost is put aside against the cap: what it sends, read as tokens by the kind of each character
@@ -594,6 +596,79 @@ next start. `researchzosho jobs <J-id> --stop` stops a job of any kind; a queued
 (`RESEARCHZOSHO_STALL_MINUTES`) is marked "no progress since" with the time, and the service writes
 where each of the run's threads waits into its log, once, so that whoever looks into it sees what the
 run waits for.
+
+### A quick answer
+
+```
+researchzosho quick "When was the Brooklyn Bridge opened?"
+researchzosho quick "How tall is Mount Fuji?" --sources 3 --json
+```
+
+`quick` answers in seconds instead of minutes, and keeps nothing in the library. It searches the
+web with your question and with up to two more short searches the model suggests, and reads up to
+five pages (`--sources N`, at most 8): the best ranked of the results that come back within a few
+seconds and pass the library's check of what a page holds. Then it has the model write a short
+answer, one statement a line, each with the numbers of the pages it comes from. Then it checks every statement against the text of the
+page it cites, the same way a research report's sentences are checked: the figures and quotations
+first, then the model as judge, then the passage that shows the statement, which the program looks
+for in the page word for word. When the model's copy of that passage is not quite the page's words, the
+program finds the page's own sentence that matches it, or that matches the statement. Only the
+statements that hold up, each with a passage of its page found there word for word, are in the answer. A statement that names something its pages spell another way
+(a station called "Hiraka" on a page about "Hiraoka") is left out as one that could not be told. A
+last line marked as the model's own note says what it found the pages leave open, when there is
+something to say; that note is not checked. The command also
+prints the pages it read, what it left out and why, and the research run you can send if you need
+more.
+
+A quick answer takes at most 90 seconds on a model of your own and 50 on a hosted one (OpenRouter,
+Anthropic, OpenAI, Bedrock and the like). When that time runs out, it answers with the statements it
+has checked. `--seconds 120` gives one answer up to 120 seconds (5 to 300), and
+`researchzosho settings set quick.seconds 120` changes the limit for every answer. `--model <name>`
+runs it on a named model, as `research ask` does. `--json` prints the whole result, as a program gets
+it from `library_quick`, with how long each step took and the tokens the model read and wrote.
+Connected to a library on another computer (`researchzosho connect`), `quick` asks that library.
+When the time runs out, the last line gives the command again with twice the seconds.
+
+Each quick answer adds one line to the spending ledger, and `researchzosho spend` lists quick
+answers as a use of their own.
+
+In the chat, on the web, on the phone page and in `researchzosho chat`, tick Quick answer beside
+Send, or start the line with `/quick` or `quick:`. Each statement of the answer is marked ✓, and a
+click or a tap on it shows the passage of its page and the page; the statements that could not be
+confirmed are folded under one line. Research this in depth, under the answer, asks the question the
+chat asks before any research run, with how long it takes and what it may cost; nothing starts before
+your yes. When the time ran out, Try again with more time gives it twice the time, at most five
+minutes. The chat never starts a quick answer by itself.
+
+### Checking a draft of your own against its pages
+
+```
+researchzosho verify answer.md
+cat answer.md | researchzosho verify - --json
+```
+
+`verify` takes something you (or a program) wrote, with its sources cited, and checks each
+statement against the page it cites. It reads the citations as they are written: a number in
+square brackets with a list of sources at the end (`[1] https://…`), an address in round brackets,
+or a markdown link (`[the bridge](https://…)`). It reads only the pages the draft cites, the same way
+a research report's sentences are checked, and prints each statement with whether its page says it,
+the passage that shows it when there is one (or that none could be shown), the pages it could not
+read and why, and a count at the end. A statement that cites no page is listed as having no source; `verify` does not look for
+one. It searches nothing and keeps nothing in the library: `researchzosho check` is the command that
+takes a draft into the library.
+
+A check takes at most 90 seconds on a model of your own and 50 on a hosted one. `--seconds 120` gives
+one check up to 120 seconds (5 to 300), and `researchzosho settings set verify.seconds 120` changes
+the limit for every check. It reads at most 12 pages and checks at most 40 statements at a time. `--model <name>`
+runs it on a named model. Each check adds one line to the spending ledger, and `researchzosho spend`
+lists draft checks as a use of their own. Connected to a library on another computer, `verify` asks
+that library, and the draft is sent to it.
+
+In the chat, attach the draft and press Check this draft beside Send, or paste the draft after
+`/check` (on the phone, paste it: the button shows when the box holds a web address). A draft you
+attach to be checked is read and checked, never put on the shelves, and the page says so. The
+check lists each statement as ✓ (its page says it, with the passage), ✗ (its page does not say
+this) or — (no source), with a count at the top.
 
 ### Sharpening a question first
 
@@ -1841,11 +1916,12 @@ Who reads, for `reviewed` and `thorough`, depends on what is set up (`researchzo
 | `--judge auto` | the strongest configured entry that is not the translator, local before hosted | the note says which it chose and why |
 | no model at all | — | a translation is not offered: one sentence says to connect a model |
 
-The glossary. `researchzosho glossary add "Acme Corp" ja "アクメ社"` fixes how a term is rendered in every
-translation into that language; `glossary list` and `glossary remove` manage it; in the chat, "render Acme Corp as
-アクメ社 in Japanese" or "用語集：Acme Corp → アクメ社（日本語）" does the same, and the Translate fold on the Keep page
-has a line for it. The translation note says which entries applied, and which recurring terms the model fixed for
-the one document.
+The glossary. `researchzosho glossary add "Acme Corp" ja "アクメ社"` fixes how a term is rendered in every translation
+into that language; `glossary list` and `glossary remove` manage it; in the chat, "always render Acme Corp as アクメ社 in
+Japanese", "glossary: Acme Corp → アクメ社 (Japanese)" or "用語集：Acme Corp → アクメ社（日本語）" does the same (the words say it is
+an entry: "always", "from now on" or the glossary named; "render the findings as a table in German" is a request for
+work, not an entry), and the Translate fold on the Keep page has a line for it. The translation note says which
+entries applied, and which recurring terms the model fixed for the one document.
 
 The time is said first, from the number of units and the speed measured on the model in earlier translations: the
 checked tier's time, then quick's, reviewed's and thorough's beside it in one line ("about 3 minutes checked, the
@@ -3019,6 +3095,8 @@ researchzosho model stop                    # unload now; the next request start
 researchzosho model uninstall               # remove the service; the model files in ~/models stay; the drive goes back
 researchzosho model check                   # every pinned file is the one pinned, at its revision; says when one has a newer upload
 researchzosho model use http://192.168.1.20:8080 qwen3.8-27b   # use another model server, now
+researchzosho model install --guard         # the guard model alone on this machine's card, for a library whose model is elsewhere
+researchzosho model upgrade                 # what the service's start does: the embeddings server and the guard beside the model
 ```
 
 `model use` asks the server what it serves and asks the model to reply before it changes anything. The
@@ -3030,6 +3108,23 @@ The embeddings server runs beside the model at the same address, under the model
 in its own group, so neither evicts the other. It goes away after five idle minutes
 (`embed_idle_minutes`; 0 keeps it loaded). `RESEARCHZOSHO_EMBED` is set to the proxy too. Uninstall
 restores both settings.
+
+The guard model runs beside the model as well, under the model name `guard`: Qwen3Guard-Gen-0.6B, a 0.8 GB
+download that takes about 2.2 GB of the card. It reads each page a research run fetches before the model
+does. When it says a page is safe, the model is not asked its two questions about pornography or gore and
+about step-by-step instructions for weapons, explosives, drugs or exploits; any other answer, or none, asks
+them as before. The question about sexual content involving a child is always the model's. `model install`
+adds the guard when the card has room beside the model, and an install from an earlier version gets it at
+the next start of the library's service (on a machine that runs only the model, `model upgrade` or `model
+install` given again). Then it is tried: the guard has to answer in its own form, and the model has to
+answer with the guard loaded beside it; otherwise the guard is taken out again and `model status` says why.
+Work that reads pages keeps the guard loaded while it runs, as it does the model. The library finds
+the guard on its model server by itself, and on the helpers machine, which passes `/guard` on to the model
+server there. `page_guard_drive off` turns it off. Where the model is hosted,
+`model install --guard` sets up the guard alone on this machine's card; a machine with no card gets none.
+On macOS and Windows the guard runs on llama.cpp's own build, as the embeddings model does. Whether the
+pinned build answers in the guard's form there has not been tried yet; where it does not, the install's
+own try takes the guard out again.
 
 A research run, a translation and the night's work keep the models they use loaded for as long as they
 run: once a minute they ask llama-swap for each model's health (`/upstream/<model>/health`), which
@@ -3808,7 +3903,7 @@ do on this computer changes: the pages at `127.0.0.1:4649` work as before.
 ```
 researchzosho connect https://mylibrary.tail1234.ts.net --file token.txt   # the address share printed; a token from reader token
 researchzosho ask how were the gears cut                            # and search, get, read, established, research ask,
-researchzosho research ask "…"                                       #   jobs, status, changes, subjects, questions, map,
+researchzosho research ask "…"                                       #   quick, verify, jobs, status, changes, subjects, questions, map,
 researchzosho connect                                               #   perspectives, inbox: they all go to that library
 researchzosho connect off                                           # back to this computer's own library
 ```
@@ -4163,13 +4258,19 @@ claude mcp add --transport http --scope user librarian http://127.0.0.1:4649/rpc
 gemini mcp add -s user -t http librarian http://127.0.0.1:4649/rpc -H "Authorization: Bearer <token>"
 ```
 
-The tools are: ask, search, get, read, established, submit, research, sharpen, explain, job,
+The tools are: ask, search, get, read, established, submit, research, quick, verify, sharpen, explain, job,
 map, perspectives, frontier, subjects, status and changes. [LIBRARY_PROTOCOL.md](LIBRARY_PROTOCOL.md)
 describes each one. Since 0.7.0 a program also has `library_look` (a video's frames and transcript read for what you
 ask of it), `library_records` (the public records of an address), `library_board` (an employer's own careers board) and
 `library_export` (a report or a dossier saved as a PDF or a Word file),
 and `library_research` takes `goal`, the goal the run serves, which chooses the report's shape and the instruments it
 brings.
+
+`library_quick` answers a question from the web in seconds, as `researchzosho quick` does: every sentence of its
+`answer` was checked against the page it cites, `claims[]` says what was left out and why, and `deeper` is the
+`library_research` call to send when a quick answer is not enough. `library_verify` checks a draft the program wrote
+against the pages it cites, statement by statement, and keeps nothing. Both take `seconds`, the most time that one call
+may take (5 to 300), as `--seconds` does on the command line.
 
 ### Other MCP servers as sources
 

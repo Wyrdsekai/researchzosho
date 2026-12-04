@@ -398,7 +398,8 @@ public final class Updater {
             out.println("researchzosho: " + target + " is in place in " + dir + ", and " + (l.windows() ? POINTER : CURRENT) + " names it");
             prune(l, new HashSet<>(List.of(target, from)), running, out);
             if (!l.windows()) {
-                String note = "updated to " + target + "; " + from + " stays beside it as the way back (researchzosho update back)";
+                String model = modelUpgrade(l, out);   // a machine that serves only the model: its model server brought up to the new version here, since no service start of the library will
+                String note = "updated to " + target + "; " + from + " stays beside it as the way back (researchzosho update back)" + (model.isEmpty() ? "" : "; " + model);
                 String oldImage = Searx.oldImageAtUpdate();   // the search container's image, fetched long ago: its line, with the update's own message
                 return new Outcome(true, have, target, note + (restart ? "; " + restartOnto(target, out) : "; restart the service to run it") + (oldImage.isEmpty() ? "" : "\n" + oldImage));
             }
@@ -421,6 +422,26 @@ public final class Updater {
         String said = !helpers.isEmpty() && !libraryUnitInstalled() ? "no library service is installed here" : restartService(out);
         if (!said.equals(SERVICE_RESTARTED)) { try { Files.deleteIfExists(restartMark()); } catch (IOException ignored) { } }
         return helpers.isEmpty() ? said : said + "; " + String.join("; ", helpers);
+    }
+
+    /**
+     * Where this machine has a model server of this program's and no library service of its own (a machine that serves only the model,
+     * 2026-12-03), the new version's own {@code model upgrade}: what a library's service does at its start (the embeddings server and the
+     * guard model beside the model), which here never comes. Linux and macOS; Windows has its own way of finishing an update, and there
+     * {@code researchzosho model install} given again does it. "" when there is nothing to do; else what it did, in a few words.
+     */
+    static String modelUpgrade(Layout l, PrintStream out) {
+        try {
+            if (l.windows() || !Files.isRegularFile(ModelServer.dir().resolve("config.yaml")) || libraryServiceHere()) return "";
+            int rc = Service.exec(List.of(l.launcher().toString(), "model", "upgrade"), out);
+            return rc == 0 ? "the model server was brought up to it" : "the model server was not brought up to it (exit " + rc + "); researchzosho model upgrade does it";
+        } catch (Exception e) { return "the model server was not brought up to it (" + e.getMessage() + "); researchzosho model upgrade does it"; }
+    }
+
+    /** Whether the library's own service is installed here, by its own file: the systemd user unit on Linux, the launch agent on macOS. */
+    static boolean libraryServiceHere() {
+        Path home = Path.of(System.getProperty("user.home"));
+        return Service.os() == Service.Os.macos ? Files.isRegularFile(home.resolve("Library").resolve("LaunchAgents").resolve(Service.MAC_LABEL + ".plist")) : libraryUnitInstalled();
     }
 
     static final String SERVICE_RESTARTED = "the service restarted";

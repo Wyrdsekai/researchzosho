@@ -42,6 +42,21 @@ final class ReadInTurn {
         return m == null ? null : new Ask(m.get("what").strip(), ChatWords.language(m.get("lang")));
     }
 
+    /**
+     * Whether the ask's words point at a report or a dossier: a report's id, "this", "it", "the report" (this_report, said alone: its English
+     * entry is all optional, so only a whole match counts and the empty words are said apart), or "the dossier on …". Only then is
+     * {@link #UNRESOLVED} the library's answer when nothing could be read; "show me what the library has on tide mills in French" asks
+     * about the world, and is the model's.
+     */
+    static boolean pointsAtAReport(Ask ask) {
+        if (ask == null) return false;
+        String what = ask.what().strip();
+        if (what.isEmpty() || REPORT_ID.matcher(what).find()) return true;
+        if (ChatWords.whole("this_report", what)) return true;
+        Map<String, String> d = ChatWords.ask("dossier.named", what, places());
+        return d != null && d.get("subject") != null;
+    }
+
     /** The reply, or null when the words are not such an ask. */
     static String reply(LibraryStore store, Librarian.Session session, Patrons.Patron patron, String words) throws IOException {
         Ask ask = parse(words);

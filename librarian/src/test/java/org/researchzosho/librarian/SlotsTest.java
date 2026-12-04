@@ -43,10 +43,9 @@ class SlotsTest {
         assertEquals(32768, ModelServer.rowFor(16, 16).ctx()); assertEquals(1, ModelServer.rowFor(16, 16).parallel(), "64k for two did not load on a 16 GB card");
         assertEquals("qwen3.5-9b", ModelServer.rowFor(8, 16).name());
         assertEquals(32768, perConversation(ModelServer.rowFor(8, 16)));
-        assertEquals("gemma-4-e4b", ModelServer.rowFor(4, 16).name());
-        assertEquals(32768, perConversation(ModelServer.rowFor(4, 16)));
-        assertEquals("gemma-4-e2b", ModelServer.rowFor(2, 16).name());
-        assertEquals(16384, perConversation(ModelServer.rowFor(2, 16)), "a 2 GB card holds the 16k it has");
+        // the two smallest rows by their names: which card each is offered to is the measured choice's to say (ModelServerSizesTest)
+        assertEquals(32768, perConversation(ModelServer.baseRow("gemma-4-e4b")));
+        assertEquals(16384, perConversation(ModelServer.baseRow("gemma-4-e2b")), "the smallest holds the 16k it has");
         for (ModelServer.Row r : ModelServer.ROWS) if (!r.name().equals("gemma-4-e2b")) assertTrue(perConversation(r) >= 32768, r.name() + " gives a conversation " + perConversation(r));
     }
 
@@ -75,7 +74,7 @@ class SlotsTest {
         Path dir = ModelServer.dir();
         List<String> restart = List.of("systemctl", "--user", "restart", ModelServer.proxyUnit());
         PrintStream quiet = new PrintStream(new ByteArrayOutputStream(), true);
-        for (Object[] c : new Object[][]{{ModelServer.rowFor(16, 16), 32768, 2}, {ModelServer.rowFor(8, 16), 16384, 1}, {ModelServer.rowFor(4, 16), 16384, 1}}) {
+        for (Object[] c : new Object[][]{{ModelServer.baseRow("gpt-oss-20b"), 32768, 2}, {ModelServer.baseRow("qwen3.5-9b"), 16384, 1}, {ModelServer.baseRow("gemma-4-e4b"), 16384, 1}}) {
             ModelServer.Row now = (ModelServer.Row) c[0], then = earlier(now, (int) c[1], (int) c[2]);
             install(dir, then, "chosen=suggested\n");
             ran.clear();

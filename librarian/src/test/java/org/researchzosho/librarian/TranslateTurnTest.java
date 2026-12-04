@@ -132,7 +132,11 @@ class TranslateTurnTest {
             String shelved = lib.say("translate the saros dial into French");
             assertTrue(shelved.contains("\"saros notes.md\" has 4 units") && shelved.contains("Into French"), shelved);
             // the glossary line, and the list
-            assertTrue(lib.say("render Acme Corp as アクメ社 in Japanese").startsWith("The glossary renders \"Acme Corp\" as \"アクメ社\" in Japanese from now on."));
+            assertTrue(lib.say("always render Acme Corp as アクメ社 in Japanese").startsWith("The glossary renders \"Acme Corp\" as \"アクメ社\" in Japanese from now on."));
+            // without "always" (the phrase notes gave before 2026-12-03) no entry is made, and the line is not lost: no translation ask reads
+            // "render", so it is the model's, which has the glossary among its tools
+            assertEquals(OwnTurnsClaimTest.MODEL, new Librarian(store, OwnTurnsClaimTest.answering(), Librarian.person(), session).say("render Antikythera as アンティキティラ in Japanese"));
+            assertFalse(Glossary.forLanguage(store, "ja").containsKey("Antikythera"));
             assertTrue(lib.say("用語集：Saros → サロス（日本語）").contains("\"Saros\" as \"サロス\""));
             assertTrue(lib.say("show me the glossary").contains("Acme Corp → アクメ社 (Japanese)"));
             assertEquals(Map.of("Acme Corp", "アクメ社", "Saros", "サロス"), Glossary.forLanguage(store, "ja"));
@@ -187,7 +191,14 @@ class TranslateTurnTest {
             assertEquals(4, new Jobs(store, j -> "").active().size(), "no fifth run was filed");
             // the ask without its file is kept; "this file" with the file runs it
             session.att = null;
-            assertTrue(lib.say("translate the missing thing into Korean, quick, checked by kimi").startsWith("Which file?"), "a file attached earlier in the conversation counts as \"this file\", so the ask names a document that is nowhere");
+            // changed on purpose (2026-12-02): a document named that is nowhere, with no file in this conversation and words that point at
+            // none, is no ask the turn can act on: it was answered "Which file?" and kept, so that a question about the world in a
+            // translation's words ("how was the Tale of Genji first translated into English?") got the same and the next file attached
+            // would have been translated for it. Now the line is the model's, and nothing is kept
+            assertNull(TranslateTurn.reply(store, session, Librarian.person(), "translate the missing thing into Korean, quick, checked by kimi"));
+            assertNull(session.translateAsk());
+            // words that point at a file not here yet are the turn's, as before: "Which file?", and the ask kept for the file that comes next
+            assertTrue(lib.say("translate my notes into Korean, quick, checked by kimi").startsWith("Which file?"));
             assertEquals(4, new Jobs(store, j -> "").active().size(), "nothing ran without the file");
             session.att = M.createObjectNode().put("name", f.getFileName().toString()).put("path", f.toString());
             String carried = lib.say("this file\n\nI attached " + f.getFileName() + "; it is on the shelves as nothing-yet.md (saros notes).");

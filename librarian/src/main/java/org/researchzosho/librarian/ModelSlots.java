@@ -35,6 +35,8 @@ public final class ModelSlots {
     /** What one server can carry and what follows from it. {@code slots} is 0 when the server did not answer. */
     public record Plan(int slots, String source, int runs, int readers) {
         public boolean known() { return slots > 0; }
+        /** Whether the server said its slots itself (llama.cpp), not a guess by what answers. */
+        public boolean said() { return slots > 0 && SAYS.equals(source); }
         /** The sentence the status and the installer show. */
         public String describe() {
             String s = runs + (runs == 1 ? " run at a time, " : " runs at a time, ") + readers + (readers == 1 ? " reader each" : " readers each");
@@ -53,6 +55,13 @@ public final class ModelSlots {
         public int runs() { int r = 0; for (Plan p : plans) r += Math.max(1, p.runs()); return r; }
         /** Readers for a run whose server is not known here: the most any server allows, else the usual three. */
         public int readers() { int r = 0; for (Plan p : plans) if (p.known()) r = Math.max(r, p.readers()); return r == 0 ? READERS_MAX : r; }
+        /** What the fleet knows of {@code drive}, its address in any of its forms (with or without /v1); null when it is not one of the fleet's. */
+        public Plan plan(String drive) {
+            String d = base(drive);
+            for (int i = 0; i < drives.size(); i++) if (base(drives.get(i)).equals(d)) return plans.get(i);
+            return null;
+        }
+        private static String base(String drive) { String b = Config.driveBase(drive == null ? "" : drive.strip()); return b == null ? "" : b.replaceAll("/+$", ""); }
         /** Readers for a run on {@code drive}: that server's own share when it is one of the fleet's, else {@link #readers()}. */
         public int readers(String drive) { int i = indexOf(drive); return i < 0 ? readers() : plans.get(i).readers(); }
         /** The drive each worker takes, in order: a drive once per run it carries, so a server with eight slots gets two workers to a one-slot server's one. */
@@ -79,6 +88,9 @@ public final class ModelSlots {
         }
     }
 
+    /** Where a plan's slots come from when the server said them itself. */
+    public static final String SAYS = "llama.cpp says so";
+
     /** The rule, from the slots: up to three readers a run, one run per three slots, at least one of each. */
     public static Plan plan(int slots, String source) {
         if (slots <= 0) return new Plan(0, source, 1, READERS_MAX);
@@ -91,7 +103,7 @@ public final class ModelSlots {
         String base = drive.strip().replaceAll("/+$", "");
         Integer slots = totalSlots(base + "/props");
         if (slots == null && model != null && !model.isBlank()) slots = totalSlots(base + "/upstream/" + URLEncoder.encode(model, StandardCharsets.UTF_8).replace("+", "%20") + "/props");
-        if (slots != null) return plan(slots, "llama.cpp says so");
+        if (slots != null) return plan(slots, SAYS);
         if (answers(base + "/api/tags")) return plan(OLLAMA_GUESS, "a guess for Ollama, which answers one call at a time unless OLLAMA_NUM_PARALLEL says more");
         if (answers(Config.v1(base) + "/models")) return plan(VLLM_GUESS, "a guess for a vLLM-style server");
         return plan(0, "the model server did not answer; the usual numbers until it does");

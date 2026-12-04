@@ -58,6 +58,7 @@ final class ChatCommands {
         String words = line == null ? "" : line.strip();
         if (words.isEmpty()) return null;
         String first = words.split("\\s+", 2)[0], rest = words.length() > first.length() ? words.substring(first.length()).strip() : "";
+        if (QuickTurn.command(first)) return null;   // /quick and /check: the library's own turn in the conversation, kept there (QuickTurn)
         switch (first) {
             case "/help" -> { return rest.isEmpty() ? help(store, front) : Help.lookup(store, rest, Chrome.now()); }
             case "/new" -> { String id = front.open(); return t("A fresh conversation, {0}.", id); }
@@ -101,11 +102,13 @@ final class ChatCommands {
         b.append("- ").append(t("/delete, to delete this conversation, or /delete and an id for another of yours: it says first what goes, and the same with --yes deletes it")).append("\n");
         b.append("- ").append(t("/runs, the research runs this conversation follows")).append("\n");
         b.append("- ").append(t("/reports, every report, newest first; /reports and words, the reports that hold them, each with the passage that matches; --since and a day (2026-11-20, or 7 days) keeps the newer ones")).append("\n");
+        b.append("- ").append(t("/quick and a question, for a quick answer from the web, each statement checked against the page it cites; the Quick answer box beside Send does the same")).append("\n");
+        b.append("- ").append(t("/check with a draft attached or pasted after it, to check each of its statements against the page it cites; the Check this draft button beside Send does the same")).append("\n");
         b.append("- ").append(t("/go and a request, to have what the model starts or saves for it done without the library's question; \"just go\", \"execute now\" or \"no confirmation needed\" as the first or the last sentence of a message does the same, for that message only")).append("\n");
         b.append("- ").append(t("/model, to see the models this chat can talk to; /model and a name switches to one")).append("\n");
         b.append("- ").append(t("/interview and a name, to have the library ask you what it does not know about someone")).append("\n");
         b.append("- ").append(t("/suggest, for what the library suggests you do next")).append("\n");
-        b.append("- ").append(t("\"translate this file into Japanese\" with a file attached, or naming a document on the shelves; \"checked\" in the words for the checked tier; \"using deepseek\" or \"translated by kimi\" names the translator and \"checked by kimi\" or \"have kimi k3 do a thorough check\" the reader, by an entry's name or its model; \"checked by the strongest other model\" lets the library choose; without a word the chat's /model translates; \"with the notes at the end\" numbers what the checks still doubt and lists it at the end of the document, \"no notes\" keeps it to the note beside the translation; \"render Acme Corp as アクメ社 in Japanese\" for the glossary")).append("\n");
+        b.append("- ").append(t("\"translate this file into Japanese\" with a file attached, or naming a document on the shelves; \"checked\" in the words for the checked tier; \"using deepseek\" or \"translated by kimi\" names the translator and \"checked by kimi\" or \"have kimi k3 do a thorough check\" the reader, by an entry's name or its model; \"checked by the strongest other model\" lets the library choose; without a word the chat's /model translates; \"with the notes at the end\" numbers what the checks still doubt and lists it at the end of the document, \"no notes\" keeps it to the note beside the translation; \"always render Acme Corp as アクメ社 in Japanese\" for the glossary")).append("\n");
         b.append("- ").append(t("/sources, the places the library mines; /sources add, remove, restore or show one")).append("\n");
         b.append("- ").append(t("/share, the library reached from outside your home: status, off, --tailscale, --tailnet, --cloudflare")).append("\n");
         b.append("- ").append(t("/explain <id or a term> [--beginner|--familiar|--written]; /perspectives <question>; /established <claim>; /read <id or address> [--in <language>] [--find <words>]")).append("\n");

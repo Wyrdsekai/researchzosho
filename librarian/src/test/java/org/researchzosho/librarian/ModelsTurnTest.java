@@ -245,4 +245,30 @@ class ModelsTurnTest {
         assertEquals(List.of("default", "27b-gpu1", "gemma26"), ModelEntries.onHost("homebox").stream().map(ModelEntries.Entry::name).toList());
         assertEquals("a local server, no key needed", ModelEntries.keyText(ModelEntries.get("gemma26"))); assertEquals("kept", ModelEntries.keyWord(ModelEntries.get("kimi")));
     }
+
+    /**
+     * Work asked for, with a model named for it, is the model's turn however it is worded: a request that named an entry and a host among
+     * "we", "use", "run" and "there" was answered twice with the list of entries, and no run started (the owner's library, 2026-12-02).
+     */
+    @Test
+    void aRequestForWorkThatNamesAModelForItIsNotAQuestionAboutTheModels() throws Exception {
+        fiveEntries();
+        String work = "looking for interesting open-source tools that help small museums catalogue their collections, like inventories, loans and photographs. "
+                + "volunteer-run archives are also ok. would like them grouped by category so we have a clear way to review what is out there.";
+        String with = "use deepseek in openrouter (so hosted) and run for no longer than 1 hour";
+        for (String w : new String[]{work + "   " + with, work + " " + with + " so /model deepseek", (work + " " + with).replace(".", ""),
+                "小さな博物館が所蔵品を目録にするためのオープンソースのツールを探しています。分野ごとにまとめて、全体が見渡せるようにしてください。deepseekをopenrouterで使って、1時間以内で実行して"}) {
+            assertTrue(ModelsTurn.saysMuchElse(w), w);
+            assertFalse(ModelsTurn.about(w), w);
+            assertNull(ModelsTurn.reply(null, null, null, w), "no reply of the library's own: the words go to the model");
+        }
+        // what is all about the models stays the library's own, a remark beside the question too
+        for (String w : new String[]{"I just added a key for openrouter. Is kimi set up now?", "we have kimi and deepseek on openrouter, right? which of them is the default",
+                "J-0309 - woah shouldnt we be using the local - aka qwen 27b model?  why are we using openrouter as the main model", "is deepseek there and does it have a key? we set it up last week I think"}) {
+            assertFalse(ModelsTurn.saysMuchElse(w), w);
+            assertTrue(ModelsTurn.about(w), w);
+        }
+        assertEquals(0, ModelsTurn.elseWords("is kimi set up?")); assertEquals(1, ModelsTurn.elseWords("does deepseek have a key"), "\"does\" is no word of the domain; one such word is far from ten");
+        assertTrue(ModelsTurn.elseWords("grouped by category for a clear review of the whole field") >= 5);
+    }
 }

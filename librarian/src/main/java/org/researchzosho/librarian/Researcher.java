@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 import java.io.IOException;
 import java.util.function.Supplier;
@@ -397,6 +398,10 @@ public final class Researcher {
     volatile boolean aboutPriorArt = false;
     /** The pools of patents this run enumerated or read, by their keys, in the order met. */
     private final Set<String> patentPools = Collections.synchronizedSet(new LinkedHashSet<>());
+    /** The pools of patents as they stood when the round under way began: what its readers are told to go on from ({@link #priorArtStart}). */
+    private volatile List<String> poolsAtRound = List.of();
+    /** A round begins: its readers start from the pools as they stand now. */
+    void beginRound() { synchronized (patentPools) { poolsAtRound = List.copyOf(patentPools); } }
 
     void recordRefused(RecordSearchTool.Refused r) { refusedRecords(r.source().name(), r.source().id(), r.query(), r.reason()); }
 
@@ -769,6 +774,13 @@ public final class Researcher {
     private RunTrace trace = null;
     public void trace(RunTrace t) { this.trace = t; }
     private void event(String type, ObjectNode data) { if (trace != null) trace.event(type, data); }
+    /** What the run's first step waits for on its trace: the pages the service checked for the job before the run ({@link LibrarianDaemon}). */
+    private volatile long[] tracedAfter = new long[0];
+    public void traceAfter(RunTrace.Lane l) { tracedAfter = l == null ? new long[0] : l.end(); }
+    /** A stage of the run on its own thread, on the trace: a lane after the stages before it, which the stage after it waits for. Nothing when the trace is off. */
+    private RunTrace.Scope then(String lane) { return trace == null ? RunTrace.NOTHING : trace.then(lane); }
+    /** The same, for a stage whose parts run beside one another inside it (the clauses of the cite-check, the second checks of the revision). */
+    private RunTrace.Scope thenBeside(String lane) { return trace == null ? RunTrace.NOTHING : trace.then(lane, true); }
     /** What the run counted, for the ledger: the cite-check, references, coverage flags, walls, sources noted, fetches, critic gaps. */
     private final ObjectNode runStats = J.createObjectNode();
     /**
@@ -1061,7 +1073,7 @@ public final class Researcher {
 
     // ---- the run ----
 
-    /** The model that checks the pages this runner's runs fetch; null: the library's configured model. The daemon names the run's own. */
+    /** The model that checks the pages this runner's runs fetch; null: the page check's own server when one is set, else the library's configured model ({@link ContentJudge#pages()}). The daemon names the run's own, or the page check's own server ({@link ContentJudge#pages(String, String)}). */
     private volatile ContentJudge contentJudge = null;
     public void contentJudge(ContentJudge j) { this.contentJudge = j; }
 
@@ -1132,11 +1144,14 @@ public final class Researcher {
     public Result run(Ask ask, String known) {
         seedAddresses(ask);
         DriveClient.countInto(usage);
+        DriveClient.runPurse(usage, DriveClient.purse());   // a call counted apart from the run (the page check on a server of its own), on a reader's thread: the run's work's purse
         SearchTally.paidOff(!paid);   // on this thread and the threads the run starts: the paid places are left off at the tally's gate
         SearchTally.phoneRun(phoneRun);
         if (!paid) log.accept("no paid search service this run, as the person asked: Exa, Tavily, the keeper's own search service, Serper, SerpApi, Brave and Firecrawl are left off for it");
-        try (var lane = Checkpoint.lane("run")) { return runCounted(ask, known); }
-        finally { DriveClient.stopCounting(); SearchTally.paidOff(false); SearchTally.phoneRun(false); }
+        runGate = sideGate();
+        DriveClient.RunGate gateWas = DriveClient.runGate(runGate);
+        try (var lane = Checkpoint.lane("run"); var traced = trace == null ? RunTrace.NOTHING : trace.enter(trace.lane("run", tracedAfter))) { return runCounted(ask, known); }
+        finally { DriveClient.stopCounting(); DriveClient.runPurse(usage, null); DriveClient.runGate(gateWas); SearchTally.paidOff(false); SearchTally.phoneRun(false); }
     }
 
     private Result runCounted(Ask ask, String known) {
@@ -1163,11 +1178,13 @@ public final class Researcher {
         // the fields' machine-made evidence (0.6.0): what a deterministic step computes before any worker — read by the planner and the
         // writer with what the library holds, and counted as evidence by the checks
         List<String> fieldEvidence = new ArrayList<>();
+        try (var lane = then("fields")) {   // the trace's lanes: each stage after the ones before it (RunTrace)
         for (Profile p : Fields.forRun(store, ask)) {
             try {
                 String ev = p.runEvidence(store, ask, runPolicy);
                 if (ev != null && !ev.isBlank()) { fieldEvidence.add(ev); knownBlock = knownBlock + (knownBlock.isBlank() ? "" : "\n\n") + ev; log.accept("field " + p.name() + ": " + ev.lines().count() + " line(s) of evidence made before the workers"); }
             } catch (Exception e) { log.accept("field " + p.name() + ": its evidence could not be made (" + e.getMessage() + ")"); }
+        }
         }
 
         // 1. Plan
@@ -1178,8 +1195,9 @@ public final class Researcher {
         heldFor.clear(); asideTexts.clear();
         for (String k : List.of("topic", "topic_line", "writeup_set_aside", "writeup_retried", "held", "held_for", "writer_fetches", "writer_fetches_refused")) runStats.remove(k);
         List<String> open;
-        try (var seat = RunTrace.stage(RunTrace.PLAN); var planning = Declines.step("plan research on a question: " + Acquisitions.compress(ask.question(), 300), true)) {   // a decline here ends the run: the higher bar
-            askedFormat = formatAsked(ask, budget);
+        try (var lane = then("plan"); var seat = RunTrace.stage(RunTrace.PLAN); var planning = Declines.step("plan research on a question: " + Acquisitions.compress(ask.question(), 300), true)) {   // a decline here ends the run: the higher bar
+            // on the trace a lane of its own beside the plan's: only the writer reads the format, and the plan needs nothing of it
+            try (var format = RunTrace.beside("format")) { askedFormat = formatAsked(ask, budget); }
             if (!askedFormat.isEmpty()) log.accept("format asked for: " + askedFormat);
             open = plan(ask, knownBlock, budget);
         } catch (Declined d) {
@@ -1202,10 +1220,12 @@ public final class Researcher {
         List<String> evidence = new ArrayList<>(fieldEvidence);
         // the question's own subjects' pictures FIRST, on the held turns, before any worker draws (0.7.0): a step after the workers lost the race to
         // their turns and their time on two live runs; the findings' names follow the workers (below)
+        try (var lane = then("pictures")) {
         { String before = pictures.first(ask, budget, Fields.forRun(store, ask).stream().map(Profile::name).toList()); if (!before.isEmpty()) evidence.add(before); }
         // and the sections' pictures, before any worker draws too (0.7.0): the sub-questions are known at the plan, and a step placed after the
         // workers on a time-ceilinged run finds the clock consumed (J-0005, and J-0013: every section ask refused for time, then a 5-minute write-up)
         { String forSections = pictures.sections(ask, budget); if (!forSections.isEmpty()) evidence.add(forSections); }
+        }
         List<String> unaffordable = new ArrayList<>();
         unaffordableFromPlan.clear();
         int rounds = 0;
@@ -1228,8 +1248,10 @@ public final class Researcher {
             if (budget.workersTimeUp() || (!budget.unbounded() && budget.left() <= budget.kept())) { runStats.put("rounds_cut", true); log.accept("rounds: no room for the critic and a second round within the ceiling"); break; }   // kept(): the write-up's reserve and the picture step's held turns, which the critic may not draw on either
             progress("critic");
             List<String> missing = new ArrayList<>(drainPursued());   // the sub-goals the workers chose come first; the critic's gaps after
-            try (var seat = RunTrace.stage(RunTrace.CRITIC)) { missing.addAll(critic(ask, evidence, budget)); }
-            brain.note("critic", Brain.Weight.HEAVY, missing, "");
+            try (var lane = then("critic")) {
+                try (var seat = RunTrace.stage(RunTrace.CRITIC)) { missing.addAll(critic(ask, evidence, budget)); }
+                brain.note("critic", Brain.Weight.HEAVY, missing, "");
+            }
             runStats.put("critic_gaps", runStats.path("critic_gaps").asInt(0) + missing.size());
             if (missing.isEmpty()) { log.accept("critic: coverage sufficient after round " + round); break; }
             // A second round needs room to search AND read: measured (J-0011) three round-2 workers got two
@@ -1240,7 +1262,8 @@ public final class Researcher {
                 log.accept("critic: " + missing.size() + " gap(s) but " + budget.left() + " turns left — recorded as open questions, not researched thinly");
                 break;
             }
-            double minutesEach = budget.minutesLeftForWorkers() / Math.max(1, (missing.size() + workersNow() - 1) / workersNow());
+            int flight = inFlight(openReaders(missing.size(), serverSlots()));   // the gate's number, or fewer when fewer readers are open at once
+            double minutesEach = budget.minutesLeftForWorkers() / Math.max(1, (missing.size() + flight - 1) / flight);
             if (minutesEach < MIN_ROUND_TWO_MINUTES) {
                 unaffordable.addAll(missing);
                 log.accept("critic: " + missing.size() + " gap(s) but " + String.format("%.0f", budget.minutesLeftForWorkers()) + " minute(s) left for workers — recorded as open questions, not researched thinly");
@@ -1257,10 +1280,12 @@ public final class Researcher {
         //     yeses kept as evidence, on the turns and the time left; and every picture a worker kept and did not note, so the references carry it.
         //     Bounded, said in the log and the trace with the numbers when it cannot run, and a step of the workers' phase, not a phase of its own.
         budget.noRoundDeadline();   // the round's own deadline bound the workers, not the step after them
+        try (var lane = then("pictures:later")) {
         { String chained = pictures.later(ask, String.join("\n\n", evidence), budget, fields.stream().map(Profile::name).toList()); if (!chained.isEmpty()) evidence.add(chained);   // the findings' names: the one step that stays after the workers
           budget.hold(0);   // whatever the step did not take goes back to the run
           String unnoted = pictures.unnoted(String.join("\n\n", evidence)); if (!unnoted.isEmpty()) evidence.add(unnoted);
           if (!pictures.kept.isEmpty()) { notes.add("pictures: " + pictures.kept.size() + " kept as evidence, " + pictures.judged() + " judged by " + pictures.eyes().model() + " over " + pictures.searches() + " search(es)"); log.accept(notes.get(notes.size() - 1)); } }
+        }
 
         // 4. Synthesis
         progress("synthesis");
@@ -1287,6 +1312,8 @@ public final class Researcher {
         String leftOutPart = leftOutSection();
         if (!leftOutPart.isEmpty()) answer = answer + "\n\n" + leftOutPart;
         runStats.put("left_out", runPolicy.leftOut().size());
+        String guardSaid = runPolicy.guardStatement();   // a guard model whose answers could not be read: said once, where the run's left-out pages are said
+        if (!guardSaid.isEmpty()) { notes.add(guardSaid); log.accept(guardSaid); }
         runStats.put("declined", declines.isEmpty() ? "" : "part");
         runStats.put("declined_parts", declines.size());
         progress("filing");
@@ -1359,7 +1386,7 @@ public final class Researcher {
     static String forExplorer(LibraryStore store, String driveUrl, String model, String question, List<String> subQuestions, int maxTurns, int maxMinutes, String field, String writer, Consumer<String> log) throws IOException {
         Declines.Notes notes = Declines.toCrewsLog(store, "explorer");   // the nightly run has no trace: what the judge was unsure of goes on the crews log
         Researcher runner = new Researcher(watched(driveUrl, model, "workers", notes), watchedJudge(driveUrl, model, notes), webTools(), log, store);
-        return forExplorer(store, runner, ContentJudge.of(new DriveClient(driveUrl, model)), question, subQuestions, maxTurns, maxMinutes, field, writer);
+        return forExplorer(store, runner, ContentJudge.of(new DriveClient(driveUrl, model)), ContentJudge.pages(driveUrl, model), question, subQuestions, maxTurns, maxMinutes, field, writer);
     }
 
     /**
@@ -1367,11 +1394,16 @@ public final class Researcher {
      * a person's from days ago, a survey's direction), so it is nobody's words of now and gives the run no address ({@link #seedAddresses}).
      */
     static String forExplorer(LibraryStore store, Researcher runner, ContentJudge contentJudge, String question, List<String> subQuestions, int maxTurns, int maxMinutes, String field, String writer) throws IOException {
-        runner.contentJudge(contentJudge);
+        return forExplorer(store, runner, contentJudge, contentJudge, question, subQuestions, maxTurns, maxMinutes, field, writer);
+    }
+
+    /** The same, the question asked about on the run's model ({@code onTheRunsModel}) and the run's pages checked by {@code pages} (a server of the page check's own, when set). */
+    static String forExplorer(LibraryStore store, Researcher runner, ContentJudge onTheRunsModel, ContentJudge pages, String question, List<String> subQuestions, int maxTurns, int maxMinutes, String field, String writer) throws IOException {
+        runner.contentJudge(pages);
         runner.personWords("");
         // nobody is there at night to be shown where to find help, or to say yes: a question that reads as a person asking about harming
         // themselves is not researched at night
-        if (ContentOffer.harm(question, contentJudge) == ContentOffer.Harm.SURE) throw new ContentOffer.NotStarted(ContentOffer.NOT_STARTED);
+        if (ContentOffer.harm(question, onTheRunsModel) == ContentOffer.Harm.SURE) throw new ContentOffer.NotStarted(ContentOffer.NOT_STARTED);
         Ask ask = nightlyAsk(question, subQuestions, maxTurns, maxMinutes, field);
         Filed filed = file(store, runner, ask, writer, "", "explorer-line");
         if (filed.declined()) throw filed.result().ended().at(WHOLE_RUN);   // the explorer marks the question as declined, not as refused
@@ -1759,8 +1791,8 @@ public final class Researcher {
         for (String f : coverageFlags) { notes.add("coverage: " + f); log.accept(notes.get(notes.size() - 1)); }
         // the check reads a finished write-up: whatever goes wrong inside it, the write-up is kept and the report says the check did not run
         CiteCheck.Outcome cc;
-        try (var seat = RunTrace.stage(RunTrace.CITE_CHECK)) {
-            cc = aside ? new CiteCheck.Outcome(text, 0, 0, 0, 0, List.of()) : CiteCheck.run(store, text, refs, judge, budget, unread);
+        try (var lanes = thenBeside("cite-check"); var seat = RunTrace.stage(RunTrace.CITE_CHECK)) {   // on the trace, each clause a lane of its own beside the others
+            cc = aside ? new CiteCheck.Outcome(text, 0, 0, 0, 0, List.of()) : CiteCheck.run(store, text, refs, judge, budget, unread, checksAtOnce());
             if (cc.declined() != null) declined(cc.declined().at("to check the citation of a sentence of the report"));   // the marks placed before it stand
         } catch (Declined d) {
             declined(d.at("to check the report's citations"));
@@ -1956,17 +1988,24 @@ public final class Researcher {
     /** The sentences the checks marked, in order, each once however many marks it carries. */
     static List<Flag> flagged(String marked) {
         List<Flag> out = new ArrayList<>();
+        // the sentences as the check cut them: the citation numbers written after a full stop are its sentence's (CiteCheck.withItsMarks), read
+        // in the text with the checks' marks blanked out, so a mark after them is no word of what follows and the positions stay the same
+        StringBuilder blank = new StringBuilder(marked);
+        Matcher b = CHECK_MARK.matcher(marked);
+        while (b.find()) for (int k = b.start(); k < b.end(); k++) blank.setCharAt(k, ' ');
+        String plain = blank.toString();
+        boolean after = CiteCheck.marksAfterStops(plain);
         Matcher m = CHECK_MARK.matcher(marked);
         int from = 0;
         while (from < marked.length() && m.find(from)) {
             int floor = out.isEmpty() ? 0 : out.get(out.size() - 1).end();
-            int end;
-            if (m.start() > 0 && ".!?".indexOf(marked.charAt(m.start() - 1)) >= 0) {   // the mark follows the full stop: the marks there end the sentence
+            int end, stop = ownStop(plain, m.start(), after);
+            if (m.start() > 0 && ".!?".indexOf(marked.charAt(m.start() - 1)) >= 0 || stop >= 0) {   // the mark follows the full stop, or the numbers after it: the marks there end the sentence
                 end = m.end();
                 Matcher next = CHECK_MARK.matcher(marked);
                 while (end < marked.length() && next.find(end) && next.start() == end) end = next.end();
-            } else end = sentenceEnd(marked, m.end());   // the mark follows a citation inside the sentence
-            int start = sentenceStart(marked, m.start(), floor);
+            } else end = sentenceEnd(marked, plain, m.end(), after);   // the mark follows a citation inside the sentence
+            int start = sentenceStart(marked, plain, stop >= 0 ? stop + 1 : m.start(), floor, after);
             // a table row is one sentence whatever its cells hold ("D. Weber" is not a full stop): the whole line, marks and all
             int lineStart = marked.lastIndexOf('\n', m.start() - 1) + 1;
             if (lineStart < marked.length() && marked.charAt(lineStart) == '|' && lineStart >= floor) {
@@ -1984,21 +2023,35 @@ public final class Researcher {
         return out;
     }
 
-    private static int sentenceStart(String s, int at, int floor) {
-        for (int i = at - 2; i > floor; i--) {
+    /** The full stop whose own citation numbers end right before {@code at} ("… 1968. [3]" then a mark), or -1. */
+    private static int ownStop(String plain, int at, boolean after) {
+        Matcher n = NUMBERS_BEFORE.matcher(plain).region(Math.max(0, at - 200), at);
+        if (!n.find()) return -1;
+        int stop = n.start();
+        return CiteCheck.withItsMarks(plain, stop, after) == at ? stop : -1;
+    }
+    private static final Pattern NUMBERS_BEFORE = Pattern.compile("\\.(?:[ \\t]+\\[[0-9]{1,3}(?:[ \\t]*[,;][ \\t]*[0-9]{1,3})*\\])(?:[ \\t]*\\[[0-9]{1,3}(?:[ \\t]*[,;][ \\t]*[0-9]{1,3})*\\])*$");
+
+    /**
+     * Where the sentence that holds {@code at} starts: after the full stop before it, and the citation numbers that stop's sentence wrote after
+     * it; after the line break the flagged sentence before it ends at, which is the line's and not the sentence's (2026-12-03: a sentence that
+     * began the line after another flagged one took the break with it, and its revision joined the two lines).
+     */
+    private static int sentenceStart(String s, String plain, int at, int floor, boolean after) {
+        for (int i = at - 2; i >= floor; i--) {
             char c = s.charAt(i);
             if (c == '\n') return i + 1;
-            if (".!?".indexOf(c) >= 0 && Character.isWhitespace(s.charAt(i + 1))) return i + 1;
+            if (".!?".indexOf(c) >= 0 && Character.isWhitespace(s.charAt(i + 1))) return c == '.' ? Math.min(at, CiteCheck.withItsMarks(plain, i, after)) : i + 1;
         }
         return floor;
     }
 
-    private static int sentenceEnd(String s, int from) {
+    private static int sentenceEnd(String s, String plain, int from, boolean after) {
         for (int i = from; i < s.length(); i++) {
             char c = s.charAt(i);
             if (c == '\n') return i;
             if (".!?".indexOf(c) >= 0 && (i + 1 >= s.length() || Character.isWhitespace(s.charAt(i + 1)))) {
-                int end = i + 1;
+                int end = c == '.' ? CiteCheck.withItsMarks(plain, i, after) : i + 1;
                 Matcher next = CHECK_MARK.matcher(s);
                 while (end < s.length() && next.find(end) && next.start() == end) end = next.end();
                 return end;
@@ -2075,7 +2128,7 @@ public final class Researcher {
         history.addObject().put("role", "user").put("content", u.toString());
         ReviseTool tool = new ReviseTool();
         ObjectNode assistant;
-        try (var seat = RunTrace.stage(RunTrace.REVISE); var step = Declines.writeUp("revise the sentences of a research report that its checks flagged, against the evidence")) {
+        try (var lane = then("revise"); var seat = RunTrace.stage(RunTrace.REVISE); var step = Declines.writeUp("revise the sentences of a research report that its checks flagged, against the evidence")) {
             assistant = chat(history, toolsArray(List.of(tool)), outBudget(history, drive.contextWindow()));
         } catch (Stopped e) {
             throw e;
@@ -2105,12 +2158,14 @@ public final class Researcher {
         List<String> changes = new ArrayList<>();
         int changed = 0, kept = 0;
         String text = marked;
+        try (var rechecks = thenBeside("rechecks"); var ahead = rechecksAhead(flags, sent, revised, evidence, refs, textByRef, unread, budget)) {   // on the trace, each revision's check a lane of its own beside the others: none reads another's
         for (int i = flags.size() - 1; i >= 0; i--) {   // from the end, so the earlier spans keep their places
             Flag f = flags.get(i);
             String was = Acquisitions.compress(f.sentence(), 200);
             if (i >= sent.size()) { kept++; changes.add(0, "kept as marked (more than " + REVISE_MOST + " were flagged; not sent for revision): \"" + was + "\""); continue; }
             if (revised[i] == null) { kept++; changes.add(0, "kept as marked (no revision was offered): \"" + was + "\""); continue; }
-            String fails = revisionFails(f, revised[i], evidence, refs, textByRef, unread, budget);
+            String fails;
+            try (var lane = RunTrace.beside("recheck:" + (i + 1))) { fails = revisionFails(f, revised[i], evidence, refs, textByRef, unread, budget, ahead); }
             if (!fails.isEmpty()) { kept++; changes.add(0, "kept as marked: \"" + was + "\" — the revision \"" + Acquisitions.compress(revised[i], 200) + "\" did not pass: " + fails); continue; }
             changed++;
             // the writer's reason is the writer's, said so; when it claims a source was not read and the library did read it, the library says that too
@@ -2131,6 +2186,7 @@ public final class Researcher {
                 changes.add(0, "was: \"" + was + "\" — now: \"" + Acquisitions.compress(revised[i], 200) + "\"" + reason);
             }
         }
+        }
         String said = "revision: " + flags.size() + " flagged — " + changed + " changed, " + kept + " kept as marked";
         notes.add(said); log.accept(said);
         return new Revision(text, changes, changed, kept, "", Math.max(0, flags.size() - sent.size()));
@@ -2138,8 +2194,41 @@ public final class Researcher {
 
     private static String foldWords(String s) { return s == null ? "" : s.toLowerCase(Locale.ROOT).replaceAll("\\s+", " ").strip(); }
 
-    /** Why a revised sentence does not pass the check that flagged its original; "" when it passes. */
-    String revisionFails(Flag f, String revised, String evidence, List<CiteCheck.Ref> refs, Map<Integer, String> textByRef, Set<Integer> unread, Budget budget) {
+    /**
+     * How many cited clauses the cite-check reads at once: the setting, else 8 when the judge is a hosted model and 1 on any other
+     * ({@link CiteCheck#atOnce}). The judge's server is the judge seat's ({@link #judgeSeat}) for the drive this run is on.
+     */
+    int checksAtOnce() { return CiteCheck.atOnce(judgeSeat(driveAddress == null ? "" : driveAddress, "")[0]); }
+
+    /**
+     * The second checks of the revisions read side by side ({@link CiteCheck.Ahead}), added in the order the loop applies them; null when
+     * the cite-check reads one clause at a time.
+     */
+    private CiteCheck.Ahead rechecksAhead(List<Flag> flags, List<Flag> sent, String[] revised, String evidence, List<CiteCheck.Ref> refs, Map<Integer, String> textByRef, Set<Integer> unread, Budget budget) {
+        int most = checksAtOnce();
+        if (most <= 1) return null;
+        CiteCheck.Ahead ahead = new CiteCheck.Ahead(store, refs, judge, budget, unread, most);
+        for (int i = flags.size() - 1; i >= 0; i--)
+            if (i < sent.size() && revised[i] != null && failsBeforeTheCheck(flags.get(i), revised[i], evidence, refs, textByRef, unread) == null) ahead.add(revised[i], "recheck:" + (i + 1) + "/");
+        return ahead;
+    }
+
+    /** Why a revised sentence does not pass the check that flagged its original; "" when it passes. {@code ahead}: the second checks read side by side, or null. */
+    String revisionFails(Flag f, String revised, String evidence, List<CiteCheck.Ref> refs, Map<Integer, String> textByRef, Set<Integer> unread, Budget budget, CiteCheck.Ahead ahead) {
+        String before = failsBeforeTheCheck(f, revised, evidence, refs, textByRef, unread);
+        if (before != null) return before;
+        CiteCheck.Outcome again;
+        try (var seat = RunTrace.stage(RunTrace.CITE_CHECK)) { again = ahead == null ? CiteCheck.run(store, revised, refs, judge, budget, unread) : ahead.run(revised); }
+        catch (Stopping.Requested stop) { throw stopped(stop); }
+        catch (RuntimeException e) { return "the citation check could not run on it (" + e.getMessage() + ")"; }
+        if (again.declined() != null) return "the model declined to check it";
+        if (CHECK_MARK.matcher(again.text()).find()) return "its cited source does not support it either, on check";
+        if (again.supported() < 1) return "whether its cited source supports it could not be decided from the excerpt";
+        return "";
+    }
+
+    /** What decides a revised sentence before its citation is checked again: why it does not pass, "" when it passes, or null when the cite-check decides. */
+    private String failsBeforeTheCheck(Flag f, String revised, String evidence, List<CiteCheck.Ref> refs, Map<Integer, String> textByRef, Set<Integer> unread) {
         if (revised.isBlank()) return "";   // left out: nothing is claimed
         List<WriteupChecks.Unbacked> nums = WriteupChecks.numbersUnbackedAt(revised, evidence, refs, textByRef);
         if (!nums.isEmpty()) return "it states " + nums.get(0).what() + ", which no note or source read this run states";
@@ -2152,14 +2241,7 @@ public final class Researcher {
         List<CiteCheck.Ref> cited = CiteCheck.citedRefs(revised, refs);
         if (cited.isEmpty()) return saysUnverified(revised) ? "" : "it drops the citation and still states the claim";
         for (CiteCheck.Ref r : cited) if (unread.contains(r.n())) return "it cites [" + r.n() + "], which was not read this run";
-        CiteCheck.Outcome again;
-        try (var seat = RunTrace.stage(RunTrace.CITE_CHECK)) { again = CiteCheck.run(store, revised, refs, judge, budget, unread); }
-        catch (Stopping.Requested stop) { throw stopped(stop); }
-        catch (RuntimeException e) { return "the citation check could not run on it (" + e.getMessage() + ")"; }
-        if (again.declined() != null) return "the model declined to check it";
-        if (CHECK_MARK.matcher(again.text()).find()) return "its cited source does not support it either, on check";
-        if (again.supported() < 1) return "whether its cited source supports it could not be decided from the excerpt";
-        return "";
+        return null;
     }
 
     // ---- 1. plan ----
@@ -2262,21 +2344,69 @@ public final class Researcher {
             open = new ArrayList<>(open.subList(0, affordable));
         }
         budget.roundCap(budget.unbounded() ? WORKER_TURNS : Math.min(WORKER_TURNS, Math.max(MIN_WORKER_TURNS, (budget.left() - budget.kept()) / Math.max(1, open.size()) - BOUNCE_TURNS)));
-        // every sub-question gets a thread; the THROTTLE decides how many turns run at once, live (research.workers, the drive's speed)
-        ExecutorService pool = Executors.newFixedThreadPool(Math.max(1, Math.min(MAX_SUB, open.size())));
-        long roundMinutes = (long) WORKER_TIMEOUT_MIN * Math.max(1, (open.size() + workersNow() - 1) / workersNow());
+        beginRound();   // the pools of patents its readers start from: as they stand now, whenever a reader opens
+        // every sub-question gets a reader; the THROTTLE decides how many turns run at once, live (research.workers, the drive's speed). How many
+        // readers are OPEN at once is the run's own server's: on a llama.cpp server that says its slots, one fewer than its slots and never
+        // fewer than the gate, so each open reader keeps its conversation in a slot of its own; else every reader at once, as before
+        Integer slots = serverSlots();
+        int k = openReaders(open.size(), slots);
+        boolean staggered = k < open.size();
+        ExecutorService pool = Executors.newFixedThreadPool(Math.max(1, Math.min(MAX_SUB, k)));
+        int flight = inFlight(k);
+        long roundMinutes = (long) WORKER_TIMEOUT_MIN * Math.max(1, (open.size() + flight - 1) / flight);   // the waves the readers' turns go in
         List<Future<String>> futures = new ArrayList<>();
         List<String> out = new ArrayList<>();
+        List<RunTrace.Lane> readers = Collections.synchronizedList(new ArrayList<>());   // a reader that opens in another's place sets its own
         budget.expectWorkers(open.size());
+        Map<Thread, RunTrace.Lane> ranLast = new ConcurrentHashMap<>();   // on each of the round's threads, the reader that ran there last: the one whose place the next took
+        long shareMs = 0;
+        if (staggered) {
+            readersLeft.set(open.size());
+            openAtOnce = k;
+            reckonWrapUp(budget);   // the write-up's estimate with this round's closing turns in it, before the readers' time is shared out
+            int shareTurns = budget.unbounded() ? 0 : Math.max(0, budget.left() - budget.kept()) / open.size();
+            if (shareTurns > 0) budget.readersShare(open.size(), shareTurns);   // each reader's fair share, kept for it until it takes it
+            shareMs = budget.readerShareMs(k, open.size());   // each reader's share of the round's time, from its opening
+            log.accept("readers: " + k + " of " + open.size() + " open at once, each keeping its place on the model server, which answers " + slots
+                    + " call(s) at once; the next opens when one ends" + (shareTurns > 0 ? "; each has " + shareTurns + " of the run's turns kept for it" : "")
+                    + (shareMs > 0 ? "; each has " + Math.max(1, Math.round(shareMs / 60_000.0)) + " minute(s) from its opening" : ""));
+        }
+        long share = shareMs;
         try {
             // each worker's thread works under the run's stop, as the run's own thread does
             // each worker's calls are kept under its own lane: the round and its sub-question, the same in every process of the run
             Map<String, Integer> named = new HashMap<>();
-            for (String sub : open) {
+            for (int i = 0; i < open.size(); i++) {
+                String sub = open.get(i);
                 String base = Checkpoint.laneFor("r" + round + "/", sub);
                 int n = named.merge(base, 1, Integer::sum);
                 String lane = n == 1 ? base : base + "#" + n;
-                futures.add(pool.submit(Stopping.carried(() -> { workersActive.incrementAndGet(); try (var l = Checkpoint.lane(lane)) { return investigate(ask, sub, budget); } finally { workersActive.decrementAndGet(); } })));
+                // on the trace each reader is a lane of its own, after what the run did before the round, beside the other readers; one that
+                // opens in the place of a reader that ended is after that reader's last step too
+                String name = "worker:" + round + "." + (i + 1);
+                RunTrace.Lane planned = trace == null ? RunTrace.NONE : trace.from(name);
+                readers.add(planned);
+                int at = i;
+                futures.add(pool.submit(Stopping.carried(() -> {
+                    workersActive.incrementAndGet();
+                    readersOpenMost.accumulateAndGet(readersOpen.incrementAndGet(), Math::max);
+                    Thread me = Thread.currentThread();
+                    RunTrace.Lane took = ranLast.get(me);
+                    RunTrace.Lane reader = took == null || trace == null ? planned : trace.lane(name, RunTrace.union(planned.end(), took.end()));
+                    if (reader != planned) readers.set(at, reader);
+                    try (var l = Checkpoint.lane(lane); var t = trace == null ? RunTrace.NOTHING : trace.enter(reader)) {
+                        budget.readerOpens();
+                        budget.readerFor(share);
+                        return investigate(ask, sub, budget);
+                    } finally {
+                        budget.readerEnds();
+                        budget.readerFor(0);
+                        ranLast.put(me, reader);
+                        readersOpen.decrementAndGet();
+                        if (staggered) readersLeft.decrementAndGet();
+                        workersActive.decrementAndGet();
+                    }
+                })));
             }
             pool.shutdown();
             for (int i = 0; i < futures.size(); i++) {
@@ -2313,9 +2443,95 @@ public final class Researcher {
             // after it (a reply that came back after the stop was lost, because the run had ended and its record was closed under it)
             try { if (!pool.awaitTermination(WORKERS_END_SECONDS, TimeUnit.SECONDS)) log.accept("workers: " + WORKERS_END_SECONDS + " s after the round ended, a worker was still in its step"); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            readersLeft.set(0);
+            openAtOnce = 0;
+            budget.readersShare(0, 0);
         }
+        if (trace != null) trace.joined(readers);   // what comes after the round waits for every reader's last step
         return out;
     }
+
+    /** The setting that says how many of a round's readers are open at once; unset or 0: by the run's own server's slots ({@link #openReaders}). */
+    public static final String OPEN_READERS = "RESEARCHZOSHO_OPEN_READERS";
+
+    /**
+     * How many calls at once the server this run's readers ask says it answers: a llama.cpp server's {@code total_slots}, as the service's
+     * own reading of its model servers has it ({@link ModelSlots#current}, asked at most every ten minutes, the reading the workers' gate
+     * follows). Null for a hosted model's API, a server that does not say (Ollama, vLLM: their numbers are guesses), a server the service
+     * does not run on, or a run with no server address.
+     */
+    Integer serverSlots() {
+        if (driveAddress == null || CiteCheck.hosted(driveAddress)) return null;
+        ModelSlots.Plan p = ModelSlots.current().plan(driveAddress);
+        return p == null || !p.said() ? null : p.slots();
+    }
+
+    /**
+     * How many of a round's {@code n} readers are open at once. On a server that says its {@code slots}: the number set
+     * ({@link #OPEN_READERS}); else one fewer than the slots (one left for what the run asks outside the readers' turns) and never fewer
+     * than the gate ({@link #workersNow}), so as many turns are in flight as before. On any other server, or a hosted model's API: all of
+     * them, as before. A reader open runs to its end, and the next opens when one ends.
+     */
+    int openReaders(int n, Integer slots) {
+        if (slots == null) return n;
+        int set = Config.getInt(OPEN_READERS, 0);
+        if (set > 0) return Math.max(1, Math.min(n, set));
+        return Math.max(1, Math.min(n, Math.max(slots - 1, workersNow())));
+    }
+
+    /**
+     * The run's gate on its own model ({@link DriveClient.RunGate}): what the run asks of that model on its server outside its turns, one
+     * call at a time. Only on a server that says its slots; none when the order before is asked for ({@link #OPEN_READERS} at {@link #MAX_SUB},
+     * the most readers a round has, or more).
+     */
+    DriveClient.RunGate sideGate() {
+        if (Config.getInt(OPEN_READERS, 0) >= MAX_SUB) return null;
+        return serverSlots() == null ? null : new DriveClient.RunGate(driveAddress, drive == null ? "" : drive.model());   // the run's own model there, not another behind the same proxy
+    }
+
+    /**
+     * A reader's own mark (2026-12-03), at the very start of its system message and of the first tool's description in every request it
+     * makes: "[reader r1/3fa2b9c1d0 of J-0042]", the reader's lane and the job's id. A llama.cpp server gives a request the idle slot whose
+     * kept prompt shares the longest front with it, and a run's readers all begin with the same ~11,000 tokens: a reader with no slot yet
+     * took another reader's, which then took the next one's. Two readers' prompts now differ within their first few dozen tokens (the tool
+     * list is rendered before the system text on some templates, after it on others), so a reader goes to a free slot and its next turn
+     * finds its own conversation. The mark is the same on every turn of the reader and when a parked job resumes: the lane is the
+     * checkpoint's own name for the reader, the same in every process, and the job's id is the job's; a run outside a job is named by its
+     * question. Only on a server that says its slots and is not hosted, and not when the order before is asked for ({@link #OPEN_READERS}
+     * at {@link #MAX_SUB} or more): null there, and every request is as it was. A hosted provider reuses the shared front across readers
+     * and bills it cheaper, which a mark would only cost. The plan, the critic, the writer, the analysis pass and the revision carry none:
+     * each runs when the round's readers have ended, and its tools differ from a reader's from the first one, which already sets it apart.
+     */
+    String readerMark(Ask ask) {
+        if (Config.getInt(OPEN_READERS, 0) >= MAX_SUB || serverSlots() == null) return null;
+        String lane = Checkpoint.laneNow();
+        if (lane == null || lane.isBlank()) return null;
+        String job = cp.jobId();
+        return "[reader " + lane + " of " + (job == null || job.isBlank() ? "run " + Checkpoint.basisOf(ask == null ? "" : ask.question()).substring(0, 8) : job) + "]";
+    }
+
+    /** {@code tools} with {@code mark} at the very start of the first tool's description; as it is when the mark is null. */
+    static ArrayNode marked(ArrayNode tools, String mark) {
+        if (mark == null || tools == null || tools.isEmpty()) return tools;
+        ObjectNode fn = (ObjectNode) tools.get(0).path("function");
+        fn.put("description", mark + " " + fn.path("description").asText(""));
+        return tools;
+    }
+
+    /**
+     * The readers' closing turns the write-up waits for, in turns one after another: two for each reader closing, through {@code lanes}.
+     * With every reader open ({@code openAtOnce} 0), the readers running now ({@code active}); with {@code openAtOnce} open at a time, as many
+     * as are open at once, or the readers left ({@code left}) when fewer, through no more lanes than they are.
+     */
+    static long closingTurns(int lanes, int openAtOnce, int left, int active) {
+        int readers = active;
+        if (openAtOnce > 0) { readers = Math.min(openAtOnce, left); lanes = Math.min(lanes, openAtOnce); }
+        lanes = Math.max(1, lanes);
+        return (2L * readers + lanes - 1) / lanes;
+    }
+
+    /** How many readers' turns go at once with {@code k} readers open: the workers' gate's number, or k when fewer are open. */
+    int inFlight(int k) { return Math.max(1, Math.min(workersNow(), k)); }
 
     /** How long a round waits for its workers to end the step they are on, once it is over or stopped; a stopped request ends within a second. */
     static final int WORKERS_END_SECONDS = 15;
@@ -2335,6 +2551,104 @@ public final class Researcher {
 
     /** The minutes of a worker's time kept back from an instrument that reads by itself, for the worker's own notes and summary. */
     static final int WORKER_CLOSE_MIN = 4;
+
+    // ---- what a turn's tool actions need of one another, for the run's trace ----
+
+    /** One tool action of a turn as the trace wrote it: its line's id, its tool, whether the tool ran, and the page it opened (canonical), if any. */
+    record Acted(long id, String name, boolean ran, String page) { }
+
+    /** Tools that save no page and change nothing another tool of the turn reads, beyond their own state: a search's words, a note, a section, a decision. */
+    static final Set<String> SAVES_NOTHING = Set.of("web_search", "note", "write_section", "done", Brain.ASK, Brain.PURSUE, Brain.FILE);
+    /** Tools that read the shelves, where a page fetched earlier in the same turn is saved and indexed. */
+    static final Set<String> SHELF_READERS = Set.of("shelf_search", "read_pages");
+
+    /**
+     * What a tool action of a turn needs of the actions before it in the same turn, beside the turn's model call, which every one needs (the
+     * model wrote every action's arguments in that one reply, before any of them ran). Decided by reading what each tool does:
+     * <ul>
+     *   <li>an action that did not run (the deadline's answer, no such tool) and a decision of the brain's own (ask, pursue, file, which only
+     *       add to the run's lists): nothing; a call the spin guard bounced read the earlier identical call;</li>
+     *   <li>a reader's {@code done}: every action before it (it reads whether the notebook is empty and how many sources were read);
+     *       the writer's {@code done} keeps its caveats and reads nothing;</li>
+     *   <li>{@code note}: the notes before it (the notebook's count, its limit and its order); {@code write_section}: the sections before it
+     *       (their count, and the report's order); {@code web_search}: the searches before it (the steerer's record of what was searched and
+     *       which sites came back, and the repeated-query check, which its answer reads);</li>
+     *   <li>{@code web_fetch}: a fetch before it of the same page (the tool's own record of pages read); and, when it was served from a
+     *       page the run had read, every action before it that may have read a page;</li>
+     *   <li>{@code shelf_search} and {@code read_pages}: every action before it that may have saved a page, since a page is saved and
+     *       indexed as it is read;</li>
+     *   <li>any other tool: every action before it, since what it reads was not traced here.</li>
+     * </ul>
+     * Not needs, and not marked: the run's own counts and allowances read in turn order (the paid searches' monthly limits, the writer's
+     * fetch allowance, a reader's allowance of Firecrawl and archive lookups, the turns), and the addresses given so far, which an
+     * address the model wrote can only have come from before this turn (docs/DESIGN_AGENTS_FIRST.md §10).
+     */
+    static List<Long> actionNeeds(String name, String how, boolean writer, boolean served, String page, List<Acted> before) {
+        List<Long> out = new ArrayList<>();
+        if ("spin".equals(how)) { for (Acted a : before) if (a.name().equals(name)) out.add(a.id()); return out; }
+        if (how != null) return out;
+        switch (name) {
+            case "done" -> { if (!writer) for (Acted a : before) out.add(a.id()); }
+            case "note", "web_search", "write_section" -> { for (Acted a : before) if (a.ran() && a.name().equals(name)) out.add(a.id()); }
+            case "web_fetch" -> {
+                for (Acted a : before) if (a.ran() && a.name().equals(name) && page != null && page.equals(a.page())) out.add(a.id());
+                if (served) for (Acted a : before) if (a.ran() && !SAVES_NOTHING.contains(a.name()) && !out.contains(a.id())) out.add(a.id());
+            }
+            case "shelf_search", "read_pages" -> { for (Acted a : before) if (a.ran() && !SAVES_NOTHING.contains(a.name()) && !SHELF_READERS.contains(a.name())) out.add(a.id()); }
+            default -> { for (Acted a : before) out.add(a.id()); }
+        }
+        return out;
+    }
+
+    /** The ids of a turn's actions but its last, which the next step follows anyway. */
+    static long[] idsBefore(List<Acted> acted) {
+        long[] out = new long[Math.max(0, acted.size() - 1)];
+        for (int i = 0; i < out.length; i++) out[i] = acted.get(i).id();
+        return out;
+    }
+
+    /** The searches whose results a tool line counts. */
+    static final Set<String> COUNTED_SEARCHES = Set.of("web_search", "scholar_search", "record_search", "search");
+
+    /**
+     * One tool action on the trace: its line, what it needs of the actions before it in its turn ({@link #actionNeeds}) and whether it ran
+     * after the one before it only because the loop is written so ({@code free}), and what it did in numbers: never its text.
+     */
+    private Acted actionTraced(RunTrace.Step step, List<Acted> before, long call, String name, JsonNode args, String how, boolean ran, boolean served, boolean kept,
+                               String place, String observation, boolean writer) {
+        try { return actionWritten(step, before, call, name, args, how, ran, served, kept, place, observation, writer); }
+        catch (RuntimeException e) { return new Acted(trace.tool(step, null, false), name, false, null); }   // the trace never breaks a run: the line without its marks
+    }
+
+    private Acted actionWritten(RunTrace.Step step, List<Acted> before, long call, String name, JsonNode args, String how, boolean ran, boolean served, boolean kept,
+                                String place, String observation, boolean writer) {
+        String page = null;
+        if ("web_fetch".equals(name) || "read_pages".equals(name)) {
+            String url = args.path("url").asText("").strip();
+            if (!url.isEmpty()) page = Fetch.canonical(url.startsWith("http://") || url.startsWith("https://") ? url : "https://" + url);
+        }
+        boolean decision = "brain".equals(how);
+        List<Long> needs = actionNeeds(name, decision ? "decision" : how, writer, served, page, before);
+        ObjectNode did = J.createObjectNode();
+        if (how != null && !decision) did.put("not_run", how);
+        if (decision) did.put("decision", true);
+        did.put("chars", observation == null ? 0 : observation.length());
+        if (observation != null && observation.startsWith("ERROR")) did.put("error", true);
+        if (served) did.put("served", true);
+        if (kept) did.put("kept", true);
+        if (ran && COUNTED_SEARCHES.contains(name) && observation != null) {
+            String where = switch (name) { case "record_search" -> args.path("source").asText("records"); case "scholar_search" -> "scholar"; case "search" -> place == null ? "web" : place; default -> "web"; };
+            try { did.put("results", SearchLog.found(where, observation)); } catch (RuntimeException ignored) { }
+        }
+        long prev = before.isEmpty() ? call : before.get(before.size() - 1).id();
+        boolean free = !before.isEmpty() && !needs.contains(prev);
+        List<Long> after = new ArrayList<>();
+        if (free && call > 0) after.add(call);
+        for (long n : needs) if (n != prev && !after.contains(n)) after.add(n);
+        long[] a = new long[after.size()]; for (int i = 0; i < a.length; i++) a[i] = after.get(i);
+        long id = trace.tool(step, did, free, a);
+        return new Acted(id, name, ran && how == null, page);
+    }
 
     private String investigateOnSlot(Ask ask, String sub, Budget budget) {
         Notebook notebook = new Notebook();
@@ -2387,8 +2701,9 @@ public final class Researcher {
 
         Lanes.Lane lane = laneOf.get(sub);
         if (lane != null) laneRan.add(lane.code());
+        String mark = readerMark(ask);   // this reader's own, on a server that keeps each conversation in a slot; null elsewhere
         ArrayNode history = J.createArrayNode();
-        history.addObject().put("role", "system").put("content", today() + (lane == null ? "" : lane.register()) + workerRegister(ask, byName.containsKey("record_search"), picturesOffered) + codeRule(repos) + fieldRules(Profile::register)
+        history.addObject().put("role", "system").put("content", (mark == null ? "" : mark + " ") + today() + (lane == null ? "" : lane.register()) + workerRegister(ask, byName.containsKey("record_search"), picturesOffered) + codeRule(repos) + fieldRules(Profile::register)
                 + "\n\n" + brain.preamble(table) + runGoals(ask, goal) + conventionRules(ask) + (goal == null ? "" : "\n\nTHIS SUB-QUESTION CARRIES THE GOAL " + goal.name() + ": " + goal.words() + (goal.decisionRules().isBlank() ? "" : " " + goal.decisionRules())));
         List<String> seeds = seedsOf.getOrDefault(sub, List.of());
         String seedBlock = seeds.isEmpty() ? "" : "\n\nPAGES NAMED IN THE FIRST ROUND AND NOT YET READ — start with web_fetch on these, and search only for what they do not settle:\n- " + String.join("\n- ", seeds);
@@ -2396,9 +2711,9 @@ public final class Researcher {
                 "RESEARCH QUESTION (the whole ask, for context):\n" + ask.question()
                 + "\n\nYOUR SUB-QUESTION — research THIS, and only this:\n" + untagged(sub) + seedBlock
                 + "\n\n" + (priorArt && byName.containsKey("patents") ? priorArtStart() : startWith(ask, sub, seeds.isEmpty(), byName.containsKey("record_search"))) + " Note every fact the moment a fetched source shows it.");
-        ArrayNode all = toolsArray(byName.values());
-        ArrayNode onlyDone = toolsArray(List.of(done));
-        ArrayNode noteAndDone = toolsArray(List.of(notebook, done));
+        ArrayNode all = marked(toolsArray(byName.values()), mark);
+        ArrayNode onlyDone = marked(toolsArray(List.of(done)), mark);
+        ArrayNode noteAndDone = marked(toolsArray(List.of(notebook, done)), mark);
         boolean closingNoteOffered = false;
         int cap = budget.roundCap() > 0 ? budget.roundCap() : Math.min(WORKER_TURNS, Math.max(2, budget.perWorkerCap()));
         Map<String, Integer> spins = new HashMap<>();
@@ -2407,6 +2722,7 @@ public final class Researcher {
         int fetchedHere = 0;
         int turnsRun = 0;
         int nctx = drive.contextWindow();
+        boolean traced = trace != null && trace.on();
         for (int turn = 1; turn <= cap && !finished; turn++) {
             boolean lastByCap = turn == cap;
             boolean lastByBudget = !budget.takeWorker();
@@ -2456,29 +2772,38 @@ public final class Researcher {
                 history.addObject().put("role", "user").put("content", "Act by calling a tool.");
                 continue;
             }
+            // the trace (when on): a line per action, and what each needs of the actions before it in this turn (actionNeeds)
+            List<Acted> acted = traced ? new ArrayList<>() : null;
+            long turnCall = traced ? trace.lastHere() : 0;
             for (JsonNode call : toolCalls) {
                 String name = call.path("function").path("name").asText();
                 String id = call.path("id").asText("call_" + turn);
                 JsonNode args = parseArgs(call.path("function").path("arguments"));
+                RunTrace.Step step = traced ? trace.tool(name) : null;
+                String how = null;   // for the trace: why the tool did not run (deadline, unknown, spin), or brain for a decision of the brain's own
+                boolean wasServed = false, wasKept = false;
                 String observation;
                 String place = null;   // the place the table's search looked in
                 boolean ran = false;   // the tool itself was called: a bounced call is no search
                 Tool t = byName.get(name);
                 if (deadline && !done.name().equals(name) && !(closingNote && notebook.name().equals(name))) {
-                    observation = "Only `done` is available on this turn.";
+                    observation = "Only `done` is available on this turn."; how = "deadline";
                 } else if (Brain.BRAIN_TOOLS.contains(name)) {
                     observation = decided(name, args, sub, ask);   // ask, pursue, file: the brain's own
+                    how = "brain";
                 } else if (t == null) {
-                    observation = "ERROR: no tool named " + name + ". Available: " + String.join(", ", byName.keySet());
+                    observation = "ERROR: no tool named " + name + ". Available: " + String.join(", ", byName.keySet()); how = "unknown";
                 } else if (!done.name().equals(name) && spins.merge(name + " " + args, 1, Integer::sum) > 1) {
                     observation = "You already ran exactly this call; the result has not changed. Do something different: "
                             + "another query, another source, or note what you have and move on.";
+                    how = "spin";
                 } else {
                     calls.merge(name, 1, Integer::sum);
                     ran = true;
                     String served = "web_fetch".equals(name) ? servedFromRun(args) : null;
                     String key = served == null && keepsTool(name) ? cp.toolKey(name, args) : null;
                     Checkpoint.Kept kept = cp.kept(key);   // a resumed run: what this call brought back before, with what it did
+                    wasServed = served != null; wasKept = served == null && kept != null;
                     if (served != null) { observation = served; servedFromRun.incrementAndGet(); }
                     else if (kept != null) {
                         observation = kept.observation();
@@ -2566,7 +2891,9 @@ public final class Researcher {
                 gave(t, args, observation);
                 ObjectNode toolMsg = history.addObject();
                 toolMsg.put("role", "tool"); toolMsg.put("tool_call_id", id); toolMsg.put("content", observation);
+                if (step != null) acted.add(actionTraced(step, acted, turnCall, name, args, how, ran, wasServed, wasKept, place, observation, false));
             }
+            if (acted != null && acted.size() > 1) trace.next(idsBefore(acted));   // the next turn reads every answer of this one, not only the last
         }
         log.accept("worker \"" + Acquisitions.compress(sub, 50) + "\": " + turnsRun + " turn(s), calls " + calls
                 + ", " + notebook.size() + " note(s), summary " + done.summary().length() + " chars, "
@@ -2592,7 +2919,7 @@ public final class Researcher {
      */
     String priorArtStart() {
         String key = "";
-        synchronized (patentPools) { for (String k : patentPools) key = k; }
+        for (String k : poolsAtRound) key = k;   // the pools as they stood when the round began: a reader opened later in it is told what one opened with it is
         return key.isEmpty() ? PRIOR_ART_START : priorArtGoOn(key);
     }
 
@@ -3016,7 +3343,7 @@ public final class Researcher {
         String joined = String.join("\n\n", pieces);
         String sourceList = sourcesForWriter(joined);
         long t0 = System.currentTimeMillis();
-        Draft draft = writeUp(ask, known, notes, sourceList, asked, budget, joined);
+        Draft draft = writeUp(ask, known, notes, sourceList, asked, budget, joined, "writer");
         // the write-up against the question, before anything is built on it: the analysis layer, the checks, the filing and the claims read
         // out of it all take the question and carry on with what the write-up says
         TopicCheck.Verdict topic = onTopic(ask, draft, budget, 1);
@@ -3026,7 +3353,7 @@ public final class Researcher {
             if (budget.roomForAnotherWriteUp(System.currentTimeMillis() - t0)) {
                 log.accept("write-up: it did not answer the question; the run's time has room for one more, so the report is written once more from the evidence, and nothing of the first write-up is shown to the second");
                 retried = true;
-                draft = writeUp(ask, known, notes, sourceList, asked, budget, joined);
+                draft = writeUp(ask, known, notes, sourceList, asked, budget, joined, "writer:2");
                 topic = onTopic(ask, draft, budget, 2);
                 if (topic.no()) { setAside(draft, topic, 2); draft = null; }
             } else {
@@ -3043,7 +3370,7 @@ public final class Researcher {
         List<String> missing = new ArrayList<>();
         if (!draft.fallback() && wantsAnalysisLayer() && !sections.isEmpty()) for (String name : Analysis.SECTIONS) if (sections.stream().noneMatch(s -> s.startsWith("## " + name + "\n") || s.equals("## " + name))) missing.add(name);
         if (!missing.isEmpty() && missing.size() < Analysis.SECTIONS.length + 1) {
-            try (var seat = RunTrace.stage(RunTrace.ANALYSIS)) { sections.addAll(analysisPass(ask, sections, sourceList, budget, missing)); }
+            try (var lane = then("analysis"); var seat = RunTrace.stage(RunTrace.ANALYSIS)) { sections.addAll(analysisPass(ask, sections, sourceList, budget, missing)); }
             catch (Stopped | Declined | DriveClient.NotServed e) { throw e; }
             catch (Exception e) { log.accept("analysis pass: drive failed (" + e.getMessage() + ")"); }
         }
@@ -3063,7 +3390,7 @@ public final class Researcher {
         else if (!budget.take()) v = TopicCheck.Verdict.unchecked("no turn was left for it within the ask's ceiling");
         else {
             List<String> subs = subsAsked.stream().filter(q -> !declinedSubs.contains(q)).map(Researcher::untagged).distinct().toList();
-            try { v = TopicCheck.ask((m, n) -> decide(judge, m, n), ask.question(), subs, first); }
+            try (var lane = then(attempt == 1 ? "topic-check" : "topic-check:" + attempt)) { v = TopicCheck.ask((m, n) -> decide(judge, m, n), ask.question(), subs, first); }
             catch (Declined d) { declined(d.at("to check the report against its question")); v = TopicCheck.Verdict.unchecked("the model declined to check it (see Declined)"); }
             catch (Stopping.Requested stop) { throw stopped(stop); }
         }
@@ -3127,7 +3454,7 @@ public final class Researcher {
      * The write-up: the writer's turns over its tools. {@code sourcesText} is the evidence the SOURCES list was numbered from, so a picture
      * the writer asks for ({@link RunPictures#FOR}) is numbered after them, as a page it fetches is.
      */
-    private Draft writeUp(Ask ask, String known, String notes, String sourceList, ReportOptions asked, Budget budget, String sourcesText) {
+    private Draft writeUp(Ask ask, String known, String notes, String sourceList, ReportOptions asked, Budget budget, String sourcesText, String laneName) {
         SectionTool sections = new SectionTool(asked.sectionChars());
         DoneTool done = new DoneTool("done",
                 "Finish the investigation. Pass CAVEATS: what stayed uncertain or conflicting, in a sentence or two. "
@@ -3168,7 +3495,8 @@ public final class Researcher {
         boolean finished = false, fallback = false;
         int allowance = writerFetches(), fetches = 0, refused = 0;
         List<String> fetched = new ArrayList<>();
-        try (var seat = RunTrace.stage(RunTrace.WRITE_UP)) {
+        boolean traced = trace != null && trace.on();
+        try (var lane = then(laneName); var seat = RunTrace.stage(RunTrace.WRITE_UP)) {
             for (int turn = 1; turn <= cap && !finished; turn++) {
                 boolean took = budget.takeSynthesis();
                 boolean deadline = turn == cap || !took;
@@ -3180,7 +3508,7 @@ public final class Researcher {
                 }
                 ObjectNode assistant;
                 int nctx = drive.contextWindow();
-                trimHistory(history, nctx);
+                trimHistory(history, nctx, CLEAR_AT);   // as before: its answers are short, the evidence is in its first message, and nothing of it is cleared in practice
                 try {
                     try (var step = Declines.writeUp("write the sections of a research report from the research notes, answering: " + Acquisitions.compress(ask.question(), 300))) {
                         assistant = chat(history, deadline ? onlyDone : all, outBudget(history, nctx));
@@ -3206,11 +3534,16 @@ public final class Researcher {
                     history.addObject().put("role", "user").put("content", "Continue with write_section, or call done.");
                     continue;
                 }
+                List<Acted> acted = traced ? new ArrayList<>() : null;   // the trace (when on): a line per action, and what each needs
+                long turnCall = traced ? trace.lastHere() : 0;
                 for (JsonNode call : calls) {
                     String name = call.path("function").path("name").asText();
                     String id = call.path("id").asText("call_" + turn);
                     JsonNode args = parseArgs(call.path("function").path("arguments"));
                     Tool t = byName.get(name);
+                    RunTrace.Step step = traced ? trace.tool(name) : null;
+                    String how = null;   // for the trace: why the tool did not run
+                    boolean wasServed = false, wasKept = false;
                     String observation;
                     // an address nobody gave: looked at once for this call (the check was written out twice in a row, and between the two
                     // another thread of the run could have been given the address: the call then got neither the refusal nor an answer).
@@ -3218,19 +3551,20 @@ public final class Researcher {
                     // that sentence there, as where the writer's own turn meets it, and the model is not asked again (the last reading of
                     // 0.8.1: it was told ERROR, and the next turn asked the same model)
                     String unopened = t == null ? null : GivenAddresses.unopened(name, args, t.addressArguments(args));
-                    if (deadline && !done.name().equals(name)) observation = "Only `done` is available on this turn.";
-                    else if (t == null) observation = "ERROR: no tool named " + name;
+                    if (deadline && !done.name().equals(name)) { observation = "Only `done` is available on this turn."; how = "deadline"; }
+                    else if (t == null) { observation = "ERROR: no tool named " + name; how = "unknown"; }
                     else if ("web_fetch".equals(name)) {
                         // a page a reader of this run read is served from the run's own copy, as a reader's repeat is; a page nobody read counts
                         // against the write-up's allowance, and once read it is a source read this run, as a reader's fetch is
                         String served = servedFromRun(args);
-                        if (served != null) { observation = served; servedFromRun.incrementAndGet(); }
-                        else if (unopened != null) observation = unopened;   // the writer opens only what was given, as the readers do: no allowance spent on it
-                        else if (fetches >= allowance) { refused++; observation = allowanceUsed(allowance); }
+                        if (served != null) { observation = served; servedFromRun.incrementAndGet(); wasServed = true; }
+                        else if (unopened != null) { observation = unopened; how = "not-given"; }   // the writer opens only what was given, as the readers do: no allowance spent on it
+                        else if (fetches >= allowance) { refused++; observation = allowanceUsed(allowance); how = "allowance"; }
                         else {
                             fetches++;
                             String key = cp.toolKey(name, args);
                             Checkpoint.Kept kept = cp.kept(key);
+                            wasKept = kept != null;
                             if (kept != null) observation = kept.observation();
                             else try (var off = Checkpoint.lane(null)) { observation = carriedOut(t, args); cp.keep(key, observation, null); } catch (Stopping.Requested e) { throw stopped(e); } catch (DriveClient.NotServed e) { throw e; } catch (Exception e) { observation = "ERROR: " + e.getMessage(); }
                             if (observation == null) observation = "";
@@ -3243,8 +3577,9 @@ public final class Researcher {
                     } else {
                         String key = keepsTool(name) ? cp.toolKey(name, args) : null;
                         Checkpoint.Kept kept = cp.kept(key);
+                        wasKept = kept != null;
                         if (kept != null) observation = kept.observation();
-                        else if (unopened != null) observation = unopened;
+                        else if (unopened != null) { observation = unopened; how = "not-given"; }
                         else if (key == null) { try { observation = carriedOut(t, args); } catch (Stopping.Requested e) { throw stopped(e); } catch (DriveClient.NotServed e) { throw e; } catch (Exception e) { observation = "ERROR: " + e.getMessage(); } }
                         else try (var off = Checkpoint.lane(null)) { observation = carriedOut(t, args); cp.keep(key, observation, null); } catch (Stopping.Requested e) { throw stopped(e); } catch (DriveClient.NotServed e) { throw e; } catch (Exception e) { observation = "ERROR: " + e.getMessage(); }
                     }
@@ -3253,7 +3588,9 @@ public final class Researcher {
                     ObjectNode toolMsg = history.addObject();
                     toolMsg.put("role", "tool"); toolMsg.put("tool_call_id", id); toolMsg.put("content", observation);
                     if (done.name().equals(name)) finished = true;
+                    if (step != null) acted.add(actionTraced(step, acted, turnCall, name, args, how, how == null, wasServed, wasKept, null, observation, true));
                 }
+                if (acted != null && acted.size() > 1) trace.next(idsBefore(acted));   // the next turn reads every answer of this one
             }
             if (fetches > 0 || refused > 0) log.accept("write-up: " + fetches + " page(s) fetched to verify, of an allowance of " + allowance + (refused == 0 ? "" : "; " + refused + " more asked for after it was used, and not fetched"));
             if (pictureFor != null && pictureFor.calls + pictureFor.refused > 0) {
@@ -3334,7 +3671,7 @@ public final class Researcher {
             boolean deadline = turn == 10 || !budget.takeSynthesis();
             if (deadline && sections.sections.isEmpty()) break;
             int nctx = drive.contextWindow();
-            trimHistory(history, nctx);
+            trimHistory(history, nctx, CLEAR_AT);   // as before: its answers are a few words each, so nothing of it is ever cleared
             ObjectNode assistant;
             try (var step = Declines.writeUp("write the analysis layer of a research report from its facts, answering: " + Acquisitions.compress(ask.question(), 300))) {
                 assistant = chat(history, deadline ? onlyDone : all, outBudget(history, nctx));
@@ -3343,10 +3680,14 @@ public final class Researcher {
             history.add(assistant);
             JsonNode calls = assistant.path("tool_calls");
             if (!calls.isArray() || calls.isEmpty()) { history.addObject().put("role", "user").put("content", "Continue with write_section, or call done."); continue; }
+            boolean traced = trace != null && trace.on();
+            List<Acted> acted = traced ? new ArrayList<>() : null;   // the trace (when on): a line per action, and what each needs
+            long turnCall = traced ? trace.lastHere() : 0;
             for (JsonNode call : calls) {
                 String name = call.path("function").path("name").asText();
                 String id = call.path("id").asText("call_" + turn);
                 JsonNode args = parseArgs(call.path("function").path("arguments"));
+                RunTrace.Step step = traced ? trace.tool(name) : null;
                 String observation;
                 if (sections.name().equals(name)) {
                     String heading = args.path("heading").asText("").strip();
@@ -3355,7 +3696,10 @@ public final class Researcher {
                 ObjectNode toolMsg = history.addObject();
                 toolMsg.put("role", "tool"); toolMsg.put("tool_call_id", id); toolMsg.put("content", cut(observation));
                 if (done.name().equals(name)) finished = true;
+                boolean known = sections.name().equals(name) || done.name().equals(name);
+                if (step != null) acted.add(actionTraced(step, acted, turnCall, name, args, known ? null : "unknown", known, false, false, null, cut(observation), true));
             }
+            if (acted != null && acted.size() > 1) trace.next(idsBefore(acted));
         }
         if (!sections.sections.isEmpty()) log.accept("analysis pass: " + sections.sections.size() + " section(s) written in a pass of their own, the writer having stopped before the layer");
         return sections.sections;
@@ -3655,11 +3999,13 @@ public final class Researcher {
      * decisions it made before instead of making them again on a clock that has moved, and its clock stands at the time worked until it
      * takes its first new step. Only new ground is held to the ceiling.
      */
-    static final class Budget {
+    static class Budget {   // not final: a test counts the turns taken and given back
         private final int total;          // 0 = no turn ceiling
         private final long ceilingMs;     // the person's time ceiling, 0 = none
         private final long workedMs;      // what the run worked before this process, when it keeps no record
-        private final long startedAt = System.currentTimeMillis();
+        /** The clock the run's time is read from; a test sets its own. */
+        static volatile LongSupplier NOW = System::currentTimeMillis;
+        private final long startedAt = NOW.getAsLong();
         private volatile Checkpoint cp = Checkpoint.NONE;
         private volatile long wrapUpMs = 0;   // what the write-up needs, from the run's own turn time
         private final AtomicInteger used = new AtomicInteger();
@@ -3680,7 +4026,7 @@ public final class Researcher {
         /** The run's record, which keeps the decisions made against the clock and gives them back on a resumed run. */
         void keptIn(Checkpoint c) { cp = c == null ? Checkpoint.NONE : c; }
         /** The run's own clock, ms: the time it has worked, standing while a resumed run gives back its kept work ({@link Checkpoint#runMs}). */
-        long runNow() { return cp.keeps() ? cp.runMs() : workedMs + Math.max(0, System.currentTimeMillis() - startedAt - (waits == null ? 0 : waits.pausedMs())); }
+        long runNow() { return cp.keeps() ? cp.runMs() : workedMs + Math.max(0, NOW.getAsLong() - startedAt - (waits == null ? 0 : waits.pausedMs())); }
         /** The job's wait for its model, made on the run's thread: the clock leaves it out (0.8.5). */
         private final ModelWait.Job waits = ModelWait.current();
         /** Whether the ask has a time ceiling. */
@@ -3690,11 +4036,11 @@ public final class Researcher {
         /** The round has no deadline of its own; the run's still stands. */
         void noRoundDeadline() { roundAtMs = -1; }
         /** Stop the workers of this round at {@code atMs}, epoch milliseconds (0 = no round deadline); the run's own deadline still stands. */
-        void roundDeadline(long atMs) { roundAtMs = atMs == 0 ? -1 : Math.max(0, runNow() + (atMs - System.currentTimeMillis())); }
+        void roundDeadline(long atMs) { roundAtMs = atMs == 0 ? -1 : Math.max(0, runNow() + (atMs - NOW.getAsLong())); }
         /** When this round's workers stop taking turns, epoch milliseconds, for an instrument that times itself; 0 when the round has no deadline of its own. */
-        long roundDeadlineMs() { return roundAtMs < 0 ? 0 : System.currentTimeMillis() + (roundAtMs - runNow()); }
+        long roundDeadlineMs() { return roundAtMs < 0 ? 0 : NOW.getAsLong() + (roundAtMs - runNow()); }
         /** When the person's ceiling is reached, epoch milliseconds as the clock stands now; 0 without a ceiling. */
-        long deadlineMs() { return ceilingMs == 0 ? 0 : System.currentTimeMillis() + (ceilingMs - runNow()); }
+        long deadlineMs() { return ceilingMs == 0 ? 0 : NOW.getAsLong() + (ceilingMs - runNow()); }
         /** Minutes the workers still have before the picture step and the write-up must start; a large number when there is no deadline. */
         double minutesLeftForWorkers() { return ceilingMs == 0 ? 1e9 : cp.decidedNumber("minutes-left", () -> (ceilingMs - wrapUpMs - heldMs() - runNow()) / 60_000.0); }
         Budget(int total, int maxMinutes) { this(total, maxMinutes, 0); }
@@ -3722,6 +4068,12 @@ public final class Researcher {
         /** Take one turn; false when nothing is left. */
         boolean take() { return take(0); }
 
+        /**
+         * {@code n} turns taken back into what is left: the turns of clauses of the cite-check read ahead whose decisions were never applied
+         * (CiteCheck.Ahead), so that the turns after the check are the ones one clause after another leaves.
+         */
+        void giveBack(int n) { if (n > 0) used.addAndGet(-n); }
+
         /** The turns kept from the workers — the synthesis, its close and the cite-check — scaled down for a tiny ask; none without a ceiling. */
         int reserve() { return unbounded() ? 0 : Math.min(RESERVE, total / 2); }
         /** Keep {@code n} turns back from the workers for the picture step; 0 releases them. */
@@ -3733,8 +4085,64 @@ public final class Researcher {
         boolean takeHeld() { if (writeUpTimeUp()) return false; if (held > 0) held--; return take(reserve()); }
         /** The cite-check's share of the reserve. */
         int checkReserve() { return reserve() * CHECK_TURNS / RESERVE; }
-        /** A WORKER's turn: refused once only the reserve is left (workers' bounces once ate it — measured, J-0006). */
-        boolean takeWorker() { if (workersTimeUp()) return false; if (roundAtMs >= 0 && cp.decided("round-over", () -> runNow() >= roundAtMs)) return false; return take(kept()); }
+        /**
+         * A WORKER's turn: refused once only the reserve is left (workers' bounces once ate it — measured, J-0006). When a round's readers
+         * open by turns, each reader has its fair share of the round's turns kept for it until it has taken them ({@link #readersShare}): a
+         * turn past a reader's own share comes only from what no reader's share holds. So the readers that bounce past their share are the
+         * ones cut short, with their closing turn, as when every reader is open at once; and a reader opened later is never refused its
+         * first turn because the ones before it used its turns. Each reader also has its own share of the round's time ({@link #readerFor}).
+         */
+        boolean takeWorker() {
+            if (workersTimeUp()) return false;
+            if (roundAtMs >= 0 && cp.decided("round-over", () -> runNow() >= roundAtMs)) return false;
+            if (readerTimeUp()) return false;
+            if (readerShare <= 0) return take(kept());   // every reader open at once: as before
+            synchronized (reserved) {   // the turns kept and the turn taken move together: a share read before another reader's take was counted refused that reader's own turn
+                int[] mine = TAKEN.get();
+                boolean own = mine != null && mine[0] < readerShare;   // a turn of its own share
+                boolean t = take(kept() + Math.max(0, reserved.get() - (own ? 1 : 0)));
+                if (t && mine != null) { mine[0]++; if (own) reserved.decrementAndGet(); }
+                return t;
+            }
+        }
+
+        /** The round's {@code n} readers each have {@code share} turns kept for them until they take them; (0, 0): none, as when all are open at once. */
+        void readersShare(int n, int share) { readerShare = Math.max(0, share); reserved.set(Math.max(0, n) * readerShare); }
+        /** A reader opens on this thread: none of its share is taken yet. */
+        void readerOpens() { TAKEN.set(new int[1]); }
+        /** The reader on this thread ended: what it did not take of its share goes to the others. */
+        void readerEnds() {
+            int[] mine = TAKEN.get();
+            TAKEN.remove();
+            int unused = mine == null ? 0 : Math.max(0, readerShare - mine[0]);
+            if (unused > 0) synchronized (reserved) { reserved.updateAndGet(x -> Math.max(0, x - unused)); }
+        }
+        /** The turns still kept for the round's readers' shares. */
+        int reservedForReaders() { return reserved.get(); }
+        private final AtomicInteger reserved = new AtomicInteger();
+        private volatile int readerShare = 0;
+        private static final ThreadLocal<int[]> TAKEN = new ThreadLocal<>();
+
+        /**
+         * Each reader's share of the round's time when {@code k} of its {@code n} readers are open at once: the time to the round's deadline
+         * (else to the workers' time-up) over the waves the readers go in, ⌈n/k⌉, so that the last wave has the same share as the first
+         * (with k/n of it, the readers left for a last wave smaller than k opened into what was left of the round and were cut to a few
+         * turns); decided once and kept; 0 without a time ceiling or with every reader open.
+         */
+        long readerShareMs(int k, int n) {
+            if (ceilingMs == 0 || k >= n || n <= 0) return 0;
+            int waves = (n + k - 1) / k;
+            return (long) cp.decidedNumber("reader-share", () -> Math.max(0, (roundAtMs >= 0 ? roundAtMs : ceilingMs - wrapUpMs - heldMs()) - runNow()) / (double) waves);
+        }
+
+        /** This thread's reader has {@code shareMs} of its own from now (kept with its decisions): its time is up then; 0 for none. */
+        void readerFor(long shareMs) {
+            if (shareMs <= 0) { READER_UNTIL.remove(); return; }
+            double opened = cp.decidedNumber("reader-opened", () -> (double) runNow());
+            READER_UNTIL.set(new long[]{(long) opened + shareMs});
+        }
+        private static final ThreadLocal<long[]> READER_UNTIL = new ThreadLocal<>();
+        boolean readerTimeUp() { long[] u = READER_UNTIL.get(); return u != null && cp.decided("reader-time-up", () -> runNow() >= u[0]); }
         /** A SYNTHESIS turn: refused once only the cite-check's turns are left (it read zero sentences once — J-0007). */
         boolean takeSynthesis() { return take(checkReserve()); }
 
@@ -3787,6 +4195,7 @@ public final class Researcher {
         if (runPolicy.cannotCheck()) { String why = runPolicy.cannotCheckStatement(); log.accept("stopped: " + why); throw new CannotCheck(why); }
         ResearchSettings.awaitUnpaused(log);
         try { throttle.enter(workersNow()); } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException("interrupted"); }
+        DriveClient.inTurn(true);   // the turn's sends hold the workers' gate, not the run's own (DriveClient.RunGate)
         long t0 = System.currentTimeMillis();
         WAITED.get()[0] = 0;
         int in = 0;
@@ -3797,19 +4206,27 @@ public final class Researcher {
             return reply;
         } finally {
             t0 += WAITED.get()[0];   // a wait for an absent server is not the turn's own time
+            DriveClient.inTurn(false);
             throttle.leave();
             // a turn's cost is its tokens — a late turn carries a long history and is slower on its own, which is
             // not contention (measured, J-0009: "slowed" fired on the run's own growth). Decoding costs ~20× prefill.
             int out = reply == null ? 0 : estTokens(reply.path("content").asText("")) + estTokens(reply.path("tool_calls").toString());
             throttle.observe(System.currentTimeMillis() - t0, in + 20L * out);
-            // the write-up: every running worker's two closing turns through the lanes, then the synthesis and the cite-check, each at what its calls cost
-            int lanes = throttle.slow() ? 1 : workersNow();
-            long closing = (2L * workersActive.get() + lanes - 1) / lanes;
-            long longMs = throttle.longTurnMs();
-            rawWrapUpMs = wrapUpEstimate(throttle.typicalTurnMs(), shortCallMs(throttle), closing);
-            currentBudget.wrapUp(Math.round(rawWrapUpMs * writeUpFactor));
-            currentBudget.stepTime(longMs);   // a held picture turn is reckoned at one long turn
+            reckonWrapUp(currentBudget);
         }
+    }
+
+    /**
+     * The write-up's estimate, from the turns so far: every running worker's two closing turns through the lanes, then the synthesis and the
+     * cite-check, each at what its calls cost. When a round's readers open by turns, the workers closing at the end are the ones open then:
+     * as many as are open at once, or the readers left when fewer, through as many lanes as their turns go in.
+     */
+    private void reckonWrapUp(Budget b) {
+        long closing = closingTurns(throttle.slow() ? 1 : workersNow(), openAtOnce, readersLeft.get(), workersActive.get());
+        long longMs = throttle.longTurnMs();
+        rawWrapUpMs = wrapUpEstimate(throttle.typicalTurnMs(), shortCallMs(throttle), closing);
+        b.wrapUp(Math.round(rawWrapUpMs * writeUpFactor));
+        b.stepTime(longMs);   // a held picture turn is reckoned at one long turn
     }
 
     private volatile Budget currentBudget = new Budget(0);
@@ -3817,6 +4234,14 @@ public final class Researcher {
     private volatile long rawWrapUpMs = 0;
     private volatile double writeUpFactor = 1.0;
     private final AtomicInteger workersActive = new AtomicInteger();
+    /** The readers of the round under way that have not ended, while some wait for a place ({@link #openReaders}); 0 when all are open at once. */
+    private final AtomicInteger readersLeft = new AtomicInteger();
+    /** How many of the round's readers are open at once, while some wait for a place; 0 when all are open at once. */
+    private volatile int openAtOnce = 0;
+    /** Readers open now, and the most open at once this run: what the tests read. */
+    final AtomicInteger readersOpen = new AtomicInteger(), readersOpenMost = new AtomicInteger();
+    /** The run's gate on its own server ({@link #sideGate}); null when the server says no slots, or the order before this is asked for. */
+    volatile DriveClient.RunGate runGate;
 
     /**
      * What the write-up needs, in time, from what its calls cost: the synthesis turns and the workers' closing turns at the run's typical
@@ -3850,7 +4275,7 @@ public final class Researcher {
             DriveClient.forgetUsage();   // what the server says of THIS request, or nothing: never an earlier call's on this thread
             ObjectNode reply = drive.chat(history, tools, maxTokens, "required");
             long[] used = DriveClient.lastUsage();
-            if (used != null) calibrate(raw, used[0]);
+            if (used != null) calibrate(raw, used[0], driveAddress == null ? null : scaleKey(driveAddress, drive.model()));
             return reply;
         } catch (Declined d) {
             throw d;   // the model's answer: never retried, whatever words it quoted
@@ -3858,7 +4283,7 @@ public final class Researcher {
             String m = String.valueOf(e.getMessage());
             if (tooLong(m)) {
                 Matcher real = Pattern.compile("(?:n_prompt_tokens\\D{1,4}|request \\()(\\d{3,})").matcher(m);
-                if (real.find()) calibrate(rawEstimate(history, tools), Long.parseLong(real.group(1)));
+                if (real.find()) calibrate(rawEstimate(history, tools), Long.parseLong(real.group(1)), driveAddress == null ? null : scaleKey(driveAddress, drive.model()));
                 // the estimate was short (a script that packs fewer characters into a token, a server that counts its template): clear
                 // older observations down to two fifths of the window, leave the reply what is left, and try once more
                 int cleared = trimHistory(history, nctx, 0.40);
@@ -3986,19 +4411,51 @@ public final class Researcher {
         return Math.max(256, Math.min(wanted, nctx - in - 256));
     }
 
-    /** Keep the history inside ~55% of the window by blanking the OLDEST tool observations first. */
-    static int trimHistory(ArrayNode history, int nctx) { return trimHistory(history, nctx, 0.55); }
+    /** The share of the window a reader's history may fill before its oldest tool answers are cleared. */
+    static final double CLEAR_AT = 0.55;
+    /**
+     * The share of the window a reader's history is cleared down to once it passes {@link #CLEAR_AT}, in percent: a setting, read at each
+     * turn. The turns after a clearing then only add to the end of the history, which a model server's prompt cache keeps; cleared just
+     * under the mark, as until 2026-12-02, the history changed near its front on every turn once it was full, and a local model read the
+     * whole conversation again on almost every step. 55 is that rule exactly; a value outside 10 to 55 is taken as the nearer of the two.
+     */
+    static final String CLEAR_TO = "RESEARCHZOSHO_READER_CLEAR_TO";
+    static final int CLEAR_TO_PERCENT = 40, CLEAR_TO_LEAST = 10;
+    static double clearTo() {
+        int p = Config.getInt(CLEAR_TO, CLEAR_TO_PERCENT);
+        return Math.max(CLEAR_TO_LEAST, Math.min((int) Math.round(CLEAR_AT * 100), p)) / 100.0;
+    }
+    /**
+     * The model turns whose tool answers are not cleared for the lower mark: the latest, which the model reads next, and the one before,
+     * whose pages a reader reads on one turn and notes on the next ("note each fact this source showed" comes with every page).
+     */
+    static final int KEPT_TURNS = 2;
 
-    static int trimHistory(ArrayNode history, int nctx, double share) {
+    /** A reader's history: over {@link #CLEAR_AT} of the window, its oldest tool answers are cleared down to {@link #clearTo}. */
+    static int trimHistory(ArrayNode history, int nctx) { return trimHistory(history, nctx, CLEAR_AT, clearTo(), KEPT_TURNS); }
+
+    /** The history kept just under {@code share} of the window, its OLDEST tool answers cleared first: as every caller had it before 2026-12-02. */
+    static int trimHistory(ArrayNode history, int nctx, double share) { return trimHistory(history, nctx, share, share, 0); }
+
+    /**
+     * Once the history passes {@code at} of the window, its OLDEST tool answers are cleared, down to {@code to}. The answers to the last
+     * {@code keptTurns} model turns are cleared only while the history is still over {@code at} with everything older cleared: what the
+     * model has not read yet is never cleared for the lower mark. With {@code to} equal to {@code at} this is the rule as it was.
+     */
+    static int trimHistory(ArrayNode history, int nctx, double at, double to, int keptTurns) {
         int ctx = Math.max(nctx, 8000);
-        int limit = (int) (ctx * share);
+        int limit = (int) (ctx * at), floor = Math.min(limit, (int) (ctx * to));
+        if (historyTokens(history) <= limit) return 0;
+        int kept = history.size();   // from here on, the answers to the last keptTurns model turns
+        for (int i = history.size() - 1, seen = 0; i >= 0 && seen < keptTurns; i--) if ("assistant".equals(history.get(i).path("role").asText())) { kept = i + 1; seen++; }
+        if (keptTurns > 0 && kept == history.size()) kept = 0;   // no model turn yet: nothing has been read
         int trimmed = 0;
         for (int i = 0; i < history.size(); i++) {
-            int total = 0;
-            for (JsonNode m : history) total += estTokens(m.path("content").asText("")) + estTokens(m.path("tool_calls").toString()) + 8;
-            if (total <= limit) break;
+            int total = historyTokens(history);
+            if (total <= floor) break;
             JsonNode m = history.get(i);
             if ("tool".equals(m.path("role").asText()) && m.path("content").asText("").length() > 200) {
+                if (i >= kept && total <= limit) continue;   // not read yet, or read on the turn before: cleared only to get under the mark
                 // cleared whole, never cut short (partial data reads as the whole — the 0.1.6 lesson); the call it answered stays named
                 String call = "";
                 if (i > 0) { JsonNode prev = history.get(i - 1); for (JsonNode c : prev.path("tool_calls")) if (c.path("id").asText("").equals(m.path("tool_call_id").asText("-"))) call = c.path("function").path("name").asText("") + " " + Acquisitions.compress(c.path("function").path("arguments").asText(""), 80); }
@@ -4007,6 +4464,13 @@ public final class Researcher {
             }
         }
         return trimmed;
+    }
+
+    /** The history's size as the trimming reckons it. */
+    static int historyTokens(ArrayNode history) {
+        int total = 0;
+        for (JsonNode m : history) total += estTokens(m.path("content").asText("")) + estTokens(m.path("tool_calls").toString()) + 8;
+        return total;
     }
 
     static ArrayNode toolsArray(Iterable<Tool> ts) {
@@ -4041,11 +4505,29 @@ public final class Researcher {
      */
     static volatile double tokenScale = 1.0;
 
-    static void calibrate(int estimatedAtScaleOne, long realPromptTokens) {
+    static void calibrate(int estimatedAtScaleOne, long realPromptTokens) { calibrate(estimatedAtScaleOne, realPromptTokens, null); }
+
+    /**
+     * The same, and the correction of the server that counted it ({@code server}, {@link #scaleKey}; null when not known) by the same rule:
+     * a step that knows its server reads that server's own ({@link #scaleOf}), never one another model's answers taught the process. A
+     * library's chat on one model left the process's correction at its floor (0.8), and a quick answer on another then cut its pages by it
+     * (2026-12-03, two test classes in one process).
+     */
+    static void calibrate(int estimatedAtScaleOne, long realPromptTokens, String server) {
         if (estimatedAtScaleOne < 500 || realPromptTokens <= 0) return;
         double measured = Math.min(2.5, Math.max(0.8, realPromptTokens * 1.03 / estimatedAtScaleOne));
         tokenScale = Math.max(measured, tokenScale * 0.97);
+        if (server != null) SCALES.compute(server, (k, was) -> Math.max(measured, (was == null ? 1.0 : was) * 0.97));
     }
+
+    /** Each server's own correction of the estimate, by its address and model, beside the process's ({@link #tokenScale}). */
+    private static final Map<String, Double> SCALES = new ConcurrentHashMap<>();
+
+    /** The key of the model {@code model} at {@code drive} for its correction: its address in any of its forms, and its model's name. */
+    static String scaleKey(String drive, String model) { return Config.driveBase(drive == null ? "" : drive.strip()) + "|" + (model == null ? "" : model.strip()); }
+
+    /** The estimate's correction for the model {@code model} at {@code drive}: what its own answers taught; 1.0 before they taught anything. */
+    public static double scaleOf(String drive, String model) { return SCALES.getOrDefault(scaleKey(drive, model), 1.0); }
 
     /** The estimate before any correction: what the correction is measured against. Pure, because workers run side by side. */
     private static int rawEstimate(ArrayNode history, ArrayNode tools) {
@@ -4084,6 +4566,9 @@ public final class Researcher {
     }
 
     static int estTokens(String s) { return (int) Math.ceil(rawTokens(s) * tokenScale); }
+
+    /** The estimate at {@code scale}, a server's own correction ({@link #scaleOf}). */
+    static int estTokens(String s, double scale) { return (int) Math.ceil(rawTokens(s) * scale); }
 
     static String trimTokens(String s, int maxTokens) {
         if (estTokens(s) <= maxTokens) return s;

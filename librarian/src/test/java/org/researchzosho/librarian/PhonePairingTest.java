@@ -39,6 +39,55 @@ class PhonePairingTest {
     static String code(HttpResponse<String> r) { return r.statusCode() + " " + r.body(); }
 
     @Test
+    void atAPlainHttpAddressNothingIsSpentAndThePageSaysWhereToGoAndHttpsAndTheMachinesOwnAddressPairAsBefore(@TempDir Path tmp) throws Exception {
+        try (PhoneStandIns s = new PhoneStandIns(tmp)) {
+            // a browser at a plain-http address of another name drops the door's Secure cookie: refused before the code is read, so the
+            // code is not spent, a wrong code gets the same answer (nothing is told about it), and no refusal counts as a wrong code
+            Phones.Made m = Phones.pairingCode("pixel");
+            // the address the browser asked for (a client here cannot set Host; X-Forwarded-Host says it as a relay does); Chrome sends no
+            // Sec-Fetch-Site to such an address, so the same-page check compares the Origin with it, and passes
+            String[] plain = {"Origin", "http://10.0.2.2:4762", "X-Forwarded-Host", "10.0.2.2:4762", "Sec-Fetch-Site", null};
+            HttpResponse<String> refused = s.post(s.door(), "/m/pair", null, "c=" + m.code(), plain);
+            assertEquals(403, refused.statusCode(), code(refused));
+            assertEquals(PhonePage.PLAIN_HTTP, M(refused).path("error").asText());
+            assertTrue(refused.headers().firstValue("Set-Cookie").isEmpty(), "no cookie");
+            assertEquals("", Phones.usedBy(m.code()), "the code is not spent");
+            assertEquals(refused.body(), s.post(s.door(), "/m/pair", null, "c=" + Phones.random(16), plain).body(), "a wrong code: the same answer");
+            for (int i = 0; i < 12; i++) assertEquals(403, s.post(s.door(), "/m/pair", null, "c=" + Phones.random(16), plain).statusCode());
+            // the same code at the https address (a relay that forwards to the door over the loopback): paired, past twelve refusals
+            HttpResponse<String> ok = s.post(s.door(), "/m/pair", null, "c=" + m.code(), "Origin", "https://library.example.ts.net");
+            assertEquals(200, ok.statusCode(), code(ok));
+            assertTrue(ok.headers().firstValue("Set-Cookie").orElse("").contains("; Secure; "), "the cookie stays Secure");
+            // a wrong code at the https address is answered as before
+            HttpResponse<String> wrong = s.post(s.door(), "/m/pair", null, "c=" + Phones.random(16), "Origin", "https://library.example.ts.net");
+            assertEquals(403, wrong.statusCode());
+            assertTrue(M(wrong).path("error").asText().contains("This pairing link is not good any more"), wrong.body());
+            // the machine's own address over plain http (a person on the library's machine, and these tests): pairs as before
+            Phones.Made own = Phones.pairingCode("here");
+            HttpResponse<String> local = s.post(s.door(), "/m/pair", null, "c=" + own.code(), "Origin", s.door(), "Sec-Fetch-Site", null);
+            assertEquals(200, local.statusCode(), code(local));
+            // no Origin: what the same-page check says, as before: refused without Sec-Fetch-Site (nothing spent), paired with it
+            Phones.Made bare = Phones.pairingCode("bare");
+            HttpResponse<String> none = s.post(s.door(), "/m/pair", null, "c=" + bare.code(), "Sec-Fetch-Site", null);
+            assertEquals(403, none.statusCode(), code(none));
+            assertEquals("", Phones.usedBy(bare.code()));
+            assertEquals(200, s.post(s.door(), "/m/pair", null, "c=" + bare.code()).statusCode());
+        }
+    }
+
+    @Test
+    void theNamesABrowserKeepsASecureCookieOnOverPlainHttpAreTheMachinesOwn() {
+        for (String kept : new String[]{"http://localhost:4652", "http://phone.localhost", "http://127.0.0.1:4652", "http://127.1.2.3", "http://[::1]:4652",
+                "https://library.example.ts.net", "https://10.0.2.2:4763", "null", "", null})
+            assertFalse(PhoneDoor.dropsTheCookie(kept), String.valueOf(kept));
+        for (String dropped : new String[]{"http://10.0.2.2:4762", "http://192.168.1.20:4652", "http://library.example", "HTTP://Library.Example:80", "http://[fe80::1]:4652",
+                "http://localhost.example", "http://127.0.0.1.example"})
+            assertTrue(PhoneDoor.dropsTheCookie(dropped), dropped);
+        // the page: where it is not a secure one, the sentence in place of the button, in every language the page has
+        assertTrue(PhonePage.JS.contains("var c=codeHere();if(c&&window.isSecureContext===false)$('out-how').textContent=W.plainHttp;else if(c){"), PhonePage.JS);
+    }
+
+    @Test
     void aCodeIsGoodOnceForItsMinutesAndAWrongOneIsAnsweredTheSameAndLimited(@TempDir Path tmp) throws Exception {
         try (PhoneStandIns s = new PhoneStandIns(tmp)) {
             Phones.Made m = Phones.pairingCode("pixel");

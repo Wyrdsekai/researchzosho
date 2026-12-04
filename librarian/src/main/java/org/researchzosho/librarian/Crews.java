@@ -256,7 +256,7 @@ public final class Crews {
         if (drive) {
             // the pages the person gave that were saved before a model could check them: checked now, and removed when the check finds them
             steps.add(step(store, "page-checks", () -> {
-                var o = UncheckedPages.recheck(store, ContentJudge.of(new DriveClient(driveUrl, model)), 500);
+                var o = UncheckedPages.recheck(store, ContentJudge.pages(driveUrl, model), 500);
                 return o.checked() + " saved page(s) checked, " + o.removed().size() + " removed, " + o.waiting() + " still waiting" + (o.sentence().isEmpty() ? "" : ". " + o.sentence());
             }));
             steps.add(step(store, "dna", () -> ShelfDna.nightly(driveUrl, model, stop())));   // the shelf's books read for their DNA, the person's picks first, within the setting's minutes

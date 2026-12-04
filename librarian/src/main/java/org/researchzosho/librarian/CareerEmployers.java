@@ -281,7 +281,7 @@ public final class CareerEmployers {
         String drive = Config.get("RESEARCHZOSHO_DRIVE", "http://localhost:8200"), model = Config.get("RESEARCHZOSHO_MODEL", "local-model");
         Researcher.Drive workers = Researcher.watched(drive, model, "workers", null), judge = Researcher.watchedJudge(drive, model, null);
         Researcher r = new Researcher(workers, judge, Researcher.webTools(), line -> Crews.log(store, "research", line, 0), store).onDrive(drive).replyMost(REPLY_MOST);
-        r.contentJudge(ContentJudge.of(new DriveClient(drive, model)));
+        r.contentJudge(ContentJudge.pages(drive, model));
         r.title(title);
         r.stopWhen(stop);
         if (steps != null) r.onProgress(steps);

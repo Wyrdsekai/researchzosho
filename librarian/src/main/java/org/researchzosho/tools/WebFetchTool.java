@@ -427,21 +427,32 @@ public final class WebFetchTool implements Tool {
      * With no terms to go on this degrades to the old head-of-page behaviour.
      */
     static String excerpt(String text, String terms) {
+        boolean plain = Pieces.plainLetters(terms);
         Set<String> want = new LinkedHashSet<>();
-        for (String w : terms.toLowerCase().split("[^a-z0-9]+"))
-            if (w.length() > 2 && !STOP.contains(w)) want.add(w);
+        if (plain) {
+            for (String w : terms.toLowerCase().split("[^a-z0-9]+"))
+                if (w.length() > 2 && !STOP.contains(w)) want.add(w);
+        } else want.addAll(wanted(terms));
         String lead = text.substring(0, Math.min(LEAD_CHARS, text.length()));
         if (want.isEmpty()) return text.substring(0, MAX_CHARS) + "\n\n…[truncated]";
 
         String[] paras = text.substring(lead.length()).split("\n+");
-        record Scored(int idx, int hits, String body) { }
+        record Scored(int idx, double hits, String body) { }
         List<Scored> scored = new ArrayList<>();
+        // terms of other letters than English ones: each counts by how rare it is among the page's paragraphs, as a short piece of a
+        // sentence that does not space its words ("した", "大橋") stands in many of them
+        Map<String, Double> weight = plain ? Map.of() : rarity(paras, want);
         for (int i = 0; i < paras.length; i++) {
             String p = paras[i].strip();
-            if (p.length() < 40) continue;
-            String low = p.toLowerCase();
-            int hits = 0;
-            for (String w : want) if (low.contains(w)) hits++;
+            if (plain ? p.length() < 40 : brief(p)) continue;
+            double hits = 0;
+            if (plain) {
+                String low = p.toLowerCase();
+                for (String w : want) if (low.contains(w)) hits++;
+            } else {
+                String flat = " " + Pieces.flat(p) + " ";
+                for (String w : want) if (flat.contains(w)) hits += weight.getOrDefault(w, 0.0);
+            }
             // Data rows outrank prose ABOUT the data: a page's table usually IS what a data-seeking fetch
             // came for, but its rows echo few of the question's words — prose paragraphs out-scored the
             // rows and ate the whole budget (measured: the state-constitutions table survived readable()
@@ -450,7 +461,7 @@ public final class WebFetchTool implements Tool {
             if (hits > 0) scored.add(new Scored(i, hits, p));
         }
         if (scored.isEmpty()) return text.substring(0, MAX_CHARS) + "\n\n…[truncated]";
-        scored.sort((x, y) -> y.hits() - x.hits());   // best matches first, then restore document order
+        scored.sort((x, y) -> Double.compare(y.hits(), x.hits()));   // best matches first, then restore document order
 
         List<Scored> keep = new ArrayList<>();
         Set<Integer> kept = new HashSet<>();
@@ -484,6 +495,54 @@ public final class WebFetchTool implements Tool {
         sb.append("\n\n…[excerpted: the passages of this page matching your question, not the whole page. "
                 + "Re-fetch with a different `find` to look for something else.]");
         return sb.toString();
+    }
+
+    /**
+     * What a focus in other letters than plain English ones looks for in a page ({@link Pieces}): the pieces of a stretch of writing that
+     * does not space its words that hold more than kana; a number of two digits or more; a word of three letters or more, English stop words
+     * aside, a word of five letters or more by its stem (its last letter left off; of seven or more, its last two), so that a Russian or
+     * French word is found in its other forms ("открыли" by "откры", which "открыт" holds). Each as it is looked for in a folded paragraph:
+     * a word with a space before it.
+     */
+    static List<String> wanted(String terms) {
+        List<String> out = new ArrayList<>();
+        for (Pieces.Piece p : Pieces.of(Pieces.flat(terms))) {
+            String w = p.text();
+            String key = switch (p.kind()) {
+                case GRAM -> p.content() ? w : null;
+                case NUMBER -> w.replace(".", "").length() >= 2 ? w : null;
+                case WORD -> {
+                    int n = w.codePointCount(0, w.length());
+                    if (n <= 2 || STOP.contains(w)) yield null;
+                    yield " " + (n >= 7 ? w.substring(0, w.offsetByCodePoints(0, n - 2)) : n >= 5 ? w.substring(0, w.offsetByCodePoints(0, n - 1)) : w);
+                }
+            };
+            if (key != null && !out.contains(key)) out.add(key);
+        }
+        return out;
+    }
+
+    /**
+     * Whether a paragraph is too short to be one a focus is looking for (a heading, a caption), in words' worth ({@link Pieces#worth}):
+     * fewer than seven, what the forty characters below which an English paragraph is passed over hold. A Japanese sentence of
+     * twenty-four characters says a whole fact.
+     */
+    static boolean brief(String p) { return Pieces.worth(Pieces.flat(p), w -> true)[0] < 7; }
+
+    /** How much each term counts: log(1 + paragraphs / paragraphs that hold it), a term in every paragraph counting least. */
+    static Map<String, Double> rarity(String[] paras, Set<String> want) {
+        Map<String, Integer> df = new HashMap<>();
+        int n = 0;
+        for (String raw : paras) {
+            String p = raw.strip();
+            if (brief(p)) continue;
+            n++;
+            String flat = " " + Pieces.flat(p) + " ";
+            for (String w : want) if (flat.contains(w)) df.merge(w, 1, Integer::sum);
+        }
+        Map<String, Double> out = new HashMap<>();
+        for (Map.Entry<String, Integer> e : df.entrySet()) out.put(e.getKey(), Math.log(1 + (double) Math.max(1, n) / e.getValue()));
+        return out;
     }
 
     /** The page's own part of its HTML: script, style and comments gone; its main content when it marks it; no navigation or footer. */

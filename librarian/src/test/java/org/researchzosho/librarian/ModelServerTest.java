@@ -90,11 +90,19 @@ class ModelServerTest {
 
     @Test
     void theRowFollowsTheMemory() {
+        ModelServer.Os real = ModelServer.os;
+        ModelServer.os = ModelServer.Os.linux;   // a card's own memory: said, so that the test asks the same on a Mac, whose memory is a share of its RAM
+        try { theRowFollowsACardsMemory(); } finally { ModelServer.os = real; }
+    }
+
+    private void theRowFollowsACardsMemory() {
         assertEquals("qwen3.8-27b", ModelServer.rowFor(48, 16).name());
         assertEquals("gpt-oss-20b", ModelServer.rowFor(16, 16).name());
         assertEquals("qwen3.5-9b", ModelServer.rowFor(11, 16).name());
         assertEquals("gemma-4-e4b", ModelServer.rowFor(6, 16).name());
-        assertEquals("gemma-4-e2b", ModelServer.rowFor(2, 16).name());
+        // the smallest row needs 1,914 MiB with its picture reader in RAM and the gigabyte of head room: 2,938, more than a 2 GB card has (2026-12-03)
+        assertEquals("gemma-4-e2b", ModelServer.rowFor(3, 16).name());
+        assertNull(ModelServer.rowFor(2, 16));
         assertNull(ModelServer.rowFor(1, 16));
         ModelServer.Os was = ModelServer.os; ModelServer.os = ModelServer.Os.linux;
         try {
@@ -432,7 +440,7 @@ class ModelServerTest {
         assertFalse(Models.describe(8).contains("Qwen3.6-35B-A3B"), "16 GB of RAM: the guide is what it was");
         linuxBox(49140, 49000, 128, "0,0,4000\n");
         assertFalse(Models.describe(48).contains("experts in RAM"), "a card that holds the 27B is offered the 27B");
-        assertTrue(Models.describeAll().contains("Any card with 4 GB free, and 32 GB of RAM"));
+        assertTrue(Models.describeAll().contains("Qwen3.6-35B-A3B at 4-bit, experts in RAM: from 4.5 GB free on the graphics card and 32 GB of RAM (Linux and Windows):"), Models.describeAll());
     }
 
     @Test
@@ -490,6 +498,7 @@ class ModelServerTest {
             List<List<String>> ran = fakeMachine(ModelServer.Os.windows, started, fetched);
             Assumptions.assumeTrue(System.getProperty("os.arch", "").contains("64") && !System.getProperty("os.arch", "").contains("aarch"), "the Windows path is x64");
             assertEquals(6, (int) ModelServer.budgetGb(), "half of 13 GB RAM when no NVIDIA card answers");
+            // a share of its RAM, not a card's own memory: the choice of before, which the sizes measured on cards do not change
             assertTrue(ModelServer.offer().startsWith("Serve gemma-4-e4b on this machine on demand (Vulkan)"), ModelServer.offer());
             String r = ModelServer.install(null, "all", 20, false, new PrintStream(new ByteArrayOutputStream()));
             assertEquals("gemma-4-e4b", r);

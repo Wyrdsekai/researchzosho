@@ -37,6 +37,7 @@ final class ModelsTurn {
         String w = TranslateTurn.withoutAttachment(words).strip();
         if (w.isEmpty() || w.startsWith("/") || ChatWords.has("models.research", w)) return false;   // a command (/model kimi) is the chat's own, taken before any turn
         if (changeTarget(w.replaceAll("[\\s.!?。！？]+$", "")) != null) return true;   // "make X the default" is this turn's whatever X is: it resolves X or asks
+        if (saysMuchElse(w)) return false;   // work asked for, with a model named for it: the model's turn, which starts the work on that model
         boolean model = ChatWords.has("models.model", w), dflt = ChatWords.has("models.default", w), hosted = ChatWords.has("models.hosted", w), key = ChatWords.has("models.key", w);
         boolean named = !namedEntries(w).isEmpty() || !namedHosts(w).isEmpty();
         boolean ours = ChatWords.has("models.ours", w), using = ChatWords.has("models.using", w), job = JOB.matcher(w).find();
@@ -44,6 +45,49 @@ final class ModelsTurn {
         if (model && (dflt || hosted || key || named || (ours && using))) return true;
         if (dflt && (named || hosted || model)) return true;
         return named && (key || job || ChatWords.has("models.setup", w) || (ours && using));
+    }
+
+    /**
+     * How much the words may say besides the models and still be the library's own turn: fewer than {@link #ELSE_WORDS} words of four
+     * letters or more that are none of the domain's, and no sentence of {@link #ELSE_SENTENCE} such words that names nothing of the domain.
+     */
+    static final int ELSE_WORDS = 10, ELSE_SENTENCE = 8;
+
+    /**
+     * Whether the words say much besides the models. A request for work that names a model for it is the model's turn, whatever words it
+     * asks with: "looking for open-source projects about …, grouped by category so we have a clear way to review what is out there. use
+     * deepseek on openrouter (so hosted) and run for no longer than 1 hour" names an entry and a host among "we", "use", "run" and
+     * "there", was taken for a question about the entries, and was answered twice with their list while no run started (2026-12-02). The
+     * words for a research ask ({@code models.research}) cannot list every way of asking for work; how much of the words is about
+     * something else can be counted in any language.
+     */
+    static boolean saysMuchElse(String w) {
+        for (String sentence : w.split("(?<=[.!?。！？])\\s+|\\n+")) if (elseWords(sentence) >= ELSE_SENTENCE && !namesTheDomain(sentence)) return true;
+        return elseWords(w) >= ELSE_WORDS;
+    }
+
+    /** Whether the words name anything of the domain: a model, the default, a host or where a model runs, a key, an entry, a run. */
+    static boolean namesTheDomain(String w) {
+        return ChatWords.has("models.model", w) || ChatWords.has("models.default", w) || ChatWords.has("models.hosted", w) || ChatWords.has("models.key", w)
+                || JOB.matcher(w).find() || !namedEntries(w).isEmpty() || !namedHosts(w).isEmpty();
+    }
+
+    /**
+     * The words of four letters or more that are none of the domain's own (a model, the default, a host, a key, us, using, set up), no
+     * entry's or host's name and no run's id. Writing that does not space its words counts two characters as a word.
+     */
+    static int elseWords(String w) {
+        String rest = JOB.matcher(ChatWords.without(w, "models.model", "models.default", "models.hosted", "models.key", "models.ours", "models.using", "models.setup")).replaceAll(" ");
+        Set<String> names = new LinkedHashSet<>();
+        for (ModelEntries.Entry e : ModelEntries.all().values()) for (String part : (e.name() + " " + e.model() + " " + e.host()).toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+")) names.add(part);
+        int n = 0;
+        for (String t : rest.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+")) {
+            if (t.isEmpty() || names.contains(t)) continue;
+            int cps = t.codePointCount(0, t.length());
+            if (t.codePoints().anyMatch(cp -> !ChatWords.spaced(cp))) n += cps / 2;
+            else if (cps >= 4) n++;
+        }
+        return n;
     }
 
     /** The entry the words ask to make the default, as they put it, or null when the words ask for no change. */

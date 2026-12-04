@@ -30,7 +30,7 @@
  "format.as": ["re:(?i)\\bas\\s+(?:an?\\s+)?(?<fmt>md|markdown|txt|text|pdf|docx|word|epub)\\b"],
  "read_in.ask": ["re:(?i)^\\s*(?:please\\s+)?(?:read|show|give|open|translate)\\s+(?:me\\s+)?(?<what>.*?)\\s+(?:in|into)\\s+(?<lang>[\\p{L}-]+)\\s*[.!?]?\\s*$"],
  "dossier.named": ["re:(?i)^(?:the\\s+)?dossier\\s+(?:on|of|for)\\s+(?<subject>.+)$"],
- "glossary.add": ["re:(?i)^\\s*(?:in\\s+the\\s+glossary,?\\s+|for\\s+the\\s+glossary,?\\s+)?(?:render|translate|write|put)\\s+(?<term>.+?)\\s+as\\s+(?<rendering>.+?)\\s+in\\s+(?<lang>[\\p{L}-]+)\\s*(?:from now on)?\\s*[.!]?\\s*$"],
+ "glossary.add": ["re:(?i)^\\s*(?:in|for|to|into)\\s+the\\s+glossary\\s*[,:]?\\s+(?:render|translate|write|put)\\s+(?<term>.+?)\\s+as\\s+(?<rendering>.+?)\\s+in\\s+(?<lang>[\\p{L}-]+)\\s*(?:from now on)?\\s*[.!]?\\s*$", "re:(?i)^\\s*(?:render|translate|write|put)\\s+(?<term>.+?)\\s+as\\s+(?<rendering>.+?)\\s+in\\s+(?<lang>[\\p{L}-]+)\\s*,?\\s+(?:in|for|to|into)\\s+the\\s+glossary\\s*(?:from now on)?\\s*[.!]?\\s*$", "re:(?i)^\\s*(?:always\\s+(?:render|translate)|from now on\\s*,?\\s*(?:always\\s+)?(?:render|translate))\\s+(?<term>.+?)\\s+as\\s+(?<rendering>.+?)\\s+in\\s+(?<lang>[\\p{L}-]+)\\s*[.!]?\\s*$", "re:(?i)^\\s*(?:always\\s+)?(?:render|translate)\\s+(?<term>.+?)\\s+as\\s+(?<rendering>.+?)\\s+in\\s+(?<lang>[\\p{L}-]+)\\s*,?\\s+from now on\\s*[.!]?\\s*$", "re:(?i)^\\s*glossary\\s*:\\s*(?<term>.+?)\\s*(?:→|->|=)\\s*(?<rendering>.+?)\\s*\\((?<lang>[\\p{L}-]+)\\)\\s*[.!]?\\s*$"],
  "glossary.list": ["re:(?i)^\\s*(?:(?:show|list)\\s+(?:me\\s+)?(?:the\\s+)?glossary|glossary(?:\\s+list)?|what(?:'s| is) in the glossary\\??)\\s*[.?]?\\s*$"],
  "pictures.find": ["re:(?i)^\\s*(?:please\\s+|can you\\s+|could you\\s+)?(?:find|show|get|fetch|search(?:\\s+for)?|look(?:\\s+for|\\s+up)?)\\s+(?:me\\s+)?(?:some\\s+|a few\\s+|(?<n>\\d{1,2})\\s+)?(?:images|pictures|photos|photographs|pics)\\s+(?:of|for|showing|about)\\s+(?<what>.+?)\\s*[.!?]?\\s*$"],
  "pictures.keep": ["re:(?i)^\\s*(?:please\\s+|yes,?\\s+)?(?:keep|save|shelve)\\s+(?:them|those|these|all(?:\\s+of\\s+them)?|(?:the\\s+)?(?:pictures|images|photos)|(?<nums>\\d{1,2}(?:\\s*(?:,|and|&)\\s*\\d{1,2})*))\\s*[.!]?\\s*$"],
@@ -57,5 +57,9 @@
  "hint.yes_no": ["(y/N)"],
  "go": ["just go", "execute now", "no confirmation needed", "re:(?iu)(?:please[\\s,]+)?just\\s+go(?:\\s+ahead)?(?:[\\s,]+please)?", "re:(?iu)(?:please[\\s,]+)?execute(?:\\s+(?:it|this|that))?\\s+(?:now|right\\s+now|right\\s+away)(?:[\\s,]+please)?", "re:(?iu)no\\s+confirmation\\s+(?:is\\s+)?(?:needed|required|necessary)", "re:(?iu)(?:there\\s+is\\s+)?no\\s+need\\s+to\\s+(?:confirm|ask(?:\\s+me)?)", "re:(?iu)(?:please[\\s,]+)?(?:do\\s+it|go\\s+ahead|proceed)\\s+without\\s+(?:asking(?:\\s+me)?|confirmation|confirming)(?:[\\s,]+please)?", "re:(?iu)without\\s+(?:asking(?:\\s+me)?|confirmation)", "re:(?iu)(?:please[\\s,]+)?skip\\s+the\\s+confirmation", "re:(?iu)(?:do\\s+not|don't|don’t)\\s+ask(?:\\s+me)?[\\s,;:]+just\\s+(?:do\\s+it|go)"],
  "go.share": ["share", "sharing", "shared", "unshare", "relay", "tailscale", "tailnet", "cloudflare", "funnel"],
- "go.public": ["public", "publicly", "anyone", "everyone"]
+ "go.public": ["public", "publicly", "anyone", "everyone"],
+ "quick.ask": ["quick: {what}", "quick answer: {what}"],
+ "check.ask": ["check this draft: {what}", "check this draft"],
+ "quick.deeper": ["research this in depth"],
+ "quick.again": ["try again with more time"]
 }

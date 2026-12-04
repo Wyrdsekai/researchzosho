@@ -103,7 +103,7 @@ public final class Spend {
 
     /**
      * What a line's calls were for: its {@code for}; a line written before that field by its kind: research and quick are research,
-     * translate is translation, pictures is picture, chat is chat.
+     * translate is translation, pictures is picture, chat is chat, a quick answer's is a quick answer, a draft check's is a draft check.
      */
     static String purposeOf(JsonNode l) {
         String f = l.path("for").asText("");
@@ -112,6 +112,8 @@ public final class Spend {
             case "translate" -> SpendPurse.TRANSLATION;
             case "pictures" -> SpendPurse.PICTURE;
             case "chat" -> SpendPurse.CHAT;
+            case SpendPurse.ANSWER -> SpendPurse.ANSWER;
+            case SpendPurse.VERIFY -> SpendPurse.VERIFY;
             default -> SpendPurse.RESEARCH;
         };
     }
@@ -324,7 +326,7 @@ public final class Spend {
         // and the tokens their servers counted this month, sent and written; then the calls outside a run: dollars this month, all time, lines
         // at prices, lines without them this month, and their tokens this month, sent and written}: a run with no prices costs no dollars anyone can add up
         Map<String, double[]> byHost = new LinkedHashMap<>(), byEntry = new LinkedHashMap<>(), byUse = new LinkedHashMap<>();
-        for (String u : List.of(SpendPurse.CHAT, SpendPurse.NIGHTLY, SpendPurse.RESEARCH, SpendPurse.TRANSLATION, SpendPurse.PICTURE, SpendPurse.OTHER)) byUse.put(u, null);
+        for (String u : List.of(SpendPurse.CHAT, SpendPurse.NIGHTLY, SpendPurse.RESEARCH, SpendPurse.ANSWER, SpendPurse.VERIFY, SpendPurse.TRANSLATION, SpendPurse.PICTURE, SpendPurse.OTHER)) byUse.put(u, null);
         // a job's lines of one run (a stop and its resume) are one run in the counts (0.8.5); a run counts in each month it has a line in
         Set<String> counted = new HashSet<>();
         List<JsonNode> all = lines(store);
@@ -393,7 +395,7 @@ public final class Spend {
                 }
             }
         }
-        // what the calls were for: the chat, the nightly work, research, translation, pictures, other work; a use with no line is left out
+        // what the calls were for: the chat, the nightly work, research, quick answers, draft checks, translation, pictures, other work; a use with no line is left out
         ArrayNode uses = out.putArray("uses");
         for (Map.Entry<String, double[]> e : byUse.entrySet()) {
             if (e.getValue() == null) continue;
@@ -431,12 +433,14 @@ public final class Spend {
         return r.path("name").asText() + ": " + String.join("; ", parts) + cap;
     }
 
-    /** What a use is called: the chat, the nightly work, research, translation, pictures, other work. */
+    /** What a use is called: the chat, the nightly work, research, quick answers, draft checks, translation, pictures, other work. */
     static String useSaid(String purpose, Chrome c) {
         return switch (purpose) {
             case SpendPurse.CHAT -> c.t("the chat");
             case SpendPurse.NIGHTLY -> c.t("the nightly work");
             case SpendPurse.RESEARCH -> c.t("research");
+            case SpendPurse.ANSWER -> c.t("quick answers");
+            case SpendPurse.VERIFY -> c.t("draft checks");
             case SpendPurse.TRANSLATION -> c.t("translation");
             case SpendPurse.PICTURE -> c.t("pictures");
             default -> c.t("other work");

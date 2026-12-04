@@ -98,14 +98,14 @@ public final class UncheckedPages {
         }
     }
 
-    /** Check up to {@code max} waiting pages with {@code judge} (null: the library's configured model). */
+    /** Check up to {@code max} waiting pages with {@code judge} (null: the page check's own server when one is set, else the library's configured model). */
     public static Outcome recheck(LibraryStore store, ContentJudge judge, int max) throws IOException { return recheck(store, judge, max, System.currentTimeMillis()); }
 
     static Outcome recheck(LibraryStore store, ContentJudge judge, int max, long now) throws IOException {
         if (store == null || !Files.exists(file(store))) return Outcome.NONE;
         List<Pending> all = read(store);
         if (all.isEmpty()) return Outcome.NONE;
-        ContentJudge j = judge != null ? judge : ContentJudge.configured();
+        ContentJudge j = judge != null ? judge : ContentJudge.pages();
         List<Pending> done = new ArrayList<>();
         List<String> removed = new ArrayList<>();
         int checked = 0;

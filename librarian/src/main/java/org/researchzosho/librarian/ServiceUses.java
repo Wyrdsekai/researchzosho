@@ -65,6 +65,12 @@ final class ServiceUses {
     /** The ends not taken yet, by their use. */
     private static final Map<String, Ending> PENDING = new ConcurrentHashMap<>();
     private static final Object BELL = new Object();
+    /**
+     * How many times the bell was rung (guarded by {@link #BELL}): the ender waits only when nothing rang since it began its round, so an
+     * end said while it was telling another, or between its round and its wait, is told at once and not at its next round, a minute on
+     * (2026-12-03: a suite run on a loaded machine; the second of two quick answers' uses was told ended a minute late).
+     */
+    private static long rung;
     private static Thread ender;
 
     /** What a new process knows of the ends: nothing but its folder's (a test's restart of a library, in the same process). */
@@ -76,7 +82,7 @@ final class ServiceUses {
     /** The ends kept are told now, and from now until each is taken. */
     static synchronized void resume() {
         if (ender == null || !ender.isAlive()) ender = Thread.ofPlatform().daemon().name("uses-ending").start(ServiceUses::tellEnds);
-        synchronized (BELL) { BELL.notifyAll(); }
+        synchronized (BELL) { rung++; BELL.notifyAll(); }
     }
 
     /**
@@ -86,6 +92,8 @@ final class ServiceUses {
      */
     private static void tellEnds() {
         while (true) {
+            long seen;
+            synchronized (BELL) { seen = rung; }
             Path dir = ENDING.get();
             if (dir != null && Files.isDirectory(dir)) {
                 try (DirectoryStream<Path> files = Files.newDirectoryStream(dir, "*.json")) {
@@ -114,7 +122,7 @@ final class ServiceUses {
                 }
             }
             long sleep = soonest == Long.MAX_VALUE ? 60_000 : Math.max(1, Math.min(60_000, soonest - System.currentTimeMillis()));
-            try { synchronized (BELL) { BELL.wait(sleep); } }
+            try { synchronized (BELL) { if (rung == seen) BELL.wait(sleep); } }
             catch (InterruptedException ie) { return; }
         }
     }

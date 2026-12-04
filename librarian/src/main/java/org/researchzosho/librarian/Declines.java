@@ -13,6 +13,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.LocalDate;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.regex.Pattern;
 
 import org.researchzosho.drive.DeclineJudge;
@@ -99,6 +100,27 @@ public final class Declines {
         Notes outer = NOTING.get();
         NOTING.set(notes);
         return () -> { if (outer == null) NOTING.remove(); else NOTING.set(outer); };
+    }
+
+    /**
+     * {@code work}, to be run on another thread as part of what this thread does now (a clause of the cite-check read side by side): the
+     * step a reply is read against, whose bar a step named inside it keeps, and where the notes go, as they are on this thread.
+     */
+    static <T> Callable<T> carried(Callable<T> work) {
+        Step step = STEP.get();
+        Notes notes = NOTING.get();
+        if (step == null && notes == null) return work;
+        return () -> {
+            Step hadStep = STEP.get();
+            Notes hadNotes = NOTING.get();
+            if (step != null) STEP.set(step);
+            if (notes != null) NOTING.set(notes);
+            try { return work.call(); }
+            finally {
+                if (hadStep == null) STEP.remove(); else STEP.set(hadStep);
+                if (hadNotes == null) NOTING.remove(); else NOTING.set(hadNotes);
+            }
+        };
     }
 
     /**

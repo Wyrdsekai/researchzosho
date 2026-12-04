@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.Locale;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -14,7 +15,8 @@ import org.researchzosho.librarian.ModelEntries;
 import org.researchzosho.Stopping;
 
 /**
- * One narrow yes-or-no question about a text or a picture, asked of the library's own model: is this page one of the kinds the library
+ * One narrow yes-or-no question about a text or a picture, asked of the library's own model (or, for a page's text, of the page check's own
+ * server when one is set: {@link #pages}): is this page one of the kinds the library
  * leaves out, does this question need such material, does this picture show what is always dropped. The same two ways the decline
  * judge has ({@link DeclineJudge}): the typed {@link Judge} where the server gives token probabilities, and one word on the same model
  * where it does not (Amazon Bedrock, a server whose grammar does not hold). What to do with the answer is the caller's.
@@ -38,9 +40,28 @@ public final class ContentJudge {
 
     private final Judge judge;
     private final DeclineJudge.OneWord oneWord;
+    private final String server;
+    private final Supplier<PageGuard> guard;
 
     /** {@code judge}: the typed judge, or null where it cannot run; {@code oneWord}: the fallback, or null. */
-    public ContentJudge(Judge judge, DeclineJudge.OneWord oneWord) { this.judge = judge; this.oneWord = oneWord; }
+    public ContentJudge(Judge judge, DeclineJudge.OneWord oneWord) { this(judge, oneWord, ""); }
+
+    /** The same, on a server the run's trace names on the lines of its questions ({@link #PAGE_SERVER}: the page check's own); "" for none. */
+    public ContentJudge(Judge judge, DeclineJudge.OneWord oneWord, String server) { this(judge, oneWord, server, null); }
+
+    private ContentJudge(Judge judge, DeclineJudge.OneWord oneWord, String server, Supplier<PageGuard> guard) { this.judge = judge; this.oneWord = oneWord; this.server = server == null ? "" : server; this.guard = guard; }
+
+    /** The same judge with {@code g} as the first screen of the page check's two default questions ({@link PageGuard}); null for none. */
+    public ContentJudge guarded(PageGuard g) { return new ContentJudge(judge, oneWord, server, g == null ? null : () -> g); }
+
+    /** The same, the guard asked for at each page: one found while a run goes is used from the next page on ({@link PageGuard#configured(String)}). */
+    public ContentJudge guarded(Supplier<PageGuard> g) { return new ContentJudge(judge, oneWord, server, g); }
+
+    /** The guard model that screens this judge's two default page questions first, as it stands now; null when none is set or found. */
+    public PageGuard guard() { return guard == null ? null : guard.get(); }
+
+    /** The name the trace gives the server this judge asks: {@link #PAGE_SERVER} for the page check's own, "" for the run's or the library's model. */
+    public String server() { return server; }
 
     private static volatile ContentJudge override;
 
@@ -83,6 +104,68 @@ public final class ContentJudge {
         return of(eyes != null ? eyes : new DriveClient(Config.get("RESEARCHZOSHO_DRIVE", "http://localhost:8200"), Config.get("RESEARCHZOSHO_MODEL", "local-model")));
     }
 
+    // ---- the page check's own model server ----
+
+    /**
+     * The model server the questions about a page's text are asked of, and the model's name there: two settings, off unless both are set.
+     * Unset, a page is asked about on the run's own model (the library's configured one for a step with no run), as it always was. Only a
+     * page's text moves: a picture's check stays on the model that sees, the question whether a person asks about harming themselves and
+     * the offer of what a question needs stay on the run's model, and so do the decline check and the cite-check.
+     */
+    public static final String PAGE_DRIVE = "RESEARCHZOSHO_PAGE_CHECK_DRIVE", PAGE_MODEL = "RESEARCHZOSHO_PAGE_CHECK_MODEL";
+
+    /** What the run's trace calls the page check's own server, on the lines of the questions it answered ({@code drive}). */
+    public static final String PAGE_SERVER = "page-check";
+
+    /** The page check's own server and model when both settings are set; null when either is not. */
+    public static String[] ownPageSeat() {
+        String d = Config.get(PAGE_DRIVE), m = Config.get(PAGE_MODEL);
+        if (d == null || d.isBlank() || m == null || m.isBlank()) return null;
+        return new String[]{d.strip(), m.strip()};
+    }
+
+    /** Where the questions about a page's text are asked: the client, and the name the trace gives its server ({@link #PAGE_SERVER} or ""). */
+    public record PageSeat(DriveClient client, String server) { }
+
+    /**
+     * Where the questions about a page's text are asked, for a run on {@code drive} and {@code model}: the page check's own server when both
+     * settings are set, named {@link #PAGE_SERVER} on the trace; else the run's, named "". On its own server a question goes through the drive
+     * client as every billable send does (the caps' hold of the entry on that address, its slots, the wait for a job's model that is away),
+     * and is counted apart from the run's own count, on the ledger under that entry ({@link DriveClient#countedApart}). A server that does
+     * not answer is not replaced by the run's: the question is unanswered, and the page is left out ({@code PageCheck.UNCHECKED}).
+     */
+    public static PageSeat pageSeat(String drive, String model) {
+        String[] own = ownPageSeat();
+        if (own == null) return new PageSeat(new DriveClient(drive, model), "");
+        return new PageSeat(new DriveClient(own[0], own[1]).countedApart(), PAGE_SERVER);
+    }
+
+    /** The judge of a page's text for a run on {@code drive} and {@code model}: on the page check's own server when both settings are set ({@link #pageSeat}). */
+    public static ContentJudge pages(String drive, String model) {
+        ContentJudge o = override;
+        if (o != null) return o;
+        return on(pageSeat(drive, model), drive);
+    }
+
+    /**
+     * The same for the steps that have no run's drive (an address a person gave, a page shown, a page checked later): the page check's own
+     * server when both settings are set, else the library's configured model, as {@link #configured}; each question within {@link #REQUEST_TIMEOUT}.
+     */
+    public static ContentJudge pages() {
+        ContentJudge o = override;
+        if (o != null) return o;
+        PageSeat s = pageSeat(Config.get("RESEARCHZOSHO_DRIVE", "http://localhost:8200"), Config.get("RESEARCHZOSHO_MODEL", "local-model"));
+        s.client().decisionTimeout(REQUEST_TIMEOUT);
+        return on(s, Config.get("RESEARCHZOSHO_DRIVE"));
+    }
+
+    /** The judge on {@code s}, the guard model first when one is set or found for a run on {@code drive} ({@link PageGuard#configured(String)}). */
+    private static ContentJudge on(PageSeat s, String drive) {
+        DriveClient c = s.client();
+        // four tokens; a model that spends them reasoning is asked once more with room by the drive itself, within the same time (DriveClient.classify)
+        return new ContentJudge(c.givesTokenProbabilities() ? new Judge(c) : null, m -> c.classify(m, 4), s.server(), () -> PageGuard.configured(drive));   // the guard model first, when one is set or found: asked for at each page
+    }
+
     /** {@code question} about {@code state} (the text the question is about, already cut to what it needs). */
     public Reading ask(String state, String question) { return asked(state, null, question); }
 
@@ -91,9 +174,14 @@ public final class ContentJudge {
 
     private Reading asked(String state, String image, String question) {
         // the usage the caller reads next is its own turn's: a check is not the work, and is never counted as it
-        long[] turn = DriveClient.lastUsage();
-        try { return judged(state, image, question); }
-        finally { DriveClient.restoreUsage(turn); }
+        DriveClient.UsageNow turn = DriveClient.usageNow();
+        // a research run's trace, when one watches this thread: the question is a line of its own, what it was for its seat
+        DriveClient.Watch w = DriveClient.watching();
+        Object mark = w == null ? null : w.asking(image == null ? "page-check" : "picture-check", state == null ? 0 : state.length(), server);
+        Reading r = null; RuntimeException failed = null;
+        try { r = judged(state, image, question); return r; }
+        catch (RuntimeException e) { failed = e; throw e; }
+        finally { if (mark != null) w.asked(mark, r == null ? "" : r.by(), failed); DriveClient.restore(turn); }
     }
 
     private Reading judged(String state, String image, String question) {

@@ -31,7 +31,7 @@ import java.util.regex.PatternSyntaxException;
  * name a model ("translated by kimi", "checked by kimi") are read in English. The file is cut and counted, the time is said first ("about 2 minutes quick, 6 checked"), and the translation
  * runs as a job on the person's word: which tier when the words did not say, a yes when they did and the run is long. "Checked" in the
  * words is the checked tier; "as a PDF" or "as epub" the output format; "with the notes at the end" (訳注は末尾に) lists what the checks still
- * doubt at the end of the document, "no notes" (訳注なし) keeps it to the note beside it, and without either the setting decides. A line for the glossary ("render Acme Corp as アクメ社 in
+ * doubt at the end of the document, "no notes" (訳注なし) keeps it to the note beside it, and without either the setting decides. A line for the glossary ("always render Acme Corp as アクメ社 in
  * Japanese", "glossary add …") is kept across documents ({@link Glossary}).
  */
 final class TranslateTurn {
@@ -49,7 +49,7 @@ final class TranslateTurn {
      */
     static Map<String, String> places() { return Map.of("what", ".+?", "lang", ChatWords.languageNames(), "term", ".+?", "rendering", ".+?"); }
     static final Map<String, String> FORMAT = Map.of("fmt", "(?:md|markdown|txt|text|pdf|docx|word|epub)(?![\\p{IsLatin}\\p{N}])");
-    /** "glossary add Acme Corp ja アクメ社": the command form, in any language; "render Acme Corp as アクメ社 in Japanese" and its kind are the words files' ("glossary.add"). */
+    /** "glossary add Acme Corp ja アクメ社": the command form, in any language; "always render Acme Corp as アクメ社 in Japanese" and its kind are the words files' ("glossary.add"): an entry only when the words say it is one. */
     static final Pattern GLOSSARY_ADD = Pattern.compile("(?i)^\\s*glossary\\s+add\\s+(?:\"(?<term>[^\"]+)\"|(?<term2>\\S+))\\s+(?<lang>[\\p{L}-]+)\\s+(?:\"(?<rendering>[^\"]+)\"|(?<rendering2>.+?))\\s*$");
 
     /**
@@ -512,6 +512,39 @@ final class TranslateTurn {
         return session != null && words != null && pointsAtTheFile(withoutAttachment(words).strip()) && session.translateAsk() != null;
     }
 
+    /** A file's name with its format, as a document is named ("saros notes.md", "thesis.pdf"). */
+    static final Pattern FILE_NAME = Pattern.compile("(?i)[\\p{L}\\p{N}_)\\]-]\\.(?:txt|md|markdown|pdf|docx?|epub|cbz|cbr|zip|odt|rtf|html?)(?![\\p{L}\\p{N}])");
+    /** A path on a machine, as {@link #resolve} reads one. */
+    static boolean isPath(String w) { return w.matches("^(/|~/|[A-Za-z]:\\\\|\\./|\\.\\./).*") || w.contains("/") || w.contains("\\"); }
+
+    /** Whether what an ask names is a file: the one posted ("this file", "the pdf", "it", "このファイル", "ce fichier"), a file's name with its format, or a path. */
+    static boolean namesAFile(String what) {
+        String w = what == null ? "" : what.strip();
+        return w.isEmpty() || pointsAtTheFile(w) || FILE_NAME.matcher(w).find() || isPath(w);
+    }
+
+    /** Whether words that are no ask name a file anywhere in them: "this document", "the pdf", a file's name with its format, a path. */
+    static boolean namesAFileIn(String w) {
+        String n = ChatWords.nfkc(w == null ? "" : w);
+        return n.toLowerCase(Locale.ROOT).matches("(?s).*\\b(this|that|the|my) (file|epub|pdf|docx?|document|book|text|notes?)\\b.*") || FILE_NAME.matcher(n).find()
+                || n.matches("(?s).*(?:^|\\s)(?:/|~/|[A-Za-z]:\\\\)\\S+.*");
+    }
+
+    /** Whether a file was attached earlier in this conversation and is still there: an ask may mean it. */
+    static boolean fileInConversation(Librarian.Session session) {
+        if (session == null) return false;
+        for (int i = session.messages.size() - 1; i >= 0; i--) { JsonNode att = session.messages.get(i).path("att"); if (att.hasNonNull("path") && Files.isRegularFile(Path.of(att.get("path").asText()))) return true; }
+        return false;
+    }
+
+    /** Whether the ask names a document on the shelves, by its title, as {@link #resolve} finds one (the words without a "from" phrase too); nothing is written. */
+    static boolean namedOnShelves(LibraryStore store, Ask ask, String words) throws IOException {
+        if (shelved(store, ask.what()) != null) return true;
+        if (ask.from().isEmpty()) return false;
+        Ask plain = parse(words, false);
+        return plain != null && shelved(store, plain.what()) != null;
+    }
+
     /** Words about translating a document that the turn could not read as an ask ("translate", "翻訳", "traduis", "übersetze"): never the model's to improvise on. */
     static boolean mentions(String w) { return ChatWords.has("translate.mention", w); }
 
@@ -550,8 +583,15 @@ final class TranslateTurn {
             if (kept != null) ask = new Ask("this file", kept.lang(), kept.as(), kept.quality(), kept.translator(), kept.judge(), kept.notes(), kept.from(), kept.direction());
         }
         boolean fileThere = attachedId != null || (session != null && session.att != null);
-        if (ask == null && mentions(w) && (fileThere || w.toLowerCase(Locale.ROOT).matches("(?s).*\\b(this|that|the|my) (file|epub|pdf|docx?|document|book|text|notes?)\\b.*") || namesALanguage(w))) return couldNotRead(w, fileThere);
+        // words about a translation that are no ask the turn can read: its own sentence only when a file is here or the words name one; a
+        // line that only mentions translating and names a language ("research how Luther translated the Bible into German") is the model's
+        if (ask == null && mentions(w) && (fileThere || namesAFileIn(w))) return couldNotRead(w, fileThere);
         if (ask == null) return null;
+        // the turn claims the ask only when what it would act on is there or the words point at it: a document on the shelves the words
+        // name, a file with this line or earlier in this conversation, or words that point at a file not here yet ("this file", "the pdf",
+        // "notes.md", a path). A question about the world in a translation's words ("how was the Tale of Genji first translated into
+        // English?") is the model's, which has the library's tools and can ask: no "Which file?", and no ask kept for the next file
+        if (!fileThere && !fileInConversation(session) && !namesAFile(ask.what()) && !namedOnShelves(store, ask, w)) return null;
         String name = c.languageName(ask.lang());
         if (!writer) return c.t("Only the person who keeps this library and those who may write to it have documents translated: the translation goes onto the shelves.");
         // words nothing took: the chat's model copies out the part that says how the translation should read; when it cannot be asked, the reply says which words were not used
@@ -655,6 +695,24 @@ final class TranslateTurn {
             return Files.isRegularFile(p) ? p : null;
         }
         // a document on the shelves, by its title
+        String[] parts = shelved(store, w);
+        if (parts == null) return null;
+        String title = parts[1], locator = parts[0];
+        if (locator.startsWith("file://")) { Path f = Path.of(locator.substring(7)); if (Files.isRegularFile(f)) return f; }
+        // the file is gone or was never here: the shelved text, as Markdown, is what there is
+        Path copy = Translation.inbox(store).resolve((title.isBlank() ? "document" : title).replaceAll("[^A-Za-z0-9._ ()\\-\\p{L}\\p{N}]", "_") + ".md");
+        Files.createDirectories(copy.getParent());
+        Files.writeString(copy, (title.isBlank() ? "" : "# " + title + "\n\n") + parts[2], StandardCharsets.UTF_8);
+        return copy;
+    }
+
+    /**
+     * The document on the shelves a title names: the first of the index's hits whose title, file name or opening holds the words, as its
+     * capture reads (locator, title, text); null for none. A file on the shelves whose file is gone is still the document named.
+     */
+    static String[] shelved(LibraryStore store, String what) throws IOException {
+        String w = what == null ? "" : what.strip();
+        if (w.isEmpty()) return null;
         List<LibrarianIndex.Hit> hits;
         try { hits = new LibrarianIndex(store).search(w, 5, null, "raw"); } catch (Exception e) { hits = List.of(); }
         for (LibrarianIndex.Hit h : hits) {
@@ -664,12 +722,7 @@ final class TranslateTurn {
             String title = parts[1], locator = parts[0], lw = w.toLowerCase(Locale.ROOT);
             String head = parts[2].substring(0, Math.min(400, parts[2].length())).toLowerCase(Locale.ROOT);   // a document named by its heading, when the shelf's title is its file name
             if (!title.toLowerCase(Locale.ROOT).contains(lw) && !locator.toLowerCase(Locale.ROOT).endsWith("/" + lw) && !locator.toLowerCase(Locale.ROOT).endsWith("/" + lw.replace(' ', '_')) && !head.contains(lw)) continue;
-            if (locator.startsWith("file://")) { Path f = Path.of(locator.substring(7)); if (Files.isRegularFile(f)) return f; }
-            // the file is gone or was never here: the shelved text, as Markdown, is what there is
-            Path copy = Translation.inbox(store).resolve((title.isBlank() ? "document" : title).replaceAll("[^A-Za-z0-9._ ()\\-\\p{L}\\p{N}]", "_") + ".md");
-            Files.createDirectories(copy.getParent());
-            Files.writeString(copy, (title.isBlank() ? "" : "# " + title + "\n\n") + parts[2], StandardCharsets.UTF_8);
-            return copy;
+            return parts;
         }
         return null;
     }

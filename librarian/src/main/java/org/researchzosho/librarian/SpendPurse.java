@@ -19,6 +19,10 @@ final class SpendPurse implements DriveClient.Purse, AutoCloseable {
 
     /** What the calls were for, as the ledger's {@code for} field and the summary's uses say it. */
     static final String CHAT = "chat", NIGHTLY = "nightly", RESEARCH = "research", TRANSLATION = "translation", PICTURE = "picture", OTHER = "other";
+    /** A quick answer (library_quick): its one line on the ledger has this kind and this use. */
+    static final String ANSWER = "answer";
+    /** A draft checked against its pages (library_verify): its one line on the ledger has this kind and this use. */
+    static final String VERIFY = "verify";
 
     private final LibraryStore store;
     private final String purpose, jobId;

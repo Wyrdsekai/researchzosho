@@ -2128,7 +2128,7 @@ public final class Translation {
             for (DocNames.Compared x : d.failed()) b.append("| ").append(cell(x.source())).append(" | ").append(cell(x.leading())).append(" |\n");
             b.append("\n");
         }
-        b.append(c.t("A rendering is corrected with the glossary, whose rendering wins over this list: researchzosho glossary add \"<source>\" {0} \"<rendering>\", or \"render <source> as <rendering> in {1}\" in the chat; then translate the document again. A second translation of the same document into the same language reuses the model's answers and checks them again against its own first pass.", o.to(), c.languageName(o.to()))).append("\n");
+        b.append(c.t("A rendering is corrected with the glossary, whose rendering wins over this list: researchzosho glossary add \"<source>\" {0} \"<rendering>\", or \"always render <source> as <rendering> in {1}\" in the chat; then translate the document again. A second translation of the same document into the same language reuses the model's answers and checks them again against its own first pass.", o.to(), c.languageName(o.to()))).append("\n");
         return b.toString();
     }
 

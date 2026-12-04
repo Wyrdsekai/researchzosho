@@ -17,13 +17,15 @@ class ModelsGpuTest {
     @TempDir Path sys;
     Path realDrm = Gpu.SYS_DRM, realKfd = Gpu.SYS_KFD, realDev = Gpu.DEV;
     Searx.Runner realRunner = Searx.runner;
+    ModelServer.Os realOs = ModelServer.os;
 
     @BeforeEach void standIn() throws Exception {
         Files.createDirectories(sys.resolve("drm")); Files.createDirectories(sys.resolve("kfd")); Files.createDirectories(sys.resolve("dev"));
         Gpu.SYS_DRM = sys.resolve("drm"); Gpu.SYS_KFD = sys.resolve("kfd"); Gpu.DEV = sys.resolve("dev");
         Searx.runner = cmd -> new Searx.Result(0, cmd.get(0).equals("nvidia-smi") ? "nvidia-smi not found. This is AMD country.\n" : "");
+        ModelServer.os = ModelServer.Os.linux;   // these are Linux machines' cards, on whatever system the test runs
     }
-    @AfterEach void restore() { Gpu.SYS_DRM = realDrm; Gpu.SYS_KFD = realKfd; Gpu.DEV = realDev; Searx.runner = realRunner; }
+    @AfterEach void restore() { Gpu.SYS_DRM = realDrm; Gpu.SYS_KFD = realKfd; Gpu.DEV = realDev; Searx.runner = realRunner; ModelServer.os = realOs; }
 
     void amd(String pciId, long vramBytes, String kfdProps) throws Exception {
         Path d = sys.resolve("drm").resolve("card0").resolve("device");

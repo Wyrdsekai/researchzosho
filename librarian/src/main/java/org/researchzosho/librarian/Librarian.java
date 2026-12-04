@@ -704,6 +704,10 @@ public class Librarian {
      * library's, or null when the words are none of these.
      */
     private String ownTurn(String words) throws IOException {
+        // a quick answer or a draft check the person asked for in so many words (/quick, /check, the composer's box and button), and what
+        // follows one: the research it offers, a second try with more time. The library runs it; the chat never starts one by itself
+        QuickTurn.Turn q = QuickTurn.reply(store, session, patron, words);
+        if (q != null) return q.deeper() != null ? offerDeeper(q.user(), q.deeper()) : quickTurn(words, q);
         String own = ReadInTurn.reply(store, session, patron, words);
         // on the phone: a file of this machine is not translated and the pictures' turn is not taken (their words go to the model under the
         // phone's table), and the default model is not changed, which ModelsTurn does without a question
@@ -712,7 +716,7 @@ public class Librarian {
         if (own == null && !phone) { own = ImagesTurn.reply(store, session, patron, words); found = ImagesTurn.foundNow(); }
         if (own == null && phone && ModelsTurn.about(words) && ModelsTurn.changeTarget(TranslateTurn.withoutAttachment(words).strip().replaceAll("[\\s.!?。！？]+$", "")) != null) own = PhoneRules.said(null);
         if (own == null) own = ModelsTurn.reply(store, session, patron, words);   // which model is the default, why a run used one, "make deepseek the default": the library's own state
-        if (own == null && ReadInTurn.parse(words) != null) own = t(ReadInTurn.UNRESOLVED);   // an ask to read something in a language that named nothing either turn could find
+        if (own == null && ReadInTurn.pointsAtAReport(ReadInTurn.parse(words))) own = t(ReadInTurn.UNRESOLVED);   // an ask to read a report in a language that named none either turn could find; words about anything else are the model's
         if (own == null) return null;
         // the library's own turn: the person's words, and what its search found outside (a picture, its page); the reply's words hold a
         // model's too (a verdict's reason, a description, a page read in another language), and give only what the library recorded
@@ -727,6 +731,44 @@ public class Librarian {
         session.append(reply);
         record(words == null ? "" : words, List.of(), 0, 0);
         return own;
+    }
+
+    /**
+     * A quick answer's or a draft check's turn ({@link QuickTurn}): the person's message with the file it carried, and the library's reply
+     * with its result beside its words; the pages it read came from outside, so the model may open them later. The lines a terminal prints.
+     */
+    private String quickTurn(String words, QuickTurn.Turn q) throws IOException {
+        GivenAddresses.personSaid(words);
+        ObjectNode user = q.user();
+        if (session.att != null) { user.set("att", session.att); session.att = null; }
+        session.append(user);
+        for (JsonNode a : q.reply().path(FOUND)) GivenAddresses.received(a.asText(""));
+        GivenAddresses.recorded(store, q.reply().path("content").asText(""), Set.of());
+        session.append(q.reply());
+        record(words == null ? "" : words, List.of(), 0, 0);
+        return q.printed();
+    }
+
+    /**
+     * "Research this in depth" under a quick answer: the research run it offers ({@code deeper}, the call exactly as it would be sent), put
+     * to the person as the chat puts every research run before it starts: what it is, about how long it takes, the call itself and what it
+     * may cost, and a yes or a no. It is the library's own question, so a reply that is neither tells the model nothing of it.
+     */
+    private String offerDeeper(ObjectNode user, JsonNode deeper) throws IOException {
+        if (session.att != null) { user.set("att", session.att); session.att = null; }
+        session.append(user);
+        ObjectNode a = deeper.path("arguments").isObject() ? ((ObjectNode) deeper.path("arguments")).deepCopy() : M.createObjectNode();
+        String question = a.path("question").asText("");
+        long minutes = deeper.path("about_minutes").asLong(0);
+        String asked = (minutes > 0 ? t("Research “{0}” in depth? A research run reads many more sources and checks every figure; it takes about {1} minutes.", question, minutes)
+                : t("Research “{0}” in depth? A research run reads many more sources and checks every figure; a run usually takes twenty to forty minutes.", question))
+                + " " + t("Exactly: {0}", actSaid("library_research", a)) + costBefore(a) + " " + t("Start it? (yes or no)");
+        ObjectNode call = M.createObjectNode(); call.put("name", "library_research"); call.set("args", a); call.put("words", question); call.put("own", true);
+        session.offerChoice(ACT + Base64.getUrlEncoder().withoutPadding().encodeToString(M.writeValueAsBytes(call)), asked, List.of("yes", "no"));
+        ObjectNode reply = M.createObjectNode(); reply.put("role", "assistant"); reply.put("content", asked); reply.put("at", System.currentTimeMillis()); reply.put("by", "library");
+        session.append(reply);
+        record(user.path("content").asText(""), List.of(), 0, 0);
+        return asked;
     }
 
     /** One turn, with what the decline judge was unsure of in it written on the turn's line of the chat's turn log. */
@@ -1120,6 +1162,7 @@ public class Librarian {
             ObjectNode m = session.messages.get(i).deepCopy();
             if ("tool".equals(m.path("role").asText())) m.put("content", Researcher.cut(m.path("content").asText("")));
             m.remove("name"); m.remove(GivenAddresses.CALL); m.remove(GivenAddresses.OUTSIDE);   // the library's own record of the answer, not the model's to read
+            m.remove(QuickTurn.RECORD);   // a quick answer's or a draft check's result: its pages' passages are text from the web, for the person's eyes; the model reads the reply's words
             if (GoAhead.SLASH.equals(m.path("go").asText())) m.put("content", withoutSlash(m.path("content").asText("")));   // /go and a request: the model hears the request, and the library's line says the rest
             m.remove("go");
             msgs.add(m);
@@ -1605,7 +1648,7 @@ public class Librarian {
         if (name.equals("library_settings") && op.equals("set")) {
             Settings.Setting setting = Settings.named(a.path("name").asText(""));
             String key = setting == null ? a.path("name").asText("") : setting.key(), value = a.path("value").asText("").strip();
-            if (key.matches("RESEARCHZOSHO_(DRIVE|JUDGE_DRIVE|VISION_DRIVE|EMBED|RERANK)") && !value.isEmpty()) return t("send what this library asks a model to {0}", value);
+            if (key.matches("RESEARCHZOSHO_(DRIVE|JUDGE_DRIVE|VISION_DRIVE|PAGE_CHECK_DRIVE|PAGE_GUARD_DRIVE|EMBED|RERANK)") && !value.isEmpty()) return t("send what this library asks a model to {0}", value);
             String allows = ModelPlaces.changeSaid(key, value);   // the places this library avoids: what a yes lets in, in plain words
             if (allows != null) return allows;
             if (setting != null) return t("set {0} to {1}", setting.shortName(), Settings.shown(setting, value));
@@ -1921,7 +1964,7 @@ public class Librarian {
         for (String[] w : waiting) {
             if (!w[0].startsWith(ACT)) continue;
             session.answer(w[0], CHOICE, "more", w[2]);
-            try { JsonNode call = M.readTree(Base64.getUrlDecoder().decode(w[0].substring(ACT.length()))); moreAbout.add(actSaid(call.path("name").asText(""), call.path("args"))); }
+            try { JsonNode call = M.readTree(Base64.getUrlDecoder().decode(w[0].substring(ACT.length()))); if (!call.path("own").asBoolean(false)) moreAbout.add(actSaid(call.path("name").asText(""), call.path("args"))); }   // the library's own question was never the model's proposal
             catch (RuntimeException | IOException unreadable) { /* said as nothing */ }
         }
         return new Answered("", words, "");
@@ -2234,6 +2277,8 @@ public class Librarian {
         final List<ObjectNode> messages = new ArrayList<>();
         /** A file the next turn carries (name, the entry it is shelved as, its title): set by the page that shelved it, put on the turn's words once, never kept beyond. */
         public ObjectNode att;
+        /** The text of a draft the page read from a file for the next turn's check ({@link QuickTurn}): taken by that turn, never written down here. */
+        String draft;
         /** Whether the conversation had its file when this object was made, or has written it since: a file gone after that was deleted ({@link #gone}). */
         private boolean kept;
         Session(String id, Path file) { this.id = id; this.file = file; this.kept = Files.exists(file); }

@@ -13,6 +13,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -139,6 +141,38 @@ class UseEndingTest {
         assertEquals(1, taken.size(), "taken in the end, after " + asked.get() + " asks: " + taken);
         assertTrue(taken.get(0).contains("use_turn_1"), "this service is told its own end, and no other: " + taken);
         assertEquals(5, asked.get(), "four refused, the fifth taken, nothing else asked");
+    }
+
+    /**
+     * An end said while the library's ender is busy telling another is told as soon as that one is taken, not at the ender's next round a
+     * minute later (2026-12-03: two quick answers under a service, one after the other; the second's end was said while the first's was on
+     * its way, the ring went unheard, and the service heard of it a minute late, in a suite run on a loaded machine). The stand-in holds
+     * the first end until the second has been said, so the ring comes while the ender is not waiting for it, every time.
+     */
+    @Test
+    void anEndSaidWhileAnotherIsBeingToldIsToldOnceThatOneIsTaken() throws Exception {
+        long bound = 20;   // seconds: a bound on latches a working ender never comes near, so a broken one fails instead of hanging
+        ServiceUses.ENDING.set(null);
+        ServiceUses.forget();   // the ends earlier tests of this process left for services that are gone: their back-off would wake the ender
+        CountDownLatch firstArrived = new CountDownLatch(1), firstMayGo = new CountDownLatch(1), secondTaken = new CountDownLatch(1);
+        up = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        up.createContext(Uses.END, x -> {
+            String body = new String(x.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            if (body.contains("use_first")) {
+                firstArrived.countDown();
+                try { firstMayGo.await(bound, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            if (body.contains("use_second")) secondTaken.countDown();
+            byte[] b = "{\"closed\":true}".getBytes(StandardCharsets.UTF_8);
+            x.sendResponseHeaders(200, b.length); x.getResponseBody().write(b); x.close();
+        });
+        up.start();
+        ServiceAccess.service = "http://127.0.0.1:" + up.getAddress().getPort();
+        ServiceUses.end("use_first", "done");
+        assertTrue(firstArrived.await(bound, TimeUnit.SECONDS), "the first end is on its way to the service");
+        ServiceUses.end("use_second", "done");   // said while the ender waits for the service's answer to the first
+        firstMayGo.countDown();
+        assertTrue(secondTaken.await(bound, TimeUnit.SECONDS), "the second end is told once the first is taken");
     }
 
     @Test

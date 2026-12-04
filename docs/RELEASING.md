@@ -44,7 +44,11 @@ running one through `update now`, installs the runtime build and updates it too,
 quarantines every file of the runtime build and runs it, which is what a browser download meets:
 the runtime's binaries carry Adoptium's Developer ID signature and notarization, and jlink copies
 them unchanged, so no signing of ours is involved. Run the pass on every platform the release
-claims; the tests are `./gradlew :librarian:test :client:test`, the same command CI runs.
+claims; the tests are `./gradlew :librarian:test :client:test`, every test. CI runs the first tier of
+them, `./gradlew :librarian:test :client:test -Ptier=one`: every test class but those listed in
+`librarian/gates-only-tests.txt`, which start real programs, open raw sockets or wait on real time and
+fail now and then on a shared runner for no fault of the program. Those run here, with all the rest,
+on each platform before a release.
 
 ### The pinned models' chat templates
 

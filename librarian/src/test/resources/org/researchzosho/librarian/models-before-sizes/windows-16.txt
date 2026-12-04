@@ -1,0 +1,62 @@
+RESULT<<qwen3.5-9b>>
+SAID<<  Downloading the model Qwen3.5-9B-Q4_K_M.gguf (about 6 GB) into /home/user/models. This is a large file and can take a while; it is checked when it is done.
+  Downloading mmproj-qwen3.5-9b-F16.gguf (about 1 GB). With it the model can read pictures, such as scanned pages and photographs.
+  Fetching llama-swap 255, the small program that starts the model when something needs it and stops it when nothing does.
+  Fetching llama.cpp b10929, the program that runs the model, in its version for Vulkan.
+  downloading Qwen3-Embedding-0.6B-Q8_0.gguf (about 0.6 GB) into /home/user/models
+  There is no room on the card beside the model for the guard model (it needs about GUARD GB), so it is not added. Without it the model checks each page a research run fetches alone, as before.
+  Done. The model starts by itself at http://127.0.0.1:8211 when the library needs it (it runs on Vulkan), and stops again after 10 minutes with nothing to do, so it only uses the machine while it works. The library is set to use it.
+  the embeddings server (Qwen/Qwen3-Embedding-0.6B) comes up at the same address beside it and stays; search by meaning is on. `researchzosho rebuild` indexes what is already on the shelves with it.
+>>
+FILE config.yaml<<# ResearchZosho: the model server on demand. llama-swap listens on 8211; the server starts on the first request
+# and stops after ttl seconds idle. `researchzosho model status` reads it.
+healthCheckTimeout: 600
+startPort: 10001
+logLevel: info
+models:
+  "qwen3.5-9b":
+    cmd: /home/user/.researchzosho/model/llama/llama-server.exe -m /home/user/models/Qwen3.5-9B-Q4_K_M.gguf --mmproj /home/user/models/mmproj-qwen3.5-9b-F16.gguf --host 127.0.0.1 --port ${PORT} --jinja -c 32768 --parallel 1 -ngl 99 --flash-attn on --chat-template-kwargs "{\"enable_thinking\":false}"
+    proxy: http://127.0.0.1:${PORT}
+    ttl: 600
+    aliases: ["local-model", "Qwen3.5-9B-Q4_K_M.gguf", "/m/Qwen3.5-9B-Q4_K_M.gguf"]
+  "embed":
+    cmd: /home/user/.researchzosho/model/llama/llama-server.exe -m /home/user/models/Qwen3-Embedding-0.6B-Q8_0.gguf --host 127.0.0.1 --port ${PORT} --embedding --pooling last -c 8192 -b 8192 -ub 8192 -ngl 99
+    proxy: http://127.0.0.1:${PORT}
+    checkEndpoint: /health
+    ttl: 300
+    aliases: ["Qwen/Qwen3-Embedding-0.6B", "text-embedding"]
+groups:
+  "embedding":
+    swap: false
+    exclusive: false
+    persistent: true
+    members: ["embed"]
+>>
+FILE plan.properties<<# ResearchZosho: what `model install` was told; a later release rewrites config.yaml from this
+name=qwen3.5-9b
+file=/home/user/models/Qwen3.5-9B-Q4_K_M.gguf
+ctx=32768
+parallel=1
+extra=--chat-template-kwargs '{"enable_thinking":false}'
+gpus=all
+idle_minutes=10
+share=false
+chosen=suggested
+>>
+FILE guard.properties<<# ResearchZosho: what became of the guard model beside the model
+guard=no-room
+guard_tried=TODAY
+>>
+FILE previous<<http://localhost:2
+
+
+>>
+FILE start.ps1<<# ResearchZosho: start the model proxy (llama-swap) in the background; a logon task runs this, and `researchzosho model install` ran it once now
+$kept = '/home/user/.researchzosho/model/llama-swap.pid'
+$ours = $null
+if (Test-Path $kept) { $ours = Get-Process -Id ([int](Get-Content $kept -TotalCount 1)) -ErrorAction SilentlyContinue }
+if (-not ($ours -and $ours.ProcessName -eq 'llama-swap')) {
+  $started = Start-Process -FilePath '/home/user/.researchzosho/model/llama-swap.exe' -ArgumentList '--config','"/home/user/.researchzosho/model/config.yaml"','--listen','127.0.0.1:8211' -WindowStyle Hidden -RedirectStandardOutput '/home/user/.researchzosho/model/llama-swap.log' -RedirectStandardError '/home/user/.researchzosho/model/llama-swap.err' -PassThru
+  Set-Content -Path $kept -Value $started.Id
+}
+>>

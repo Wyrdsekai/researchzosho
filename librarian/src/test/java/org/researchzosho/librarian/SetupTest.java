@@ -271,13 +271,17 @@ class SetupTest {
 
     @Test
     void theMeasuredModelTableAnswersByCard() {
-        assertEquals("24 GB of VRAM or more", Models.tierFor(48).card());
-        assertEquals("16 GB of VRAM", Models.tierFor(16).card());
-        assertEquals("16 GB of VRAM", Models.tierFor(15.996).card(), "a 16 GB card reports 15,996 MB");
-        assertEquals("16 GB of VRAM", Models.tierFor(23.4).card(), "under 24 is the 16 GB row");
-        assertEquals("8 GB of VRAM", Models.tierFor(12).card());
-        assertEquals("4 GB of VRAM", Models.tierFor(6).card());
-        assertEquals("2 GB of VRAM", Models.tierFor(3).card());
+        // the tier is the model `model install` sets up on a card of that size with nothing else on it (the sizes measured 2026-12-03)
+        assertEquals("Qwen3.8-27B at 4-bit: from 22.6 GB free on the graphics card", Models.tierFor(48).card());
+        assertEquals("gpt-oss-20b: from 15.3 GB free on the graphics card", Models.tierFor(16).card());
+        assertEquals("gpt-oss-20b: from 15.3 GB free on the graphics card", Models.tierFor(15.996).card(), "a 16 GB card reports 15,996 MB");
+        assertEquals("Qwen3.8-27B at 4-bit: from 22.6 GB free on the graphics card", Models.tierFor(23.4).card(), "23.4 GB holds the 27B for two requests at once beside the embeddings server");
+        assertEquals("gpt-oss-20b: from 15.3 GB free on the graphics card", Models.tierFor(20).card(), "the 27B is not offered for one request at a time, which 20 GB would hold");
+        assertEquals("Qwen3.5 9B at 4-bit: from 8.6 GB free on the graphics card", Models.tierFor(12).card());
+        assertEquals("Gemma 4 E4B at 4-bit: from 4.8 GB free on the graphics card", Models.tierFor(6).card(), "beside the embeddings server only Gemma 4 E2B fits a 6 GB card, so it gives way to E4B");
+        assertEquals("Gemma 4 E2B at 4-bit: from 2.9 GB free on the graphics card", Models.tierFor(4.7).card(), "4.7 GB does not hold E4B even alone (4.8), so E2B stays beside the embeddings server");
+        assertEquals("Gemma 4 E2B at 4-bit: from 2.9 GB free on the graphics card", Models.tierFor(3).card(), "the embeddings server gives way");
+        assertNull(Models.tierFor(2));
         assertNull(Models.tierFor(1));
         String s = Models.describe(16);
         assertTrue(s.contains("gpt-oss-20b") && s.contains("Gemma 4 26B-A4B") && s.contains("http://127.0.0.1:8080"), s);

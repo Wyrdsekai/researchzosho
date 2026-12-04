@@ -88,6 +88,7 @@ final class HelpersInstall {
             };
         }
         @Override public boolean answers(Helper h) {
+            if (h == Helper.GUARD) return ModelServer.guardInConfig() && ModelServer.health.test(ModelServer.URL);   // beside the model on this machine's model server
             String a = switch (h) {
                 case EMBED -> Embed.address();
                 case WHISPER -> "http://127.0.0.1:" + Video.WHISPER_PORT;
@@ -321,7 +322,7 @@ final class HelpersInstall {
                 else if ((h == Helper.LIKENESS || h == Helper.COMIC) && several) { out.println("  " + h.said + ": set up already; it runs on the processor in each set"); serves.add(h); }
                 else { out.println("  " + h.said + ": set up already"); serves.add(h); }
             } else if (m.answers(h)) { out.println("  " + h.said + ": answers here, so it is served too"); serves.add(h); }
-            else out.println("  " + h.said + ": not running here, so it is left out" + (h == Helper.EMBED ? " (researchzosho embed start starts one)" : " (researchzosho video install sets it up)"));
+            else out.println("  " + h.said + ": not running here, so it is left out" + (h == Helper.EMBED ? " (researchzosho embed start starts one)" : h == Helper.GUARD ? " (researchzosho model install puts one beside the model when the card has room)" : " (researchzosho video install sets it up)"));
         }
         if (!missing.isEmpty()) {
             long all = 0; for (long b : need.values()) all += b;

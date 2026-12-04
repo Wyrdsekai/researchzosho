@@ -68,7 +68,7 @@ final class PhoneRules {
             "library_models", Set.of("", "list"));
 
     /** The tools of work and saving, each with its own rule below. */
-    static final Set<String> WORK = Set.of("library_research", "library_translate", "library_images", "library_add", "library_submit", "library_tell");
+    static final Set<String> WORK = Set.of("library_research", "library_quick", "library_verify", "library_translate", "library_images", "library_add", "library_submit", "library_tell");
 
     /** The picture operations a phone may ask for. */
     static final Set<String> PICTURE_OPS = Set.of("", "find", "describe", "judge", "keep", "collect");
@@ -93,7 +93,7 @@ final class PhoneRules {
         Set<String> reads = READ_OPS.get(n);
         if (reads != null) return reads.contains(op) ? null : "from the phone " + n + " only reads";
         return switch (n) {
-            case "library_research" -> spend(store, phone, named(args, "model", true));
+            case "library_research", "library_quick", "library_verify" -> spend(store, phone, named(args, "model", true));
             case "library_translate" -> op.equals("glossary") ? "the glossary is changed on the library's own network" : firstOf(spend(store, phone, named(args, "model", true)), spend(store, phone, named(args, "judge", false)));
             case "library_images" -> PICTURE_OPS.contains(op) ? null : "from the phone pictures are found, described, judged and kept";
             case "library_add" -> {

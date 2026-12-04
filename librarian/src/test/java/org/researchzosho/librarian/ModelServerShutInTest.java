@@ -9,6 +9,7 @@ import org.researchzosho.Config;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -16,6 +17,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -56,12 +58,34 @@ class ModelServerShutInTest {
         boolean images = true, proxyUpWhenShut = true, started, bridgesRouted = true;
         String controlSaid = "13.33.109.46";
         String modelShut = "", modelOpen = "", embedShut = "", embedOpen = "";   // "": answers; "!why": does not
+        String startSays = "", computeCap = "8.9", linger = "no";                // the model's program started once by its script; the card's kind; login linger
+        int startCode = 1, freeMiB = 16380, freeWhenAsked = -1;                 // freeWhenAsked: what is free once the model is asked (a desktop took the rest)
 
         boolean shutNow() { try { return Files.readString(ModelServer.dir().resolve("config.yaml")).contains("proxy: http://172.") || Files.readString(ModelServer.dir().resolve("config.yaml")).contains("proxy: http://10."); } catch (IOException e) { return false; } }
+
+        /** The link systemctl makes in the folder of what default.target wants when it enables a unit, and takes away when it disables it. */
+        Path wanted() { return ModelServer.unitPath(ModelServer.Os.linux).resolveSibling("default.target.wants").resolve(ModelServer.UNIT + ".service"); }
 
         ModelServer.Result run(List<String> cmd) {
             ran.add(cmd);
             String c = cmd.get(0), all = String.join(" ", cmd);
+            if (c.endsWith("run.sh")) return new ModelServer.Result(startCode, startSays);
+            if (c.equals("loginctl")) {
+                if (cmd.get(1).equals("show-user")) return new ModelServer.Result(0, linger + "\n");
+                if (cmd.get(1).equals("enable-linger")) linger = "yes";
+                if (cmd.get(1).equals("disable-linger")) linger = "no";
+                return new ModelServer.Result(0, "");
+            }
+            if (c.equals("nvidia-smi") && all.contains("memory.free")) return new ModelServer.Result(0, freeMiB + "\n");
+            if (c.equals("nvidia-smi") && all.contains("compute_cap")) return computeCap == null ? new ModelServer.Result(2, "Field \"compute_cap\" is not a valid field to query.\n") : new ModelServer.Result(0, computeCap + "\n");
+            if (c.equals("systemctl") && cmd.contains("enable")) {
+                try { Files.createDirectories(wanted().getParent()); Files.writeString(wanted(), "link"); } catch (IOException e) { return new ModelServer.Result(1, e.toString()); }
+            }
+            if (c.equals("systemctl") && cmd.contains("disable")) {
+                started = false;
+                try { Files.deleteIfExists(wanted()); } catch (IOException e) { return new ModelServer.Result(1, e.toString()); }
+                return new ModelServer.Result(0, "");
+            }
             if (c.equals("ip")) {   // the machine's routes, and one for each Docker network: its bridge is an interface of the machine (not so with rootless Docker)
                 StringBuilder b = new StringBuilder(routes);
                 if (bridgesRouted) networks.forEach((name, net) -> { String subnet = net.split(" ")[1]; if (!routes.contains(subnet + " dev br-")) b.append(subnet).append(" dev br-6bd65cf20e25 proto kernel scope link src ").append(subnet.replaceFirst("\\.\\d+/\\d+$", ".1")).append(" linkdown\n"); });
@@ -112,7 +136,7 @@ class ModelServerShutInTest {
             };
             ModelServer.health = base -> started && (proxyUpWhenShut || !shutNow());
             ModelServer.asker = new ModelServer.Asker() {
-                @Override public String complete(String base, String model, int seconds) { asked.add("complete " + (shutNow() ? "shut" : "open")); return shutNow() ? modelShut : modelOpen; }
+                @Override public String complete(String base, String model, int seconds) { asked.add("complete " + (shutNow() ? "shut" : "open")); if (freeWhenAsked >= 0) freeMiB = freeWhenAsked; return shutNow() ? modelShut : modelOpen; }
                 @Override public String embed(String base, int seconds) { asked.add("embed " + (shutNow() ? "shut" : "open")); return shutNow() ? embedShut : embedOpen; }
                 @Override public void rest(String base) { asked.add("rest"); }
             };
@@ -141,6 +165,47 @@ class ModelServerShutInTest {
         ModelServer.os = realOs; ModelServer.runner = realRunner; ModelServer.downloader = realDownloader; ModelServer.health = realHealth; ModelServer.asker = realAsker; ModelServer.SECOND_MS = 1000;
         System.setProperty("user.home", realHome);
         Config.invalidate();
+    }
+
+    @Test
+    void anUninstallTriesAgainWhatAProgramJustStoppedStillHolds() throws Exception {
+        // Windows, 2026-12-03: `model uninstall` given right after the model had answered could not delete llama.cpp's DLLs (the program,
+        // stopped a moment before, still held them), failed on the folder that was not empty, said only that folder's path and ended with 1
+        assertFalse(install().startsWith("!"));
+        Path dir = ModelServer.dir(), dll = dir.resolve("llama").resolve("ggml.dll");
+        Files.createDirectories(dll.getParent()); Files.writeString(dll, "x");
+        AtomicInteger tries = new AtomicInteger();
+        try {
+            ModelServer.deleter = p -> {
+                if (p.equals(dll) && tries.getAndIncrement() < 2) throw new FileSystemException(p.toString(), null, "The process cannot access the file because it is being used by another process");
+                Files.deleteIfExists(p);
+            };
+            String said = ModelServer.uninstall(true);
+            assertFalse(said.startsWith("!") || said.contains("could not be removed"), said);
+            assertTrue(said.startsWith("removed the service and the proxy; the model files in "), said);
+            assertEquals(3, tries.get(), "held twice, let go the third time");
+            assertFalse(Files.exists(dir), "the folder is gone");
+        } finally { ModelServer.deleter = Files::deleteIfExists; }
+    }
+
+    @Test
+    void anUninstallSaysWhatIsStillHeldAndTheNextOneRemovesIt() throws Exception {
+        assertFalse(install().startsWith("!"));
+        Path dir = ModelServer.dir(), dll = dir.resolve("llama").resolve("ggml.dll");
+        Files.createDirectories(dll.getParent()); Files.writeString(dll, "x");
+        try {
+            ModelServer.deleter = p -> {
+                if (p.equals(dll)) throw new FileSystemException(p.toString(), null, "The process cannot access the file because it is being used by another process");
+                Files.deleteIfExists(p);
+            };
+            String said = ModelServer.uninstall(true);
+            assertFalse(said.startsWith("!"), "the model server is uninstalled; a file left is said, it is no failure: " + said);
+            assertTrue(said.endsWith("; 1 file of it in " + dir + " could not be removed yet, because a program that was just stopped still holds it: give this command again in a moment"), said);
+            assertTrue(Files.exists(dll) && !Files.exists(dir.resolve("config.yaml")), "all but the held file is gone");
+        } finally { ModelServer.deleter = Files::deleteIfExists; }
+        String again = ModelServer.uninstall(true);
+        assertTrue(again.startsWith("no model server of this program's is set up here; what an install or an uninstall before this one left in " + dir + " is removed"), again);
+        assertFalse(Files.exists(dir));
     }
 
     String install() {
@@ -794,5 +859,279 @@ class ModelServerShutInTest {
         ModelServer.health = base -> false;
         assertFalse(ModelServer.uninstall(true).contains("stays, since"));
         assertFalse(Files.exists(dir));
+    }
+
+    // ---- a model that does not start (2026-12-03: a 4 GB card, the install said "Done") ----
+
+    /** What llama.cpp's server said, last, when it was started by hand on the machine of 2026-12-03. */
+    static final String OUT_OF_MEMORY = "E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 1346.03 MiB on device 0: cudaMalloc failed: out of memory\n"
+            + "E llama_init_from_model: failed to initialize the context: failed to allocate compute pp buffers\n"
+            + "E srv  server_run_i: exiting due to model loading error\n";
+    static final String PREMATURE = "!it returned HTTP 500: unspecific error: upstream command exited prematurely";
+
+    String installFails() {
+        var out = new ByteArrayOutputStream();
+        String r = ModelServer.install(null, "all", 10, false, new PrintStream(out, true));
+        assertTrue(r.startsWith("!"), r + "\n" + out);
+        return r.substring(1) + "\n----\n" + out;
+    }
+
+    @Test
+    void aModelThatAnswersNeitherWayIsAFailedInstallThatLeavesNothingRunningOrSetToStartAndSaysWhy() throws Exception {
+        // the card is free when the install chooses; once the model is asked, a desktop holds all but 3.6 GB of it
+        machine.modelShut = PREMATURE; machine.modelOpen = PREMATURE; machine.startSays = OUT_OF_MEMORY; machine.freeWhenAsked = 3686;
+        Config.set("RESEARCHZOSHO_DRIVE", "http://192.168.1.30:8080");   // a drive the person had set: it stays
+        String said = installFails(), r = said.substring(0, said.indexOf("\n----\n")), out = said.substring(said.indexOf("\n----\n") + 6);
+        Path dir = ModelServer.dir(), models = home.resolve("models");
+        assertEquals("it did not start, because it does not fit in the graphics card's memory: the card has 16 GB, 3.6 GB of it free now, and the model's program ran out of it while it started "
+                + "(allocating 1346.03 MiB on device 0: cudaMalloc failed: out of memory). Nothing of the model server is left running or set to start, and the library's settings are as they were. "
+                + "The model files in " + models + " stay, so another try does not download them again. To try again when more of the card is free: researchzosho model install. "
+                + "To use a model that runs on another machine instead: researchzosho model use <its address>", r);
+        // nothing that says it worked, and nothing that blames the way out
+        for (String no : List.of("Done.", "The library is set to use it", "could not be set up with no way out", "so it can reach the network", "search by meaning is on"))
+            assertFalse(out.contains(no), no + ": " + out);
+        assertTrue(out.contains("The model did not answer with no way out to the network (it returned HTTP 500: unspecific error: upstream command exited prematurely). It is asked once more, set up the way earlier versions did, which can reach the network, to see whether that was the cause."), out);
+        assertEquals(List.of("rest", "embed shut", "rest", "complete shut", "complete open"), machine.asked, "asked the earlier way, and nothing after it did not answer there");
+        // the settings as they were: the drive the person had, no model and no embeddings of this install
+        assertEquals("http://192.168.1.30:8080", Config.get("RESEARCHZOSHO_DRIVE"));
+        assertNull(Config.stored("RESEARCHZOSHO_MODEL")); assertNull(Config.stored("RESEARCHZOSHO_EMBED"));
+        // nothing running or set to start: the service disabled and its unit gone, the network gone, the containers stopped
+        assertTrue(machine.ranLine("systemctl", "--user", "disable", "--now", "researchzosho-model") && !Files.exists(ModelServer.unitPath(ModelServer.Os.linux)), machine.ran.toString());
+        assertTrue(machine.networks.isEmpty() && machine.ranLine("docker", "stop", "researchzosho-model"), machine.ran.toString());
+        assertFalse(machine.started, "the proxy is stopped");
+        // the reason was read from the model's program, started once by its own script with no port given, after the proxy stopped
+        int disabled = indexOf("systemctl", "--user", "disable", "--now", "researchzosho-model"), startedOnce = indexOf(dir.resolve("run.sh").toString(), "");
+        assertTrue(disabled >= 0 && startedOnce > disabled, "the proxy is stopped before the model is started once: " + machine.ran);
+        assertEquals(OUT_OF_MEMORY, Files.readString(dir.resolve(ModelServer.START_LOG)));
+        // of its own folder only what was downloaded and what says why stays; the model's files stay where they are
+        try (var left = Files.list(dir)) { assertEquals(List.of("last-try.properties", "llama-swap", "model-start.log"), left.map(p -> p.getFileName().toString()).sorted().toList()); }
+        assertTrue(Files.exists(models.resolve("gpt-oss-20b-F16.gguf")) && Files.isDirectory(Embed.dir().resolve(Embed.FOLDER)), "the downloads stay");
+        // `model` says there is none, and why the last try did not work
+        String status = ModelServer.status();
+        assertTrue(status.contains("  drive: http://192.168.1.30:8080\n  no model server of this machine's own (`researchzosho model install` sets one up)\n  last try: on ") && status.contains(" `researchzosho model install` did not work: the model did not start, because it does not fit in the graphics card's memory: the card has 16 GB, 3.6 GB of it free now") && status.endsWith(". researchzosho model install tries again.\n"), status);
+        assertFalse(status.contains("network:") || status.contains("model: gpt-oss"), status);
+        // a second try downloads nothing again, and fails the same way
+        int fetched = machine.fetched.size(); machine.asked.clear(); machine.freeMiB = 16380;
+        assertTrue(installFails().startsWith("it did not start, because it does not fit in the graphics card's memory"));
+        assertEquals(fetched, machine.fetched.size(), "nothing downloaded again: " + machine.fetched);
+        // uninstall removes what was left, and says what it was
+        String u = ModelServer.uninstall(true);
+        assertEquals("no model server of this program's is set up here; what an install or an uninstall before this one left in " + dir + " is removed, and the model files in " + models + " stay", u);
+        assertFalse(Files.exists(dir));
+        assertEquals("http://192.168.1.30:8080", Config.get("RESEARCHZOSHO_DRIVE"));
+        assertEquals("no model server of this program's is set up here, so there was nothing to remove", ModelServer.uninstall(true));
+        // and once that model answers, the next install works, and leaves nothing of a try that failed before it
+        machine.freeMiB = 16380;
+        installFails();
+        assertTrue(Files.exists(dir.resolve(ModelServer.LAST_TRY)), "the control");
+        machine.modelShut = ""; machine.modelOpen = ""; machine.freeMiB = 16380;
+        assertTrue(install().contains("Done."));
+        assertFalse(Files.exists(dir.resolve(ModelServer.LAST_TRY)) || Files.exists(dir.resolve(ModelServer.START_LOG)));
+        assertFalse(ModelServer.status().contains("last try"), ModelServer.status());
+        assertEquals(ModelServer.URL, Config.get("RESEARCHZOSHO_DRIVE"));
+    }
+
+    int indexOf(String... words) { return machine.ran.indexOf(List.of(words)); }
+
+    @Test
+    void aFailedInstallOverOneWhoseProxyWasDownPutsTheSettingsBackAsUninstallWould() throws Exception {
+        Config.set("RESEARCHZOSHO_DRIVE", "http://192.168.1.30:8080");
+        install();
+        assertEquals(ModelServer.URL, Config.get("RESEARCHZOSHO_DRIVE"), "the control: the library uses the install");
+        machine.started = false;   // its proxy does not answer now, so `model install` sets it up afresh
+        machine.modelShut = PREMATURE; machine.modelOpen = PREMATURE; machine.startSays = OUT_OF_MEMORY;
+        String r = installFails();
+        assertTrue(r.contains("Nothing of the model server is left running or set to start, and the library's settings are as they were before a model server was set up here (the drive is back to http://192.168.1.30:8080; embeddings off (search by words)). "), r);
+        assertEquals("http://192.168.1.30:8080", Config.get("RESEARCHZOSHO_DRIVE"), "never pointed at a model server that is gone");
+        assertEquals("off", Config.stored("RESEARCHZOSHO_EMBED"));
+    }
+
+    @Test
+    void aSwitchToAModelThatDoesNotStartDoesNotSayTheModelWasNotChanged() throws Exception {
+        install();
+        machine.modelShut = PREMATURE; machine.modelOpen = PREMATURE; machine.startSays = OUT_OF_MEMORY;
+        var out = new ByteArrayOutputStream();
+        assertEquals(1, ModelServer.command(new String[]{"switch", "qwen3.5-9b"}, 0, new PrintStream(out, true)));
+        assertTrue(out.toString().contains("  The model could not be switched: it did not start, because it does not fit in the graphics card's memory"), "the switch's uninstall took the model it had: " + out);
+        assertFalse(out.toString().contains("The model was not changed"), out.toString());
+        // a switch that fails before its uninstall changed nothing, and says so as before
+        machine.install(); machine.started = false; machine.modelShut = ""; machine.modelOpen = "";
+        install();
+        out.reset();
+        assertEquals(1, ModelServer.command(new String[]{"switch", "no-such-model"}, 0, new PrintStream(out, true)));
+        assertTrue(out.toString().startsWith("  The model was not changed: no model called no-such-model"), out.toString());
+    }
+
+    @Test
+    void anInstallWhoseProxyDoesNotAnswerIsTakenOutAgainToo() throws Exception {
+        Config.set(ModelServer.MODEL_NETWORK, "open");
+        ModelServer.health = base -> false;   // the proxy never answers
+        String r = installFails();
+        assertTrue(r.startsWith("the model server did not start, because the proxy did not answer at http://127.0.0.1:8211 within 30 s (its log: journalctl --user -u researchzosho-model). Nothing of the model server is left running or set to start"), r);
+        assertTrue(machine.ranLine("systemctl", "--user", "disable", "--now", "researchzosho-model") && !Files.exists(ModelServer.unitPath(ModelServer.Os.linux)), machine.ran.toString());
+        assertFalse(machine.ran.stream().anyMatch(c -> c.get(0).endsWith("run.sh")), "the model was never asked: its program is not started for a reason");
+        assertFalse(Files.exists(ModelServer.dir().resolve("config.yaml")) || Files.exists(ModelServer.dir().resolve("plan.properties")));
+    }
+
+    @Test
+    void anEarlierInstallWhoseModelAnswersNeitherWayKeepsItsFilesAndItsPlanAndTheLibraryIsNotPointedAtIt() throws Exception {
+        Map<String, String> before = installOf080();
+        String planBefore = file("plan.properties");
+        Config.set("RESEARCHZOSHO_DRIVE", "http://192.168.1.30:8080");
+        machine.modelShut = PREMATURE; machine.modelOpen = PREMATURE; machine.startSays = "E gguf_init_from_file: failed to open GGUF file '/m/gpt-oss-20b-F16.gguf' (No such file or directory)\n";
+        String said = installFails(), r = said.substring(0, said.indexOf("\n----\n")), out = said.substring(said.indexOf("\n----\n") + 6);
+        assertEquals("it does not start, because the model's program could not read the model file (failed to open GGUF file '/m/gpt-oss-20b-F16.gguf' (No such file or directory)). "
+                + "It may have been moved, deleted or not fully downloaded. The model server stays set up as it was, and the library's settings are as they were. "
+                + "To try again: researchzosho model install (it downloads the file again when it is not there)", r);
+        for (var f : before.entrySet()) assertEquals(f.getValue(), file(f.getKey()), f.getKey() + " is what it was, to the letter");
+        assertEquals(planBefore, file("plan.properties"), "no line says it can reach the network because of a model that does not start");
+        assertFalse(out.contains("could not be set up with no way out"), out);
+        assertEquals("http://192.168.1.30:8080", Config.get("RESEARCHZOSHO_DRIVE"), "the library is not pointed at a model that does not start");
+        int stopped = indexOf("systemctl", "--user", "stop", "researchzosho-model"), once = indexOf(ModelServer.dir().resolve("run.sh").toString(), "");
+        assertTrue(stopped >= 0 && once > stopped && machine.ran.lastIndexOf(List.of("systemctl", "--user", "restart", "researchzosho-model")) > once, "stopped for the start once, and started again after: " + machine.ran);
+        // set up with no way out by an install cut short before its proof: its no-way-out files and its plan lines come back as they were
+        machine.modelShut = ""; machine.modelOpen = "";
+        install();   // the model answers again: changed over and proven
+        assertEquals("shut", plan().get("network"));
+        machine.modelShut = PREMATURE; machine.modelOpen = PREMATURE;
+        ModelServer.rewriteNet(ModelServer.dir(), ModelServer.shutProperties(ModelServer.Shut.of(RANGE), false, false));
+        Map<String, String> shutFiles = Map.of("config.yaml", file("config.yaml"), "run.sh", file("run.sh"));
+        String shutPlan = file("plan.properties");
+        assertTrue(installFails().startsWith("it does not start, because"));
+        for (var f : shutFiles.entrySet()) assertEquals(f.getValue(), file(f.getKey()), f.getKey());
+        assertEquals(shutPlan, file("plan.properties"));
+        assertEquals("shut", plan().get("network"));
+    }
+
+    @Test
+    void theReasonIsReadFromTheModelsProgramAndSaidForAPerson() {
+        Path log = Path.of("/home/user/.researchzosho/model/model-start.log");
+        machine.freeMiB = 3686;
+        var oom = ModelServer.whyNotStarted(new ModelServer.Result(1, "I loading the model\n" + OUT_OF_MEMORY), "it returned HTTP 500", log);
+        assertEquals("it does not fit in the graphics card's memory: the card has 16 GB, 3.6 GB of it free now, and the model's program ran out of it while it started (allocating 1346.03 MiB on device 0: cudaMalloc failed: out of memory)", oom.because());
+        var vulkan = ModelServer.whyNotStarted(new ModelServer.Result(1, "ggml_vulkan: Device memory allocation of size 1411383296 failed.\nggml_vulkan: Requested buffer size exceeds device memory allocation limit: ErrorOutOfDeviceMemory\n"), "x", log);
+        assertTrue(vulkan.because().startsWith("it does not fit in the graphics card's memory") && vulkan.because().endsWith("(Requested buffer size exceeds device memory allocation limit: ErrorOutOfDeviceMemory)"), vulkan.because());
+        var file = ModelServer.whyNotStarted(new ModelServer.Result(1, "E llama_model_load: error loading model: tensor 'blk.0.attn_q.weight' data is not within the file bounds\n"), "x", log);
+        assertEquals("the model's program could not read the model file (error loading model: tensor 'blk.0.attn_q.weight' data is not within the file bounds). It may have been moved, deleted or not fully downloaded", file.because());
+        var card = ModelServer.whyNotStarted(new ModelServer.Result(125, "docker: Error response from daemon: could not select device driver \"\" with capabilities: [[gpu]].\n"), "x", log);
+        assertTrue(card.because().startsWith("the model's program could not use the graphics card from inside its container (Error response from daemon: could not select device driver"), card.because());
+        var cudaGone = ModelServer.whyNotStarted(new ModelServer.Result(1, "ggml_cuda_init: failed to initialize CUDA: no CUDA-capable device is detected\nE failed to allocate buffer\n"), "x", log);
+        assertTrue(cudaGone.because().startsWith("the model's program could not use the graphics card"), "a card the container cannot see comes first: " + cudaGone.because());
+        var unknown = ModelServer.whyNotStarted(new ModelServer.Result(1, "I something\nE srv  load_model: the chat template is not supported\n"), "x", log);
+        assertEquals("of something this program does not recognise: the last thing the model's program said was \"E srv  load_model: the chat template is not supported\", and all it said is in " + log, unknown.because());
+        assertEquals("To try again: researchzosho model install", unknown.then());
+        assertEquals("it did not answer when it was asked (no answer in 660 seconds), and started once more by itself it was still loading after 120 seconds: it may only be slow to load",
+                ModelServer.whyNotStarted(new ModelServer.Result(-1, "run.sh gave no answer in 120 s and was stopped"), "no answer in 660 seconds", log).because());
+        assertEquals("it did not answer when it was asked (it returned HTTP 500), and started once more by itself it stopped without a word",
+                ModelServer.whyNotStarted(new ModelServer.Result(1, ""), "it returned HTTP 500", log).because());
+        // the proxy's answer is taken out of the proof's words in whichever language they were said, so the waiting line says it once
+        assertEquals("it returned HTTP 500", ModelServer.within("das Modell hat über den Proxy nicht geantwortet (it returned HTTP 500)", "das Modell hat über den Proxy nicht geantwortet ({0})"));
+        assertEquals("it returned HTTP 500", ModelServer.within("モデルがプロキシ経由で応答しなかった（it returned HTTP 500）", "モデルがプロキシ経由で応答しなかった（{0}）"));
+        assertEquals("an outside address answered", ModelServer.within("an outside address answered", "the model did not answer through it ({0})"), "words not made from the form stay as they are");
+    }
+
+    @Test
+    void aCardTextEmbeddingsInferenceHasNoVersionForIsSaidAsThatNotAsNoCard() throws Exception {
+        machine.computeCap = "6.1";
+        String out = install();
+        assertTrue(out.contains("  The embeddings server (which lets the library search by meaning) is not installed, because the program it runs in, Text Embeddings Inference, has no version for this machine's kind of graphics card (compute capability 6.1). The library searches by words instead. If another machine runs one, point the setting RESEARCHZOSHO_EMBED at it."), out);
+        assertFalse(out.contains("no graphics card that Docker can use") && out.contains("Done."), out);
+        String status = ModelServer.status();
+        assertTrue(status.contains("  embeddings: none beside it: the program it runs in, Text Embeddings Inference, has no version for this machine's kind of graphics card (compute capability 6.1) (RESEARCHZOSHO_EMBED can point elsewhere)\n"), status);
+        assertFalse(status.contains("no card docker can use"), status);
+        // a driver whose nvidia-smi cannot say the card's kind
+        machine.computeCap = null;
+        assertTrue(ModelServer.status().contains("  embeddings: none beside it: nvidia-smi did not say which kind of graphics card this is (its compute capability)"), ModelServer.status());
+        // and a machine with no card at all still says that
+        assertEquals("this machine has no graphics card that Docker can use", noCard());
+    }
+
+    String noCard() {
+        ModelServer.Runner was = ModelServer.runner;
+        try { ModelServer.runner = cmd -> cmd.get(0).equals("nvidia-smi") ? new ModelServer.Result(127, "nvidia-smi: not found") : machine.run(cmd); return ModelServer.embedFor(ModelServer.Os.linux).whyNot(); }
+        finally { ModelServer.runner = was; }
+    }
+
+    @Test
+    void dockersPullSaysNothingOfItsOwnBetweenTheProgramsSentences() {
+        var b = ModelServer.dockerPull("ghcr.io/ggml-org/llama.cpp:server-cuda");
+        assertEquals(List.of("docker", "pull", "ghcr.io/ggml-org/llama.cpp:server-cuda"), b.command());
+        assertTrue(b.redirectErrorStream(), "its errors come back to the program");
+        assertEquals("PIPE", b.redirectOutput().toString(), "and nothing of it goes to the terminal");
+        // its lines as it writes them where there is no terminal (2026-12-03): one line of the program's own counts what has come
+        var seen = new ModelServer.Pulled();
+        for (String line : List.of("server-cuda: Pulling from ggml-org/llama.cpp", "5a7813e071bf: Already exists ", "ef0b3fa01750: Pulling fs layer ", "1154cb8ac7b5: Pulling fs layer ")) seen.read(line);
+        assertNull(seen.said(), "nothing to count before Docker gives a size");
+        seen.read("1154cb8ac7b5: Downloading [>                                                  ]  540.7kB/224.9MB");
+        seen.read("ef0b3fa01750: Downloading [=>                                                 ]  13.93MB/262MB");
+        assertEquals("0.0 / 0.5 GB", seen.said());
+        seen.read("1154cb8ac7b5: Download complete ");
+        assertEquals("0.2 / 0.5 GB", seen.said());
+        for (String line : List.of("ef0b3fa01750: Extracting [=>                                                 ]  6.685MB/262MB", "ef0b3fa01750: Pull complete ", "Digest: sha256:ee14771752d4bbddfef9acd9511660c974cd4e8f53fe2930d751dd541bbc2c99", "Status: Downloaded newer image for ghcr.io/ggml-org/llama.cpp:server-cuda")) seen.read(line);
+        assertEquals("0.5 / 0.5 GB", seen.said());
+        // its error is what the program's sentence says
+        var failed = new ModelServer.Pulled();
+        for (String line : List.of("server-cuda: Pulling from ggml-org/llama.cpp", "Error response from daemon: Get \"https://ghcr.io/v2/\": dial tcp: lookup ghcr.io: no such host")) failed.read(line);
+        assertEquals("Error response from daemon: Get \"https://ghcr.io/v2/\": dial tcp: lookup ghcr.io: no such host", failed.last());
+    }
+
+    // ---- login linger and the folders the install made ----
+
+    Path unitFolder() { return ModelServer.unitPath(ModelServer.Os.linux).getParent(); }
+
+    @Test
+    void lingerTheInstallTurnedOnIsTurnedOffByUninstallAndTheFoldersItMadeGoWhenEmpty() throws Exception {
+        assertFalse(Files.exists(home.resolve(".config/systemd")), "the control: no folder of systemd's yet");
+        install();
+        assertTrue(machine.ranLine("loginctl", "enable-linger", System.getProperty("user.name")) && machine.linger.equals("yes"));
+        assertTrue(Files.isRegularFile(ModelServer.lingerKept()), "it was off, so turning it on is kept");
+        ModelServer.health = base -> false;
+        String u = ModelServer.uninstall(true);
+        assertTrue(u.endsWith("; login linger, which the install turned on, is off again"), u);
+        assertEquals("no", machine.linger);
+        assertFalse(Files.exists(ModelServer.lingerKept()));
+        assertFalse(Files.exists(home.resolve(".config/systemd")), "the three folders the install and systemctl made, empty again, are gone");
+        // a folder that holds something else stays, and so does the one above it; an empty one below goes
+        machine.install(); machine.started = false;
+        install();
+        Files.writeString(unitFolder().resolve("notes.service"), "the person's own");
+        ModelServer.health = base -> false;
+        ModelServer.uninstall(true);
+        assertTrue(Files.isRegularFile(unitFolder().resolve("notes.service")) && !Files.exists(unitFolder().resolve("default.target.wants")), "the person's folder stays, the empty one goes");
+    }
+
+    @Test
+    void lingerThatWasOnBeforeIsThePersonsAndStays() throws Exception {
+        machine.linger = "yes";
+        install();
+        assertFalse(Files.exists(ModelServer.lingerKept()), "nothing is kept: it was on");
+        ModelServer.health = base -> false;
+        assertFalse(ModelServer.uninstall(true).contains("linger"));
+        assertFalse(machine.ran.stream().anyMatch(c -> c.contains("disable-linger")), machine.ran.toString());
+        assertEquals("yes", machine.linger);
+        // when it cannot be read it may be the person's: it is not kept either
+        machine.install(); machine.started = false; machine.linger = "";
+        install();
+        assertFalse(Files.exists(ModelServer.lingerKept()));
+    }
+
+    @Test
+    void lingerStaysOnWhileAnotherServiceOfThisProgramsRunsWithItAndGoesWithAFailedInstall() throws Exception {
+        install();
+        Files.writeString(unitFolder().resolve("researchzosho.service"), "[Service]\nExecStart=/home/user/bin/researchzosho serve\n");   // the library's own service
+        ModelServer.health = base -> false;
+        String u = ModelServer.uninstall(true);
+        assertFalse(u.contains("linger"), u);
+        assertEquals("yes", machine.linger, "the library's service runs with it as it is");
+        assertTrue(Files.exists(ModelServer.lingerKept()), "and what turned it on is kept for later");
+        assertTrue(Files.isDirectory(unitFolder()), "the folder holds the library's unit: it stays");
+        // with that service gone, a failed install turns it off again: it leaves nothing set to start
+        Files.delete(unitFolder().resolve("researchzosho.service"));
+        machine.install(); machine.started = false;
+        machine.modelShut = PREMATURE; machine.modelOpen = PREMATURE; machine.startSays = OUT_OF_MEMORY;
+        installFails();
+        assertEquals("no", machine.linger);
+        assertFalse(Files.exists(ModelServer.lingerKept()));
+        assertFalse(Files.exists(unitFolder().resolve("default.target.wants")), "nor the folder this try made");
     }
 }

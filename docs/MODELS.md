@@ -7,16 +7,18 @@ the library already holds works without a model.
 The choice depends on **VRAM**: the memory on your graphics card, not the computer's RAM. `nvidia-smi`
 shows it on an NVIDIA card; on an AMD graphics chip it is what the BIOS set aside for it, and
 `researchzosho models` reads it from the machine. On a Mac with Apple silicon the card shares the machine's
-unified memory, so read the tiers against about two thirds of that. This page has a measured recommendation
+unified memory, of which `model install` counts seven tenths as the card's. This page has a measured recommendation
 for both kinds: the local models by card, first, and then the hosted models by what they got right,
 how long a run took and what it cost.
 `researchzosho models` prints the row for the card it finds, with the command that serves it.
-`researchzosho model install` sets up the top row of that tier on demand. The model comes up when a
+`researchzosho model install` sets up the first model that fits, on demand. The model comes up when a
 run needs it and goes away after ten idle minutes. Loading it again takes a moment: the 27B at 4-bit on an
 RTX 6000 Ada answered its first request in 19.1 seconds, load included, with the machine just started, and
 the next in 0.4 seconds. The embeddings model (Qwen3-Embedding-0.6B, 0.6 GB) runs beside it at the same
 address, for search by meaning, and goes away after five. Work that runs keeps both loaded, however long it
-waits between calls.
+waits between calls. When the card has room, a guard model (Qwen3Guard-Gen-0.6B, 0.8 GB to download, about
+2.3 GB of the card) runs beside them too: it reads each page a run fetches first, so the model is asked fewer
+questions about it. Its file is mradermacher's GGUF conversion, taken at a fixed revision like the others.
 
 On Linux, where both run in Docker, `model install` sets them up with no way out to the network: their
 containers are on a Docker network that has no route to anything but your machine, and the library reaches them
@@ -40,53 +42,57 @@ right. The 27B extracted 25 claims to the 9B's 10, and 26 checkable citations to
 Everything below comes from those runs, not from a leaderboard. A model not on the list was not
 measured. That is different from not recommended.
 
-## By VRAM, best first in each row
+## By VRAM, best first
 
-`researchzosho model install` serves each model for one conversation at a time of 32k tokens (the 27B four at a time, the
-35B-A3B two), because the chat's tools and instructions take about 19k of a conversation's first round. Gemma 4 E2B keeps
-16k, all its card holds, and the chat works there with fewer tools in full (see the chat, below). An install from before is
-moved to these when it updates, unless you chose your own model.
+`researchzosho model install` sets up the first model below that fits the memory free on your graphics card when you run it, at the
+largest setting that fits: the most requests at once, its picture reader on the card, the embeddings server beside it, and a
+gigabyte kept spare for the desktop and the rest. Where no model fits beside the embeddings server, the embeddings server gives way
+and the library searches by words. The sizes were measured on 2026-12-03 on one card: the memory each model's own process held after
+one request. `researchzosho models` prints what a card of your size gets, `researchzosho models --all` everything below, and
+`researchzosho model` what was set up. Each request is a conversation of 32k tokens (Gemma 4 E2B: 16k), because the chat's tools and
+instructions take about 19k of a conversation's first round. An install from before keeps what it has, unless its model never answered
+because it was set up for more than its card holds: `researchzosho model upgrade` sets that one up again at a setting the card holds.
 
-**24 GB of VRAM or more**
-
-| model | file | what we saw |
-|---|---|---|
-| Qwen3.8-27B at 4-bit | `Qwen3.8-27B-UD-Q4_K_M.gguf` | the reference: the deepest answers, the most claims, the most citations the checker can read; 17 GB file. Sees images when served with its picture file (`mmproj`), which `researchzosho model install` fetches with it: its card calls it a native vision-language model, and on 2026-11-07 the probe (a 16×16 red square, "what colour is this square?") came back "Red" with the picture and "Blue" without it |
-
-**Linux or Windows, any card with 4 GB free, and 32 GB of RAM**
+**Qwen3.8-27B at 4-bit: from 22.6 GB free on the graphics card**
 
 | model | file | what we saw |
 |---|---|---|
-| Qwen3.6-35B-A3B at 4-bit | `Qwen3.6-35B-A3B-UD-Q4_K_M.gguf` | a 35B model that uses about 3B of its weights for each token, so its experts run from RAM and only the rest sits on the card; 22 GB file. On a 16 GB desktop card it read 1,700 tokens a second and wrote 33; with 4 GB of that card, 1,200 and 34; on an 8 GB laptop card in daily use, 700 and 28. A whole research run served from the 16 GB box took 27 minutes. It reads about twice as many sources as the 27B in the same time and cites them more loosely: on the first question both answered, the citation check marked 27% of its cited sentences against the 27B's 11%. Sees images with its picture file, which `researchzosho model install` fetches with it: its card is image-text-to-text, a language model with a vision encoder |
+| Qwen3.8-27B at 4-bit | `Qwen3.8-27B-UD-Q4_K_M.gguf` | the reference: the deepest answers, the most claims, the most citations the checker can read; 17 GB file. Sees images when served with its picture file (`mmproj`), which `researchzosho model install` fetches with it: its card calls it a native vision-language model, and on 2026-11-07 the probe (a 16×16 red square, "what colour is this square?") came back "Red" with the picture and "Blue" without it. Set up for four requests at once from 26.9 GB, three requests at once from 24.8 GB, two requests at once from 22.6 GB free on the card. These count the embeddings server beside it (1.3 GB) and a gigabyte kept spare. |
 
-`researchzosho model install` picks it for a Linux or Windows machine that cannot hold the 27B whole and has the RAM. The speeds above are Linux with CUDA. Under Vulkan, which Windows uses, the same model on the same 16 GB card read 540 tokens a second and wrote 25: about half the reading speed. A Mac keeps the rows below: its memory is one pool, so there is no RAM to put experts in. It sets the flags that matter: `--n-cpu-moe` for how many layers stay in RAM, `-b 4096 -ub 4096`, and one thread on each fast core.
-
-**16 GB of VRAM**
+**Qwen3.6-35B-A3B at 4-bit, experts in RAM: from 4.5 GB free on the graphics card and 32 GB of RAM (Linux and Windows)**
 
 | model | file | what we saw |
 |---|---|---|
-| gpt-oss-20b | `gpt-oss-20b-F16.gguf` | right, 8 claims, about 5 minutes a question; 13.1 GB in use for one 32k conversation (64k for two does not load on a 16 GB card). The choice when speed matters. Does not see images: its card is text generation only |
-| Gemma 4 26B-A4B at 4-bit | `gemma-4-26B-A4B-it-UD-IQ4_XS.gguf` | right and the most careful writer, 10 claims, about nine times slower; 14.6 GB in use. Sees images with its picture file: its card says every Gemma 4 size takes image input |
-| Gemma 4 12B at 4-bit | `gemma-4-12b-it-Q4_K_M.gguf` | right, 10 claims, six times slower; 9 GB in use, the most room for context. Sees images with its picture file (its card) |
+| Qwen3.6-35B-A3B at 4-bit | `Qwen3.6-35B-A3B-UD-Q4_K_M.gguf` | a 35B model that uses about 3B of its weights for each token, so its experts run from RAM and only the rest sits on the card; 22 GB file. On a 16 GB desktop card it read 1,700 tokens a second and wrote 33; with 4 GB of that card, 1,200 and 34; on an 8 GB laptop card in daily use, 700 and 28. A whole research run served from the 16 GB box took 27 minutes. It reads about twice as many sources as the 27B in the same time and cites them more loosely: on the first question both answered, the citation check marked 27% of its cited sentences against the 27B's 11%. Sees images with its picture file, which `researchzosho model install` fetches with it: its card is image-text-to-text, a language model with a vision encoder. Set up for two requests at once from 7.2 GB, one request at a time from 6.5 GB, one request at a time (reading long pages in smaller pieces) from 5.8 GB free on the card and 32 GB of RAM, on Linux and Windows, with every layer of its experts and its picture reader in RAM; its picture reader on the card takes 1.1 GB more, and each 0.45 GB more puts one more of its 40 layers of experts on the card. These count the embeddings server beside it (1.3 GB) and a gigabyte kept spare. Where only the smallest model would fit beside the embeddings server, the embeddings server is not set up and this model is, from 4.5 GB free on the card: the library then searches by words. |
 
-**8 GB of VRAM**
+`researchzosho model install` picks it for a Linux or Windows machine with 32 GB of RAM or more whose card cannot hold the 27B. The speeds above are Linux with CUDA. Under Vulkan, which Windows uses, the same model on the same 16 GB card read 540 tokens a second and wrote 25: about half the reading speed. A Mac keeps the other rows: its memory is one pool, so there is no RAM to put experts in. It sets the flags that matter: `--n-cpu-moe` for how many layers stay in RAM, `-b 4096 -ub 4096` (`-b 2048 -ub 2048` on the smallest cards), and one thread on each fast core.
 
-| model | file | what we saw |
-|---|---|---|
-| Qwen3.5 9B at 4-bit | `Qwen3.5-9B-Q4_K_M.gguf` | right and deep, 10 claims, half its citations readable, about 11 minutes a question; 5.9 GB in use with one 16k conversation, so about 6.4 GB with the one 32k conversation it is served with now (worked out from its cache, 32 KiB a token). Sees images with its picture file, which `researchzosho model install` fetches with it: its card calls it a unified vision-language model |
-| Gemma 4 12B, smaller 4-bit file | `gemma-4-12b-it-IQ4_XS.gguf` | right, 10 claims, about 30 minutes a question; 7.3 GB in use with one 16k slot. Sees images with its picture file (its card) |
-
-**4 GB of VRAM**
+**gpt-oss-20b: from 15.3 GB free on the graphics card**
 
 | model | file | what we saw |
 |---|---|---|
-| Gemma 4 E4B at 4-bit | `gemma-4-E4B-it-Q4_K_M.gguf` | right, 9 claims, the best citation reader of the small models, about 6 minutes a question; 3.6 GB in use at 16k, about 3.85 GB with the one 32k conversation it is served with now (its cache is 16 KiB a token). Sees images with its picture file, which `researchzosho model install` fetches with it (its card) |
+| gpt-oss-20b | `gpt-oss-20b-F16.gguf` | right, 8 claims, about 5 minutes a question; 64k for two requests did not load on a 16 GB card. The choice when speed matters. Does not see images: its card is text generation only. Set up for one request at a time from 15.3 GB free on the card. These count the embeddings server beside it (1.3 GB) and a gigabyte kept spare. |
+| Gemma 4 26B-A4B at 4-bit | `gemma-4-26B-A4B-it-UD-IQ4_XS.gguf` | not set up by `model install`. Right and the most careful writer, 10 claims, about nine times slower; 14.6 GB in use (measured 2026-09). Sees images with its picture file: its card says every Gemma 4 size takes image input |
+| Gemma 4 12B at 4-bit | `gemma-4-12b-it-Q4_K_M.gguf` | not set up by `model install`. Right, 10 claims, six times slower; 9 GB in use (measured 2026-09), the most room for context. Sees images with its picture file (its card) |
 
-**2 GB of VRAM**
+**Qwen3.5 9B at 4-bit: from 8.6 GB free on the graphics card**
 
 | model | file | what we saw |
 |---|---|---|
-| Gemma 4 E2B at 4-bit | `gemma-4-E2B-it-Q4_K_M.gguf` | the claims came out right, but its write-ups were headings with no text; 2 GB in use, with one 16k conversation, which is all a 2 GB card holds. The chat works in that with eight tools in full and the others by name, but it picks the right tool in about one ask in five. A hosted API is the better answer this small. Sees images with its picture file, which `researchzosho model install` fetches with it (its card) |
+| Qwen3.5 9B at 4-bit | `Qwen3.5-9B-Q4_K_M.gguf` | right and deep, 10 claims, half its citations readable, about 11 minutes a question. Sees images with its picture file, which `researchzosho model install` fetches with it: its card calls it a unified vision-language model. Set up for one request at a time from 9.7 GB free on the card; one request at a time with its picture reader in RAM from 8.6 GB. These count the embeddings server beside it (1.3 GB) and a gigabyte kept spare. |
+| Gemma 4 12B, smaller 4-bit file | `gemma-4-12b-it-IQ4_XS.gguf` | not set up by `model install`. Right, 10 claims, about 30 minutes a question; 7.3 GB in use with one 16k slot (measured 2026-09). Sees images with its picture file (its card) |
+
+**Gemma 4 E4B at 4-bit: from 4.8 GB free on the graphics card**
+
+| model | file | what we saw |
+|---|---|---|
+| Gemma 4 E4B at 4-bit | `gemma-4-E4B-it-Q4_K_M.gguf` | right, 9 claims, the best citation reader of the small models, about 6 minutes a question. Sees images with its picture file, which `researchzosho model install` fetches with it (its card). Set up for one request at a time from 7.3 GB free on the card; one request at a time with its picture reader in RAM from 6.1 GB. These count the embeddings server beside it (1.3 GB) and a gigabyte kept spare. Where only the smallest model would fit beside the embeddings server, the embeddings server is not set up and this model is, from 4.8 GB free on the card: the library then searches by words. |
+
+**Gemma 4 E2B at 4-bit: from 2.9 GB free on the graphics card**
+
+| model | file | what we saw |
+|---|---|---|
+| Gemma 4 E2B at 4-bit | `gemma-4-E2B-it-Q4_K_M.gguf` | the claims came out right, but its write-ups were headings with no text. With one 16k conversation the chat works with eight tools in full and the others by name, but it picks the right tool in about one ask in five. A hosted API is the better answer this small. Sees images with its picture file, which `researchzosho model install` fetches with it (its card). Set up for one request at a time from 5.3 GB free on the card; one request at a time with its picture reader in RAM from 4.2 GB. These count the embeddings server beside it (1.3 GB) and a gigabyte kept spare. Where no model fits beside the embeddings server, the embeddings server is not set up: then one request at a time from 4 GB, with its picture reader in RAM from 2.9 GB. |
 
 Whether a model sees images is measured on the entry, not read off this table: `researchzosho models test <name>` sends a
 small coloured square and keeps the answer, and `researchzosho models` shows it. A model that reads pictures needs its

@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.researchzosho.Config;
+import org.researchzosho.drive.ContentJudge;
+import org.researchzosho.drive.PageGuard;
 import org.researchzosho.drive.DriveClient;
 import org.researchzosho.drive.Gated;
 import org.researchzosho.drive.anthropic.Anthropic;
@@ -176,7 +178,7 @@ public final class NodeGates implements Closeable {
     /** The setting that tells a library where the search gate is. */
     static final String SEARCH_GATE = "RESEARCHZOSHO_SEARCH_GATE";
     /** The settings that name a model server (an address, or several with commas). */
-    static final List<String> MODEL_SETTINGS = List.of("RESEARCHZOSHO_DRIVE", "RESEARCHZOSHO_JUDGE_DRIVE", "RESEARCHZOSHO_VISION_DRIVE", "RESEARCHZOSHO_JOB_DRIVES", "RESEARCHZOSHO_EMBED", "RESEARCHZOSHO_RERANK");
+    static final List<String> MODEL_SETTINGS = List.of("RESEARCHZOSHO_DRIVE", "RESEARCHZOSHO_JUDGE_DRIVE", "RESEARCHZOSHO_VISION_DRIVE", ContentJudge.PAGE_DRIVE, PageGuard.DRIVE, "RESEARCHZOSHO_JOB_DRIVES", "RESEARCHZOSHO_EMBED", "RESEARCHZOSHO_RERANK");
     /** How many calls at once a model server of one's own is given when it does not say and its entry sets none ({@code entry.<name>.calls}). */
     static final int CALLS_UNSET = 4;
     /** How many of a server's slots are kept for a person who waits, unless its entry says ({@code entry.<name>.kept}). */

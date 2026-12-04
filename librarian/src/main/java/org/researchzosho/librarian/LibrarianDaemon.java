@@ -267,10 +267,8 @@ public final class LibrarianDaemon {
                     String why = PhoneRules.spend(store, PhoneRules.patron(ph), entry);
                     if (why != null) throw new IllegalStateException(PhoneRules.said(store, PhoneRules.patron(ph), why) + " " + Pages.t("The run is not started."));
                 }
-                if (entry != null && entry.cap() > 0) {
-                    long spent = Holds.spentForEntry(store, entry.name());   // the cap's own figure (0.8.5), rounded up as every cap sentence rounds what was spent
-                    if (spent >= Holds.micros(entry.cap())) throw new IllegalStateException("The model " + entry.name() + " has spent " + Caps.dollarsUp(spent) + " this month against its cap of " + Spend.dollars(entry.cap()) + ". The run is not started. Raise the cap (researchzosho models set " + entry.name() + " --cap <dollars>) or ask again with another model.");
-                }
+                String capped = Holds.capReached(store, entry, "The run is not started.");
+                if (capped != null) throw new IllegalStateException(capped);
                 boolean answers = entry != null && !entry.name().equals(ModelEntries.DEFAULT) ? Crews.driveState(d, entry.model(), Duration.ofSeconds(20)) == Crews.DriveState.ANSWERS : Crews.driveAnswers(d);
                 if (!answers) throw new IllegalStateException("No model is answering at " + d + (entry != null && !entry.name().equals(ModelEntries.DEFAULT) ? " for " + entry.name() + " (" + entry.model() + ")" : "") + ". The question was saved but cannot run. Send it again when a model is up.");
                 try { contentCheckBeforeRun(job, a); }
@@ -528,11 +526,14 @@ public final class LibrarianDaemon {
         else researcher.personWords(a.path(LibraryProtocol.STORED_QUESTION).asBoolean(false) ? "" : asked);
         if (a.hasNonNull("title")) researcher.title(a.get("title").asText());
         researcher.options(ReportOptions.forRun(a));   // the ask's length, citations and shape, and the library's defaults for the rest
-        // a run has a model: the pages the person gave that wait for their check are checked first, a few at a time
-        try {
-            var later = UncheckedPages.recheck(store, ContentJudge.of(new DriveClient(drive, model())), UncheckedPages.PER_COMMAND);
+        // a run has a model: the pages the person gave that wait for their check are checked first, a few at a time; on the run's trace a
+        // lane of their own, which the run waits for (a page kept here is one its readers may find on the shelves)
+        RunTrace.Lane waiting = trace.lane("pages-waiting");
+        try (var lane = trace.enter(waiting)) {
+            var later = UncheckedPages.recheck(store, ContentJudge.pages(drive, model()), UncheckedPages.PER_COMMAND);
             if (!later.sentence().isEmpty()) Crews.log(store, "research " + jobId, later.sentence(), 0);
         } catch (Exception ignored) { }
+        researcher.traceAfter(waiting);
         String asker = job.path("patron").asText("");
         // a run filed from a phone reads no database of the owner's and uses no MCP server of the keeper's: both are the machine's, and its
         // report is read from the phone, which a stranger may hold (the phone door's design, 2026-11-25)
@@ -715,7 +716,7 @@ public final class LibrarianDaemon {
         Researcher.Drive workers = Researcher.watched(drive, model(), "workers", trace), judge = Researcher.watchedJudge(drive, model(), trace);
         if (trace != null) { workers = trace.wrap(workers, "workers"); judge = trace.wrap(judge, "judge"); }
         Researcher r = new Researcher(workers, judge, Researcher.webTools(), line -> Crews.log(store, "research", line, 0), store).onDrive(drive);
-        r.contentJudge(ContentJudge.of(new DriveClient(drive, model())));   // the run's own model checks the pages it fetches
+        r.contentJudge(ContentJudge.pages(drive, model()));   // the run's own model checks the pages it fetches, or the page check's own server when one is set
         if (trace != null) r.trace(trace);
         return r;
     }
@@ -863,7 +864,22 @@ public final class LibrarianDaemon {
     /** Released when the daemon has stopped, by {@link #stop()} or because another process holds the library. */
     private final CountDownLatch ended = new CountDownLatch(1);
 
-    private void stopNow() { if (stopping != null) { try { Runtime.getRuntime().removeShutdownHook(stopping); } catch (IllegalStateException exiting) { } } if (crews != null) crews.interrupt(); if (stallWatch != null) stallWatch.interrupt(); jobs.stop(); if (indexUpkeep != null) indexUpkeep.interrupt(); if (held != null) { DriveClient.GATE = null; NotHolder.unfence(store.root()); } server.stop(0); if (door != null) door.stop(0); closePhoneDoor(); McpConnections.closeFor(store); SpendPurse.outsideWorkEnds(store); Holds.close(store); if (vouching != null) { Hosted.end(store); if (!Hosted.any()) Config.writable(null); } if (lease != null) lease.close(); }
+    /** How long a stopping service waits for its index's upkeep to end. */
+    static volatile long UPKEEP_END_MS = 5_000;
+
+    /**
+     * The search index's upkeep is told to end and waited for, a few seconds at most: once a service has stopped, nothing of it opens
+     * the library's index any more. Told and not waited for, the upkeep could come to run after the stop and open the index of a folder
+     * that had been removed meanwhile, which put the folder back (2026-11-28). A library given up to another process does not wait.
+     */
+    private void endUpkeep() {
+        if (indexUpkeep == null) return;
+        indexUpkeep.interrupt();
+        if (Thread.currentThread() == indexUpkeep) return;
+        try { indexUpkeep.join(UPKEEP_END_MS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+
+    private void stopNow() { if (stopping != null) { try { Runtime.getRuntime().removeShutdownHook(stopping); } catch (IllegalStateException exiting) { } } if (crews != null) crews.interrupt(); if (stallWatch != null) stallWatch.interrupt(); jobs.stop(); endUpkeep(); if (held != null) { DriveClient.GATE = null; NotHolder.unfence(store.root()); } server.stop(0); if (door != null) door.stop(0); closePhoneDoor(); McpConnections.closeFor(store); SpendPurse.outsideWorkEnds(store); Holds.close(store); if (vouching != null) { Hosted.end(store); if (!Hosted.any()) Config.writable(null); } if (lease != null) lease.close(); }
     public Jobs jobs() { return jobs; }
     public String describeWorkers() {
         return ModelSlots.describe() + "; on " + String.join(", ", jobs.drives().stream().map(d -> d.isEmpty() ? driveNow() : d).toList());
@@ -978,7 +994,7 @@ public final class LibrarianDaemon {
         V1.put("home", LibraryProtocol::home); V1.put("records", op("records", LibraryProtocol::home));
         V1.put("career", LibraryProtocol::career); V1.put("board", op("board", LibraryProtocol::career));
         V1.put("job", LibraryProtocol::job); V1.put("crews", LibraryProtocol::crews); V1.put("spend", LibraryProtocol::spend);
-        V1.put("images", LibraryProtocol::images);
+        V1.put("images", LibraryProtocol::images); V1.put("quick", LibraryProtocol::quick); V1.put("verify", LibraryProtocol::verify);
     }
 
     /** Every POST /v1 route this daemon serves, as the protocol document lists them: the map's names, then its own three. */

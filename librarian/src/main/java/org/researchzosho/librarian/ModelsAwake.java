@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.drive.PageGuard;
 import org.researchzosho.tools.Outbound;
 import org.researchzosho.Config;
 import org.researchzosho.drive.DriveClient;
@@ -103,7 +104,7 @@ final class ModelsAwake {
 
     /**
      * The models a kind of work uses: the chat model it runs on ({@code drive} and {@code model}, the library's own when blank), the
-     * embeddings model, and LaBSE for a translation when this machine runs it.
+     * embeddings model, the guard model for work that reads pages, and LaBSE for a translation when this machine runs it.
      */
     static List<Target> forWork(String kind, String drive, String model) {
         List<Target> t = new ArrayList<>();
@@ -113,6 +114,12 @@ final class ModelsAwake {
         if (!blank(e) && !e.equalsIgnoreCase("off") && !e.equalsIgnoreCase("none") && !Bedrock.is(e) && !hosted(e)) {
             String c = containerAt(e);
             t.add(c != null ? new Target(base(e), null, c) : new Target(base(e), Config.get("RESEARCHZOSHO_EMBED_MODEL", "embed").strip(), null));
+        }
+        // the guard model that screens the pages a run reads, beside the model: held with it, since a cold load past its limit would let the
+        // guard be for a minute at the start of each run (a translation reads no pages; one the helpers machine serves is that machine's to keep)
+        if (!translation(kind)) {
+            PageGuard g = PageGuard.configured(d);
+            if (g != null && !GuardFound.ON_HELPERS.equals(g.where()) && !hosted(g.client().baseUrl())) t.add(new Target(base(g.client().baseUrl()), g.client().model(), null));
         }
         if (translation(kind) && Helpers.localAllowed() && !Helpers.off(Helpers.Helper.LABSE) && Helpers.address(Helpers.Helper.LABSE) == null)
             t.add(new Target(containers().get(TranslationScores.LABSE_CONTAINER), null, TranslationScores.LABSE_CONTAINER));

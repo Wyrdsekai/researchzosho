@@ -20,6 +20,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -376,7 +377,9 @@ class ComicHelperRemoteTest {
         // found a file still there on a busy machine, so the look is repeated for a few seconds
         List<Path> left = List.of();
         for (long look = System.currentTimeMillis(); System.currentTimeMillis() - look < 5_000; Thread.sleep(50)) {
+            // a folder taken away while it is being walked ends the walk with an exception: that is the front at its work, so look again
             try (Stream<Path> files = Files.walk(ComicHelper.dir().resolve("sessions"))) { left = files.filter(Files::isRegularFile).toList(); }
+            catch (UncheckedIOException | NoSuchFileException gone) { left = List.of(Path.of("still being taken away")); continue; }
             if (left.isEmpty()) break;
         }
         assertEquals(List.of(), left, "and nothing of it is left on the disk");

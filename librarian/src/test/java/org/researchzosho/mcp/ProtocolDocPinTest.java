@@ -108,4 +108,21 @@ class ProtocolDocPinTest {
         assertEquals(List.of(), missing, "fields library_research takes that the POST /v1/research body does not name: " + body);
         assertTrue(fields.containsAll(List.of("goal", "length", "citations", "shape", "field", "model", "quick", "sources", "collections", "allow")), fields.toString());
     }
+
+    @Test void theQuickAnswerAndTheDraftCheckRowsNameEveryArgumentTheirToolsTake() throws Exception {
+        Map<String, String> rows = toolRows(Files.readString(doc()));
+        List<String> missing = new ArrayList<>();
+        Set<String> withSeconds = new TreeSet<>();
+        for (JsonNode t : McpServer.allTools()) {
+            String name = t.path("name").asText();
+            if (!name.equals("library_quick") && !name.equals("library_verify")) continue;
+            String args = rows.getOrDefault(name, "").split("\\|")[2];   // the arguments cell
+            t.path("inputSchema").path("properties").fieldNames().forEachRemaining(f -> {
+                if (!Pattern.compile("`" + Pattern.quote(f) + "\\??`").matcher(args).find()) missing.add(name + ": " + f);
+                if (f.equals("seconds")) withSeconds.add(name);
+            });
+        }
+        assertEquals(List.of(), missing, "arguments a tool takes that its row of §3 does not name");
+        assertEquals(Set.of("library_quick", "library_verify"), withSeconds, "both take the call's own ceiling");
+    }
 }

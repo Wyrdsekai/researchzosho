@@ -45,6 +45,13 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // Two tiers (0.8.5). -Ptier=one, the public CI's command, leaves out the classes of gates-only-tests.txt: the tests that start a
+    // real program, open a raw socket, sleep or measure real time, which a shared runner fails now and then for no fault of the
+    // program. With no option every test runs: the maintainers' machines before each release, and every commit.
+    if (providers.gradleProperty("tier").orNull == "one") {
+        val gatesOnly = file("gates-only-tests.txt").readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        filter { gatesOnly.forEach { excludeTestsMatching(it) }; isFailOnNoMatchingTests = false }
+    }
     // a failed test's own message and where it was raised go into the log: the public CI keeps no report, and "at X.java:131" alone was a
     // failure nobody could read (0.8.1's first runs there)
     testLogging {

@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.net.URI;
@@ -19,6 +20,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -43,7 +47,7 @@ public final class Remote {
     static final ObjectMapper M = new ObjectMapper();
     public static final String TOKEN = "RESEARCHZOSHO_TOKEN";
     static final HttpClient HTTP = Outbound.client(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).followRedirects(HttpClient.Redirect.NORMAL).build());
-    public static final String VERBS = "ask, search, reports, get, read, established, submit, help, research, jobs, status, changes, subjects, questions, map, perspectives, inbox and mcp";
+    public static final String VERBS = "ask, search, reports, get, read, established, submit, help, research, quick, verify, jobs, status, changes, subjects, questions, map, perspectives, inbox and mcp";
 
     public static boolean connected() { String l = Config.get("RESEARCHZOSHO_LIBRARY"); return l != null && (l.strip().startsWith("http://") || l.strip().startsWith("https://")); }
     public static String address() { String l = Config.get("RESEARCHZOSHO_LIBRARY"); return l == null ? "" : l.strip().replaceAll("/+$", ""); }
@@ -77,7 +81,7 @@ public final class Remote {
                     return switch (route) {
                         case "ask" -> p.ask(as(body)); case "search" -> p.search(as(body)); case "reports" -> p.reports(as(body)); case "get" -> p.get(as(body)); case "read" -> p.read(as(body));
                         case "established" -> p.established(as(body)); case "changes" -> p.changes(as(body)); case "submit" -> p.submit(as(body)); case "help" -> p.help(as(body));
-                        case "research" -> p.research(as(body)); case "subjects" -> p.subjects(as(body)); case "frontier" -> p.frontier(as(body)); case "map" -> p.map(as(body));
+                        case "research" -> p.research(as(body)); case "quick" -> p.quick(as(body)); case "verify" -> p.verify(as(body)); case "subjects" -> p.subjects(as(body)); case "frontier" -> p.frontier(as(body)); case "map" -> p.map(as(body));
                         case "perspectives" -> p.perspectives(as(body)); case "inbox" -> p.inbox(as(body)); case "mcp" -> p.mcp(as(body));
                         default -> throw new Refused("not_found", "This command has no call named " + route + ".");
                     };
@@ -93,9 +97,17 @@ public final class Remote {
         };
     }
 
+    /**
+     * How long a call to the library connected to is waited for: five minutes, and for a quick answer or a draft check five minutes more
+     * than the most seconds one may ask for, so that one given all of them is not cut off as it answers.
+     */
+    static Duration waitFor(String route) {
+        return route.equals("quick") || route.equals("verify") ? Duration.ofSeconds(QuickAnswer.MOST_SECONDS).plusMinutes(5) : Duration.ofMinutes(5);
+    }
+
     static JsonNode post(String route, ObjectNode body) throws IOException {
         body.putObject("patron").put("runtime", "cli");   // the did comes from the token, never asserted here
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(address() + "/v1/" + route)).timeout(Duration.ofMinutes(5))
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(address() + "/v1/" + route)).timeout(waitFor(route))
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(M.writeValueAsString(body)));
         return send(b);
     }
@@ -272,6 +284,8 @@ public final class Remote {
                     out.println("Research run " + r.path("job_id").asText() + " is " + r.path("state").asText("queued") + (r.path("queued_ahead").asInt(0) > 0 ? ", behind " + r.path("queued_ahead").asInt() : "") + " at " + address() + ". researchzosho jobs " + r.path("job_id").asText() + " follows it; the report lands there.");
                     return 0;
                 }
+                case "quick" -> { return quick(args, out, err, c); }
+                case "verify" -> { return verify(args, out, err, c, System.in); }
                 case "jobs" -> {
                     JobsAsked asked = JobsAsked.of(args);
                     if (asked.usage() != null) { err.println(asked.usage()); return 2; }
@@ -357,6 +371,123 @@ public final class Remote {
             return 1;
         } catch (IOException e) { err.println(e.getMessage()); return 1; }
         catch (NumberFormatException e) { err.println("a number was expected: " + e.getMessage()); return 2; }
+    }
+
+    static final String QUICK_USAGE = "usage: researchzosho quick \"<question…>\" [--sources N] [--seconds N] [--model <name>] [--json] [--allow self-harm]\n"
+            + "  a quick answer from the web: up to three searches, up to N pages read (5 unless given, at most 8), every statement checked against the page it cites\n"
+            + "  --seconds N gives this answer up to N seconds (5 to 300); without it, the setting quick.seconds, else 50 on a hosted model and 90 on any other\n"
+            + "  --json prints the whole result, as library_quick gives it to a program";
+
+    /**
+     * The number after {@code --seconds} at {@code args[i]}, as written; null, with the sentence said, when there is none. The library says
+     * when it is out of range, as it says it to a program.
+     */
+    static String secondsAfter(String[] args, int i, PrintStream err) {
+        if (i + 1 < args.length && args[i + 1].matches("\\d{1,9}")) return args[i + 1];
+        err.println("--seconds needs a number of seconds, " + QuickAnswer.LEAST_SECONDS + " to " + QuickAnswer.MOST_SECONDS + ", for example --seconds 120");
+        return null;
+    }
+
+    /**
+     * {@code quick "<question…>"}: a quick answer from the web, every statement checked against its page, nothing kept; the library's
+     * {@code quick} call, here or at the library connected to. For a person: the answer, the pages, what was left out and the offer of a
+     * research run; {@code --json}: the whole result.
+     */
+    static int quick(String[] args, PrintStream out, PrintStream err, Caller c) throws IOException {
+        List<String> words = new ArrayList<>(), allow = new ArrayList<>();
+        boolean json = false; int sources = 0; String model = ""; String seconds = null;
+        for (int i = 2; i < args.length; i++) {
+            switch (args[i]) {
+                case "--json" -> json = true;
+                case "--sources" -> {
+                    if (i + 1 >= args.length || !args[i + 1].matches("-?\\d+")) { err.println("--sources needs a number of pages, 1 to 8, for example --sources 3"); return 2; }
+                    sources = Integer.parseInt(args[++i]);
+                }
+                case "--seconds" -> { if ((seconds = secondsAfter(args, i++, err)) == null) return 2; }
+                case "--model" -> { if (i + 1 >= args.length) { err.println("--model needs the name of a model, for example --model deepseek (researchzosho models lists them)"); return 2; } model = args[++i]; }
+                case "--allow" -> { if (i + 1 >= args.length) { err.println("--allow needs what to let in: self-harm"); return 2; } for (String a : args[++i].split(",")) if (!a.isBlank()) allow.add(a.strip().toLowerCase(Locale.ROOT)); }
+                default -> { if (args[i].startsWith("--")) { err.println("There is no option " + args[i] + " for quick.\n" + QUICK_USAGE); return 2; } words.add(args[i]); }
+            }
+        }
+        String q = String.join(" ", words).strip();
+        if (q.isEmpty()) { err.println(QUICK_USAGE); return 2; }
+        ObjectNode a = M.createObjectNode();
+        a.put("question", q);
+        if (sources != 0) a.put("sources", sources);
+        if (seconds != null) a.put("seconds", Integer.parseInt(seconds));
+        if (!model.isEmpty()) a.put("model", model);
+        if (!allow.isEmpty()) { ArrayNode al = a.putArray("allow"); allow.forEach(al::add); }
+        if (!json) { err.print("  … searching the web, reading the pages and checking each statement"); err.flush(); }
+        JsonNode r;
+        try { r = c.post("quick", a); }
+        catch (Refused e) {
+            if (!json) err.print("\r" + " ".repeat(80) + "\r");
+            if (ProtocolError.CONFIRM.equals(e.code)) {
+                err.println(e.getMessage());   // where to find help, then how to ask it all the same
+                err.println("\nNothing was searched. To ask it all the same, send it again with --allow self-harm.");
+                return 1;
+            }
+            if (c == WIRE) throw e;   // the library connected to says it, in its own words
+            err.println(e.getMessage());
+            return 1;
+        }
+        if (json) { out.println(M.writerWithDefaultPrettyPrinter().writeValueAsString(r)); return 0; }
+        err.print("\r" + " ".repeat(80) + "\r");
+        out.print(QuickAnswer.text(r));
+        // the time ran out: the command that gives it more, whole, as it was typed with twice the seconds
+        out.print(QuickTurn.moreTimeCommand(r, "researchzosho quick " + Fields.quoted(q) + (sources != 0 ? " --sources " + sources : "") + (model.isEmpty() ? "" : " --model " + model), seconds == null ? 0 : Integer.parseInt(seconds)));
+        return 0;
+    }
+
+    static final String VERIFY_USAGE = "usage: researchzosho verify <file | -> [--seconds N] [--model <name>] [--json]\n"
+            + "  checks a draft you wrote (text or markdown; - reads it from the standard input) against the pages it cites: [n] with a source list at its end,\n"
+            + "  an address in round brackets, or a markdown link. Each statement comes back with whether its page says it. Nothing is searched or kept\n"
+            + "  --seconds N gives this check up to N seconds (5 to 300); without it, the setting verify.seconds, else 50 on a hosted model and 90 on any other\n"
+            + "  --json prints the whole result, as library_verify gives it to a program";
+
+    /**
+     * {@code verify <file | ->}: a draft of the person's own, read on this computer (a text or markdown file, or the standard input) and
+     * checked against the pages it cites by the library's {@code verify} call, here or at the library connected to. For a person: each
+     * statement with its verdict in plain words and the passage that shows it, the pages, the counts; {@code --json}: the whole result.
+     */
+    static int verify(String[] args, PrintStream out, PrintStream err, Caller c, InputStream stdin) throws IOException {
+        String file = null, model = "", seconds = null; boolean json = false;
+        for (int i = 2; i < args.length; i++) {
+            switch (args[i]) {
+                case "--json" -> json = true;
+                case "--seconds" -> { if ((seconds = secondsAfter(args, i++, err)) == null) return 2; }
+                case "--model" -> { if (i + 1 >= args.length) { err.println("--model needs the name of a model, for example --model deepseek (researchzosho models lists them)"); return 2; } model = args[++i]; }
+                default -> {
+                    if (args[i].startsWith("--")) { err.println("There is no option " + args[i] + " for verify.\n" + VERIFY_USAGE); return 2; }
+                    if (file != null) { err.println("verify checks one draft at a time.\n" + VERIFY_USAGE); return 2; }
+                    file = args[i];
+                }
+            }
+        }
+        if (file == null) { err.println(VERIFY_USAGE); return 2; }
+        byte[] bytes;
+        try { bytes = file.equals("-") ? stdin.readAllBytes() : Files.readAllBytes(Path.of(file)); }
+        catch (IOException | InvalidPathException e) { err.println("The draft could not be read: " + (file.equals("-") ? "the standard input" : file) + " (" + e.getMessage() + ")."); return 1; }
+        String text = new String(bytes, StandardCharsets.UTF_8);
+        if (text.indexOf('\0') >= 0) { err.println("verify reads a draft written as text or markdown; " + file + " is not text."); return 1; }
+        ObjectNode a = M.createObjectNode();
+        a.put("text", text);
+        if (seconds != null) a.put("seconds", Integer.parseInt(seconds));
+        if (!model.isEmpty()) a.put("model", model);
+        if (!json) { err.print("  … reading the pages the draft cites and checking each statement"); err.flush(); }
+        JsonNode r;
+        try { r = c.post("verify", a); }
+        catch (Refused e) {
+            if (!json) err.print("\r" + " ".repeat(80) + "\r");
+            if (c == WIRE) throw e;   // the library connected to says it, in its own words
+            err.println(e.getMessage());
+            return 1;
+        }
+        if (json) { out.println(M.writerWithDefaultPrettyPrinter().writeValueAsString(r)); return 0; }
+        err.print("\r" + " ".repeat(80) + "\r");
+        out.print(Verify.text(r));
+        out.print(QuickTurn.moreTimeCommand(r, "researchzosho verify " + (file.equals("-") ? "-" : Fields.quoted(file)) + (model.isEmpty() ? "" : " --model " + model), seconds == null ? 0 : Integer.parseInt(seconds)));
+        return 0;
     }
 
     static final String ACCESS_USAGE = "usage: researchzosho access                                   the people of the library you are connected to\n"

@@ -1,6 +1,7 @@
 package org.researchzosho.librarian;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -53,6 +54,40 @@ final class ImagesTurn {
     static Map<String, String> same(String w) { return ChatWords.ask("pictures.same", w, sameKind()); }
     /** Whether the words ask for the attached picture to be described: "describe this picture", "what is this?", "これは何", "qu'est-ce que c'est". */
     static boolean describes(String w) { return ChatWords.ask("pictures.describe", w, places()) != null; }
+    /**
+     * Whether the words name a picture: one of their words is one of the words files' words for pictures ({@code kind.picture}, in every
+     * language) in any of its forms ("picture" for "pictures", "Bild" for "Bilder", "картинку" for "картинки"), by a shared stem; in
+     * writing that does not space its words, the word itself ("画像", "图片"). "What is this?" names none; "what is in this photo?" does.
+     */
+    static boolean namesAPicture(String words) {
+        String t = ChatWords.nfkc(words == null ? "" : words).toLowerCase(Locale.ROOT);
+        for (String e : ChatWords.entries("kind.picture")) {
+            if (ChatWords.isPattern(e)) continue;
+            String k = ChatWords.nfkc(e).toLowerCase(Locale.ROOT).strip();
+            if (k.isEmpty()) continue;
+            if (k.codePoints().anyMatch(cp -> !ChatWords.spaced(cp))) { if (t.contains(k)) return true; continue; }
+            for (String word : t.split("[^\\p{L}]+")) if (sameStem(word, k)) return true;
+        }
+        return false;
+    }
+
+    /** Two forms of one word: the shorter all but its last letter the start of the longer, which runs on by three letters at most. */
+    static boolean sameStem(String a, String b) {
+        int n = 0;
+        while (n < a.length() && n < b.length() && a.charAt(n) == b.charAt(n)) n++;
+        return n >= 3 && n >= Math.min(a.length(), b.length()) - 1 && n >= Math.max(a.length(), b.length()) - 3;
+    }
+
+    /** Whether a picture is attached to this turn: a file there, a picture by its name or by its first bytes. */
+    static boolean pictureAttached(Librarian.Session session) {
+        if (session == null || session.att == null || !session.att.hasNonNull("path")) return false;
+        Path p = Path.of(session.att.get("path").asText());
+        if (!Files.isRegularFile(p)) return false;
+        if (Images.contentType(session.att.path("name").asText(p.getFileName().toString())).startsWith("image/")) return true;
+        try (InputStream in = Files.newInputStream(p)) { return Images.extension("", in.readNBytes(16)) != null; }
+        catch (IOException e) { return false; }
+    }
+
     /** What the turn says of an attached file it cannot read as a picture. */
     static final String GONE = "The attached file is not there any more; attach it again.", NOT_A_PICTURE = "The attached file is not a picture (JPEG, PNG, GIF, WebP, BMP or TIFF).",
             TOO_BIG = "The picture weighs more than 8 MB; the library reads pictures up to 8 MB.";
@@ -86,8 +121,13 @@ final class ImagesTurn {
         String w = TranslateTurn.withoutAttachment(words).strip();
         Map<String, String> m = find(w);
         if (m != null && m.get("what") != null) return found(store, session, m.get("what").strip(), count(m.get("n")));
-        if (describes(w)) return described(store, session);
+        // "what is this?" describes the picture attached; with none attached, a form that names no picture is about what the conversation
+        // shows (a report, a page), and the model's; "describe this picture" with none is told to attach one, as before
+        if (describes(w)) return pictureAttached(session) || namesAPicture(w) ? described(store, session) : null;
         Map<String, String> s = same(w);
+        // "show me more like this", "find places like this": likewise with no picture attached and none found in this conversation, a form
+        // that names no picture is about what the conversation shows, and the model's; "find more pictures of this person" keeps "Attach …"
+        if ((s != null || ChatWords.ask("pictures.like", w, places()) != null) && !pictureAttached(session) && !namesAPicture(w) && (session == null || session.imagesFound().isEmpty())) return null;
         if (s != null) return liked(store, session, patron, Images.SAME, s.get("what") == null ? "thing" : kind(s.get("what")), s.get("more") == null ? "" : s.get("more").strip(), count(s.get("n")));
         Map<String, String> c = ChatWords.ask("pictures.like", w, places());
         if (c != null) return c.get("x") != null ? liked(store, session, patron, Images.CONCEPT, "look and style, showing " + c.get("x").strip(), c.get("x").strip(), Images.DEFAULT_COUNT)

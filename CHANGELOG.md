@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.8.6
+
+What's new: a quick answer from the web with every statement checked, a check of your own draft against the pages it cites, a small guard model that makes page checks faster on your own model, a model install that picks what fits your graphics card, and bug fixes.
+
+### New
+
+- **A quick answer.** `researchzosho quick "<question>"` answers from the web in about a minute. Every statement is checked against the page it cites and shown with the passage that supports it; what could not be confirmed is listed apart. In the chat, tick "Quick answer", or type `/quick`. One more tap starts a full research run on the same question.
+- **Check a draft.** `researchzosho verify <file>` reads what you wrote against the pages it cites and says which statements hold. In the chat, paste or attach the draft and press "Check this draft", or type `/check`.
+- Both work on the web, on the phone and in the terminal, and for agents as the tools `library_quick` and `library_verify`. They take up to 90 seconds on a model of your own and 50 on a hosted one; `--seconds` changes that for one call.
+- Quick answers, the draft check and the check of a report's sources work in Japanese, Chinese, Korean and Thai.
+- **A guard model for faster page checks on your own model.** A small model reads each fetched page first. When it finds nothing wrong, the main model is asked one question about the page instead of three. `researchzosho model install` adds it when the graphics card has room. With a hosted model, `researchzosho model install --guard` sets up the guard alone. `researchzosho settings set page_guard_drive off` turns it off.
+- The page check can run on a model server of its own (`page_check_drive`, `page_check_model`).
+- On a hosted model, the check of a report's sources reads eight sentences at once.
+- On a model of your own, a research run's readers keep what the model has already read, so it reads the same pages again far less often.
+
+### Bug fixes
+
+- `researchzosho model install` could set up a model too large for the graphics card: the 27B on a 24 GB card, and other models on cards of 2 to 8 GB. Now it picks a model and settings measured to fit the card's free memory (a 24 GB card gets the 27B for two requests at once). On the smallest cards it leaves out the embeddings server to make room for a better model, and the library searches by words.
+- An install whose model did not start still said "Done", and gave no reason. Now it says the model could not be set up, says why, and leaves nothing running.
+- `researchzosho model install` printed raw download progress, and on Linux `model uninstall` left a login setting switched on that the install had turned on.
+- On Windows, `researchzosho model uninstall` given right after the model had been used failed and printed only a folder's path. It now waits for the model's program to let go of its files.
+- The check of a report's sources skipped a sentence when its citation number came after the full stop. In some reports most cited sentences were never checked.
+- The check of a report's sources asked about lines that were only a link, and misjudged a sentence that names its source after the claim ("…, as the museum's page records [3].").
+- Chat: a request for work that named a model for it was answered with the list of your models, and no work started.
+- Chat: an ordinary request could be taken as a glossary rule for translations. A rule is now made only when your words say it is one.
+- Phone: on a phone's screen the web chat's typing box covered the conversation, and the keyboard came back up over every answer.
+- Phone: a pairing link opened at an http:// address was used up and paired nothing, without saying why. Now it says to open the https:// address, and the link still works there.
+- Under an account service, the end of a job could be reported up to a minute late when two jobs ended close together.
+- A library folder deleted right after its service stopped could come back, holding only a search folder.
+
 ## 0.8.5
 
 What's new: better search, a list of your past reports, research that survives a model outage, spending caps that hold, and a more accurate job search.

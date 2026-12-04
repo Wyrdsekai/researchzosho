@@ -30,7 +30,7 @@
  "format.as": ["{fmt}格式", "存成{fmt}", "保存为{fmt}", "输出为{fmt}", "输出成{fmt}", "导出为{fmt}", "转成{fmt}", "做成{fmt}"],
  "read_in.ask": ["用 {lang} 读{what}", "用 {lang} 读一下{what}", "用 {lang} 阅读{what}", "用 {lang} 看{what}", "用 {lang} 看看{what}", "用 {lang} 显示{what}", "用 {lang} 打开{what}", "{what}用 {lang} 读", "{what}用 {lang} 显示", "把{what}翻译成 {lang}", "把{what}译成 {lang}"],
  "dossier.named": ["{subject}的档案", "关于{subject}的档案"],
- "glossary.add": ["在 {lang} 里把 {term} 译成 {rendering}", "在 {lang} 里把 {term} 翻译成 {rendering}", "在 {lang} 中把 {term} 译成 {rendering}", "在 {lang} 中把 {term} 翻译成 {rendering}", "{lang} 里把 {term} 译成 {rendering}", "把 {term} 在 {lang} 里译成 {rendering}", "{term} 在 {lang} 里译成 {rendering}", "术语表：{term} → {rendering}（{lang}）", "把{term}一律译为{rendering}（{lang}）"],
+ "glossary.add": ["在 {lang} 里把 {term} 一律译成 {rendering}", "在 {lang} 里把 {term} 一律翻译成 {rendering}", "在 {lang} 中把 {term} 一律译成 {rendering}", "在 {lang} 中把 {term} 一律翻译成 {rendering}", "以后在 {lang} 里把 {term} 译成 {rendering}", "以后在 {lang} 里把 {term} 翻译成 {rendering}", "术语表：{term} → {rendering}（{lang}）", "把{term}一律译为{rendering}（{lang}）"],
  "glossary.list": ["术语表", "显示术语表", "查看术语表", "列出术语表", "看看术语表", "看一下术语表", "给我看术语表", "术语表里有什么", "术语表有什么"],
  "pictures.find": ["re:^\\s*(?:请|麻烦你?)?(?:帮我|给我|替我)?(?:找找|找一下|找|搜一下|搜索|搜|查找|看看|看一下|看|我想看|有没有)(?!(?:一些|几张|\\d{1,2}\\s*张)?(?:更多|再多|多一些|多几张|其他|其它|别的|另外|类似|相似|差不多|一样|同样|和这|跟这|像这|这个|这张|这位|这只|这幅|这些|这里))(?:一些|几张|(?<n>\\d{1,2})\\s*张)?(?<what>.+?)的(?:图片|照片|相片|图像)(?:吧|吗)?\\s*[.!?。！？]?\\s*$"],
  "pictures.keep": ["保存第{nums}张", "保存第{nums}张图片", "保存第{nums}张照片", "保留第{nums}张", "把第{nums}张保存下来", "存第{nums}张", "留下第{nums}张", "保存{nums}"],
@@ -57,5 +57,9 @@
  "hint.yes_no": ["（是/否）"],
  "go": ["直接执行", "不用确认", "无需确认", "马上执行", "re:^(?:请|請)?(?:直接(?:执行|執行|做|开始|開始|进行|進行)(?:吧)?|(?:不用|无需|無需|不需要|不必)(?:再)?(?:确认|確認|问我|問我|询问|詢問)(?:了)?(?:[，,]\\s*(?:直接)?(?:执行|執行|做)(?:吧)?)?|(?:马上|馬上|立即|立刻|现在就|現在就)(?:执行|執行|开始|開始)(?:吧)?)$"],
  "go.share": ["共享", "分享", "公开", "公開"],
- "go.public": ["公开", "公開", "任何人", "所有人"]
+ "go.public": ["公开", "公開", "任何人", "所有人"],
+ "quick.ask": ["快速回答：{what}"],
+ "check.ask": ["核对这份草稿：{what}", "核对草稿：{what}", "核对这份草稿", "核对草稿"],
+ "quick.deeper": ["深入调查这个问题"],
+ "quick.again": ["延长时间再试一次"]
 }

@@ -50,6 +50,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import org.researchzosho.tools.Addresses;
 import org.researchzosho.tools.ContentPolicy;
+import org.researchzosho.tools.DocText;
 import org.researchzosho.tools.Outbound;
 import org.researchzosho.tools.Recalls;
 import org.researchzosho.Config;
@@ -3894,7 +3895,8 @@ final class Pages {
         else if (q.get("session") != null && !q.get("session").isBlank()) { s = Librarian.Session.resume(store, q.get("session"), patron); if (s == null) s = Librarian.Session.latest(store, patron); }
         else s = Librarian.Session.latest(store, patron);
         if (s == null) return page(store, patron, t("Chat"), "<p>" + esc(t(CHAT_SIGN_IN)) + " <a href=\"/login\">" + t("Sign in") + "</a></p>");
-        StringBuilder b = new StringBuilder("<div class=\"shell beside\"><section class=\"conv\">").append(conv(store, lp, patron, s, false, q.getOrDefault("note", "")));
+        // "empty": a conversation with nothing said yet, where a phone's narrow page shows the composer's hint (the page's script takes it off at the first Send)
+        StringBuilder b = new StringBuilder("<div class=\"shell beside\"><section class=\"conv").append(s.messages().isEmpty() ? " empty" : "").append("\">").append(conv(store, lp, patron, s, false, q.getOrDefault("note", "")));
         b.append("</section><aside id=\"runs-strip\" class=\"strip side\" data-session=\"").append(esc(s.id)).append("\">").append(runsStrip(store, lp, patron, s)).append("</aside></div>");
         b.append("<div id=\"scrim\" class=\"scrim\"></div>").append(sessionsDrawer(store, patron, s));
         b.append(script("chat"));
@@ -3915,11 +3917,22 @@ final class Pages {
         if (first) b.append("<div class=\"first\">").append(connectBlock(store, patron, "", false)).append("</div>");
         b.append("<div id=\"chat-view\" class=\"chat-view\">").append(chatView(store, lp, patron, s, note)).append("</div>");
         b.append("<div class=\"dropcue\" id=\"chat-drop\" hidden>").append(t("Drop to attach")).append("</div>");   // shown by the page's script while files are dragged over the page
-        b.append("<form id=\"chat-say\" class=\"composer\" method=\"post\" action=\"/chat\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"session\" value=\"").append(esc(s.id)).append("\">")
+        boolean acts = mayWrite(store, patron);   // the quick answer and the draft check spend the model and the searches: only for those who may write
+        b.append("<form id=\"chat-say\" class=\"composer\" method=\"post\" action=\"/chat\" enctype=\"multipart/form-data\"");
+        if (acts) b.append(" data-wait-quick=\"").append(esc(QuickTurn.waiting(store, s, QuickTurn.QUICK))).append("\" data-wait-check=\"").append(esc(QuickTurn.waiting(store, s, QuickTurn.CHECK)))
+                .append("\" data-said-quick=\"").append(esc(t("Quick answer"))).append("\" data-said-check=\"").append(esc(t("Check this draft"))).append("\"");
+        b.append("><input type=\"hidden\" name=\"session\" value=\"").append(esc(s.id)).append("\">")
          .append("<div class=\"chips\" id=\"chat-att\" hidden></div><p class=\"note small\" id=\"chat-att-note\" hidden></p><textarea name=\"say\" rows=\"2\"").append(first ? "" : " autofocus").append(" placeholder=\"").append(esc(t("Ask the Librarian…"))).append("\" autocomplete=\"off\"></textarea>")
          .append("<div class=\"row\"><label class=\"btn quiet\" tabindex=\"0\" role=\"button\" title=\"").append(esc(t("Files go onto the shelves with this turn: one or several, or an archive (zip, tar, tar.gz)"))).append("\">").append(t("@ Attach")).append("<input type=\"file\" name=\"file\" id=\"chat-file\" multiple hidden></label>")
-         .append("<a class=\"btn quiet\" id=\"chat-new\" href=\"/chat?new=1\" title=\"").append(esc(t("Start a fresh conversation; this one stays on the list"))).append("\">").append(t("New conversation")).append("</a>")
-         .append("<span class=\"hint\">").append(t("Say “Find out …” to start a research run; “yes” accepts an offer. Files attached, dropped onto the page or pasted as a picture go onto the shelves with the turn, up to {0} in one message and {1} together; an archive is unpacked. Enter sends, Shift+Enter breaks a line.", CHAT_FILES, (Uploads.MAX >> 20) + " MB")).append("</span><button class=\"btn primary\">").append(t("Send")).append("</button></div></form>");
+         .append("<a class=\"btn quiet\" id=\"chat-new\" href=\"/chat?new=1\" title=\"").append(esc(t("Start a fresh conversation; this one stays on the list"))).append("\">").append(t("New conversation")).append("</a>");
+        // at the row's end: Check this draft (there when a file is attached or the box holds a web address: the page's script shows it), then
+        // Quick answer, off unless ticked, with Send, which never stands on a line of its own; the hint is a line of its own under the row.
+        // While Check this draft is there, Quick answer is not, and unticked: a draft is not a quick question (/quick still asks one)
+        if (acts) b.append("<button class=\"btn quiet\" id=\"chat-check\" name=\"").append(CHECK).append("\" value=\"1\" hidden>").append(t("Check this draft")).append("</button>");
+        b.append("<span class=\"go\">");
+        if (acts) b.append("<label class=\"pick\"><input type=\"checkbox\" name=\"").append(QUICK).append("\" value=\"1\" id=\"chat-quick\"> ").append(t("Quick answer")).append("</label>");
+        b.append("<button class=\"btn primary\">").append(t("Send")).append("</button></span></div>")
+         .append("<p class=\"hint\">").append(t("Say “Find out …” to start a research run; “yes” accepts an offer. Files attached, dropped onto the page or pasted as a picture go onto the shelves with the turn, up to {0} in one message and {1} together; an archive is unpacked. Enter sends, Shift+Enter breaks a line.", CHAT_FILES, (Uploads.MAX >> 20) + " MB")).append("</p></form>");
         if (stripBelow) b.append("<aside id=\"runs-strip\" class=\"strip below\" data-session=\"").append(esc(s.id)).append("\">").append(runsStrip(store, lp, patron, s)).append("</aside>");
         return b.toString();
     }
@@ -4018,7 +4031,7 @@ final class Pages {
         StringBuilder b = new StringBuilder("<div id=\"chat-scroll\" class=\"turns\">");
         String opened = s.openingNote();
         if (!opened.isEmpty()) b.append("<p class=\"k note\">").append(esc(opened)).append("</p>");   // how the conversation began, above it, never inside a reply
-        b.append(transcript(store, s, Integer.MAX_VALUE));
+        b.append(transcript(store, s, Integer.MAX_VALUE, mayWrite(store, patron)));
         if (!note.isEmpty()) b.append("<p class=\"k note\">").append(esc(note)).append("</p>");   // under the latest turn, where the eye is
         List<String[]> waiting = Librarian.stillWaiting(store, s);
         String[] firstAsk = waiting.stream().min(Comparator.comparingInt(Librarian::rank)).orElse(null);
@@ -4157,7 +4170,9 @@ final class Pages {
 
     static final String CHAT_PAGE_JS = "(function(){var view=document.getElementById('chat-view'),form=document.getElementById('chat-say');if(!view||!form)return;"
             + "var inp=form.querySelector('[name=say]'),dkey='rz.chat.draft',busy=false,timer=null;"
-            + "function box(){return document.getElementById('chat-scroll')}function end(){var s=box();if(s)s.scrollTop=s.scrollHeight}"
+            + "function box(){return document.getElementById('chat-scroll')}function end(){var s=box();if(!s)return;s.scrollTop=s.scrollHeight;if(getComputedStyle(s).overflowY==='visible')window.scrollBy(0,s.getBoundingClientRect().bottom-(innerHeight-form.offsetHeight))}"
+            // where the page scrolls as a whole (a phone), a reply taller than the screen is shown from its start, where reading begins
+            + "function replyInView(){var s=box();if(!s||getComputedStyle(s).overflowY!=='visible')return;var t=s.querySelectorAll('.turn.lib');t=t[t.length-1];if(!t)return;var r=t.getBoundingClientRect();if(r.top<0)window.scrollBy(0,r.top-8)}"
             + "try{var d0=sessionStorage.getItem(dkey);if(d0&&!inp.value)inp.value=d0}catch(e){}"
             + "inp.addEventListener('input',function(){try{sessionStorage.setItem(dkey,inp.value)}catch(e){}});"
             + "inp.addEventListener('keydown',function(ev){if(ev.key==='Enter'&&!ev.shiftKey&&!ev.isComposing){ev.preventDefault();if(form.requestSubmit)form.requestSubmit();else form.dispatchEvent(new Event('submit',{cancelable:true}))}});"
@@ -4172,7 +4187,9 @@ final class Pages {
             + "var fi=document.getElementById('chat-file'),att=document.getElementById('chat-att'),note=document.getElementById('chat-att-note'),cue=document.getElementById('chat-drop'),conv=form.closest('.conv')||document.body,picked=[],MAXN=" + CHAT_FILES + ",MAXB=" + Uploads.MAX + ";"
             + "function size(n){return n<1024?n+' B':n<1048576?Math.round(n/1024)+' KB':(Math.round(n/104857.6)/10)+' MB'}function total(){var t=0;for(var i=0;i<picked.length;i++)t+=picked[i].file.size;return t}"
             + "function say(s){if(note){note.hidden=!s;note.textContent=s||''}}"
-            + "function chips(){if(!att)return;att.hidden=!picked.length;att.innerHTML='';for(var i=0;i<picked.length;i++)att.appendChild(chipOf(i));if(total()>MAXB)say('" + OVER_BYTES + "');else if(picked.length<MAXN)say('')}"
+            + "var pressed=null;form.addEventListener('click',function(ev){var b=ev.target&&ev.target.closest?ev.target.closest('button'):null;if(b&&b.form===form&&b.type==='submit')pressed=b},true);"
+            + "var qb=document.getElementById('chat-quick'),cb=document.getElementById('chat-check');function checkShown(){if(!cb)return;var on=!!(picked.length||/https?:\\/\\//i.test(inp.value));cb.hidden=!on;if(qb){if(on)qb.checked=false;qb.parentNode.hidden=on}}inp.addEventListener('input',checkShown);"
+            + "function chips(){checkShown();if(!att)return;att.hidden=!picked.length;att.innerHTML='';for(var i=0;i<picked.length;i++)att.appendChild(chipOf(i));if(total()>MAXB)say('" + OVER_BYTES + "');else if(picked.length<MAXN)say('')}"
             + "function chipOf(i){var p=picked[i],c=document.createElement('span');c.className='chip att';c.textContent='@'+p.name;var z=document.createElement('i');z.textContent=size(p.file.size);c.appendChild(z);var x=document.createElement('b');x.title='take it off';x.setAttribute('role','button');x.tabIndex=0;x.textContent='\\u00d7';function off(){picked.splice(i,1);chips()}x.addEventListener('click',off);x.addEventListener('keydown',function(ev){if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();off()}});c.appendChild(x);return c}"
             + "function stamp(){var d=new Date(),q=function(n){return(n<10?'0':'')+n};return d.getFullYear()+q(d.getMonth()+1)+q(d.getDate())+'-'+q(d.getHours())+q(d.getMinutes())+q(d.getSeconds())}"
             + "function add(list){if(!list)return;var left=0;for(var i=0;i<list.length;i++){var f=list[i];if(!f||(!f.size&&!f.name))continue;if(picked.length>=MAXN){left++;continue}var name=f.name;if(!name||/^image\\.[a-z]+$/i.test(name))name='pasted-'+stamp()+'-'+(picked.length+1)+'.'+((f.type||'').split('/')[1]||'png').replace('jpeg','jpg');picked.push({file:f,name:name})}chips();if(left)say('" + OVER_FILES + "')}"
@@ -4182,16 +4199,17 @@ final class Pages {
             + "function dragged(ev){var ts=ev.dataTransfer&&ev.dataTransfer.types;if(!ts)return false;for(var i=0;i<ts.length;i++)if(ts[i]==='Files')return true;return false}var over=0;function cueOn(on){if(cue)cue.hidden=!on;conv.classList.toggle('dropping',on)}"
             + "document.addEventListener('dragenter',function(ev){if(!dragged(ev))return;ev.preventDefault();over++;cueOn(true)});document.addEventListener('dragover',function(ev){if(!dragged(ev))return;ev.preventDefault();ev.dataTransfer.dropEffect='copy'});"
             + "document.addEventListener('dragleave',function(ev){if(!dragged(ev))return;if(--over<=0){over=0;cueOn(false)}});document.addEventListener('drop',function(ev){if(!dragged(ev))return;ev.preventDefault();over=0;cueOn(false);add(ev.dataTransfer.files);inp.focus()});"
-            + "function send(ev){ev.preventDefault();if(busy)return;var f=ev.target,src=f.querySelector('[name=say]'),words=(src.value||'').trim(),files=f===form?picked.slice(0):[],file=files.length?files.map(function(x){return x.name}).join(', '):null;if(!words&&!file)return;if(files.length&&total()>MAXB){chips();inp.focus();return}"
-            + "var fd0=new FormData(f);fd0.delete('file');var fd=file?fd0:new URLSearchParams(fd0);for(var i=0;i<files.length;i++)fd.append('file',files[i].file,files[i].name);fd.append('page','1');busy=true;hold(true);"
+            + "function send(ev){ev.preventDefault();var sub=ev.submitter||(ev.target===form?pressed:null);pressed=null;if(busy)return;var f=ev.target,src=f.querySelector('[name=say]'),words=(src.value||'').trim(),files=f===form?picked.slice(0):[],file=files.length?files.map(function(x){return x.name}).join(', '):null;if(!words&&!file)return;if(files.length&&total()>MAXB){chips();inp.focus();return}"
+            + "var asCheck=f===form&&(!!(sub&&sub.name==='check')||/^\\/check(\\s|$)/i.test(words)),asQuick=f===form&&!asCheck&&((qb&&qb.checked)||/^\\/quick(\\s|$)/i.test(words));"
+            + "var fd0=new FormData(f);if(sub&&sub.name)fd0.set(sub.name,sub.value);fd0.delete('file');var fd=file?fd0:new URLSearchParams(fd0);for(var i=0;i<files.length;i++)fd.append('file',files[i].file,files[i].name);fd.append('page','1');busy=true;hold(true);"
             + "if(src===inp){inp.value='';try{sessionStorage.removeItem(dkey)}catch(e){}}"
-            + "var t=view.querySelector('.chat');if(t&&src.type!=='hidden'){var w=document.createElement('div');w.className='turn you';w.innerHTML='<div class=\"who\"></div><div class=\"say\"><p></p></div>';w.querySelector('.who').textContent='You';w.querySelector('p').textContent=words;if(file){var a=document.createElement('p');a.className='att';a.innerHTML='<b></b> ';a.appendChild(document.createTextNode('going onto the shelves'));a.querySelector('b').textContent='@'+file;w.querySelector('.say').appendChild(a)}t.appendChild(w)}"
-            + "var th=document.createElement('p');th.className='thinking';th.textContent='The Librarian is thinking\\u2026 this can take a while. You can type the next thing meanwhile.';(box()||view).appendChild(th);end();"
+            + "var t=view.querySelector('.chat');if(t&&src.type!=='hidden'){var w=document.createElement('div');conv.classList.remove('empty');w.className='turn you echo';w.innerHTML='<div class=\"who\"></div><div class=\"say\"><p></p></div>';w.querySelector('.who').textContent='You'+(asCheck&&form.dataset.saidCheck?' \\u00b7 '+form.dataset.saidCheck:asQuick&&form.dataset.saidQuick?' \\u00b7 '+form.dataset.saidQuick:'');w.querySelector('p').textContent=words;if(file){var a=document.createElement('p');a.className='att';a.innerHTML='<b></b> ';a.appendChild(document.createTextNode('going onto the shelves'));a.querySelector('b').textContent='@'+file;w.querySelector('.say').appendChild(a)}t.appendChild(w)}"
+            + "var th=document.createElement('p');th.className='thinking';th.textContent='The Librarian is thinking\\u2026 this can take a while. You can type the next thing meanwhile.';if(asCheck&&form.dataset.waitCheck)th.textContent=form.dataset.waitCheck;else if(asQuick&&form.dataset.waitQuick)th.textContent=form.dataset.waitQuick;else if(f.getAttribute('data-wait'))th.textContent=f.getAttribute('data-wait');(box()||view).appendChild(th);end();"
             + "var sid=f.querySelector('input[name=session]')?f.querySelector('input[name=session]').value:'',lv=null,lt=null;function liveOff(){if(lt)clearTimeout(lt);lt=null}"
             + "function live(){lt=setTimeout(function(){fetch('/chat/live?session='+encodeURIComponent(sid),{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){if(!busy)return;if(j.text){if(!lv){lv=document.createElement('div');lv.className='turn lib live';lv.innerHTML='<div class=\"mark model\"><b></b></div><div class=\"say\"><p></p></div><p class=\"att\"><button type=\"button\" class=\"stop\"></button></p>';lv.querySelector('.mark b').textContent='Being written';lv.querySelector('.stop').textContent='stop';lv.querySelector('.stop').addEventListener('click',function(){this.disabled=true;this.textContent='stopping\\u2026';fetch('/chat',{method:'POST',body:'op=stop&session='+encodeURIComponent(sid),credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'}})});th.replaceWith(lv)}var ps=lv.querySelector('.say p');ps.textContent=j.text;var c=document.createElement('span');c.className='caret';ps.appendChild(c);end()}if(!j.done)live()}).catch(function(){live()})},700)}"
             + "live();"
             + "fetch('/chat',file?{method:'POST',body:fd,credentials:'same-origin'}:{method:'POST',body:fd,credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'}}).then(function(r){if(r.status===429)return r.json().then(function(j){var e=new Error('429');e.said=j&&j.error&&j.error.message;throw e});if(!r.ok)throw new Error(String(r.status));return r.text()})"
-            + ".then(function(h){liveOff();var had=document.activeElement;view.innerHTML=h;if(view.querySelector('pre.mermaid')){if(window.rzDraw)window.rzDraw();else{location.reload();return}}busy=false;hold(false);var go=view.querySelector('[data-open-session]');if(go){location.href='/chat?session='+encodeURIComponent(go.getAttribute('data-open-session'));return}if(file){picked=[];chips();say('')}wire();end();poll(true);if(had===document.body||(had&&had.form===form))inp.focus()})"
+            + ".then(function(h){liveOff();var had=document.activeElement;view.innerHTML=h;if(view.querySelector('pre.mermaid')){if(window.rzDraw)window.rzDraw();else{location.reload();return}}busy=false;hold(false);var go=view.querySelector('[data-open-session]');if(go){location.href='/chat?session='+encodeURIComponent(go.getAttribute('data-open-session'));return}if(file){picked=[];chips();say('')}if(f===form&&qb)qb.checked=false;checkShown();wire();end();replyInView();poll(true);if((had===document.body||(had&&had.form===form))&&!matchMedia('(pointer:coarse)').matches)inp.focus()})"   // the cursor back in the box where a mouse points; on a touch screen it would bring the keyboard up over the reply
             + ".catch(function(e){liveOff();th.textContent=e&&e.said?e.said:'The reply did not arrive here; the conversation keeps it. Reload the page in a moment.';busy=false;hold(false)})}"
             + "var st=document.getElementById('sessions-toggle'),sc=document.getElementById('sessions-close'),scrim=document.getElementById('scrim');function drawer(o){document.body.classList.toggle('sessions-open',o)}"
             + "if(st)st.addEventListener('click',function(){drawer(!document.body.classList.contains('sessions-open'))});if(sc)sc.addEventListener('click',function(){drawer(false)});if(scrim)scrim.addEventListener('click',function(){drawer(false)});"
@@ -4202,10 +4220,17 @@ final class Pages {
      * came from (the shelves, a research run started, the library itself, or the model's own words), what was looked up on the way, how
      * long it took, and the claims it cites with their standing and their sources.
      */
-    static String transcript(LibraryStore store, Librarian.Session s, int limit) {
+    static String transcript(LibraryStore store, Librarian.Session s, int limit) { return transcript(store, s, limit, false); }
+
+    /**
+     * The same; {@code mayAct}: the person may start work, so under the latest reply a quick answer's or a draft check's buttons say what to
+     * do next ({@link QuickTurn#html}); never under an earlier one, whose button would act on the latest.
+     */
+    static String transcript(LibraryStore store, Librarian.Session s, int limit, boolean mayAct) {
         StringBuilder b = new StringBuilder("<div class=\"chat\">");
         List<JsonNode> all = new ArrayList<>(s.messages());
         if (all.size() > limit) all = all.subList(all.size() - limit, all.size());
+        JsonNode newest = QuickTurn.latest(s);
         List<String> tools = new ArrayList<>();
         long askedAt = 0;
         for (JsonNode m : all) {
@@ -4214,8 +4239,15 @@ final class Pages {
                 String words = m.path("content").asText("");
                 if (m.path("by").asText("").equals("library") || words.startsWith("Say it in words now")) continue;   // the library's own nudge to the model, not the person's words
                 tools.clear(); askedAt = m.path("at").asLong(0);
-                b.append("<div class=\"turn you\"><div class=\"who\">").append(t("You")).append("</div><div class=\"say\">").append(prose(words)).append(attChip(m.path("att"))).append("</div></div>");
+                String asked = m.path("ask").asText("");   // what the person asked for with the composer's box or button, or /quick and /check
+                String who = asked.equals(QuickTurn.QUICK) ? t("You") + " · " + t("Quick answer") : asked.equals(QuickTurn.CHECK) ? t("You") + " · " + t("Check this draft") : t("You");
+                b.append("<div class=\"turn you\"><div class=\"who\">").append(who).append("</div><div class=\"say\">").append(prose(words)).append(attChip(m.path("att"))).append("</div></div>");
             } else if (role.equals("tool")) tools.add(m.path("name").asText(""));
+            else if (role.equals("assistant") && !m.has("tool_calls") && m.path(QuickTurn.RECORD).isObject()) {
+                // a quick answer or a draft check: shown from what the library kept beside its words, never from the words
+                b.append("<div class=\"turn lib\">").append(mark(m, tools, askedAt)).append("<div class=\"say\">").append(QuickTurn.html(m.path(QuickTurn.RECORD), s.id, m == newest, mayAct)).append("</div></div>");
+                tools.clear(); askedAt = 0;
+            }
             else if (role.equals("assistant") && !m.has("tool_calls") && !m.path("content").asText("").isBlank()) {
                 String content = m.path("content").asText("");
                 // a picture from the web is shown only when the library itself found it for this line (the line's own list of what its search
@@ -4239,6 +4271,12 @@ final class Pages {
     /** The files a turn carried, as chips under the words: each its name, and the entry it is on the shelves as; a folder or an archive, what came of it; a file not kept, that. */
     static String attChip(JsonNode att) {
         if (att == null || !att.isObject() || att.path("name").asText("").isEmpty()) return "";
+        if (att.has("draft")) {   // a check's turn: the draft checked, never on the shelves, and the page says so; any other file not taken
+            StringBuilder b = new StringBuilder();
+            for (JsonNode f : att.path("files")) b.append(f.path("draft").asBoolean(false) ? "<p class=\"att\"><b>@" + esc(f.path("name").asText("")) + "</b> " + t("checked here, not put on the shelves") + "</p>"
+                    : attChip(f.path("name").asText(""), "", false, f.path("said").asText("")));
+            return b.toString();
+        }
         if (!att.path("files").isArray() || att.path("files").isEmpty()) return attChip(att.path("name").asText(), att.path("id").asText(""), true, "");
         StringBuilder b = new StringBuilder();
         for (JsonNode f : att.path("files")) b.append(attChip(f.path("name").asText(""), f.path("id").asText(""), f.path("kept").asBoolean(true), f.path("said").asText("")));
@@ -4250,7 +4288,8 @@ final class Pages {
     }
 
     /** The words on each answer's mark, by where the answer came from. */
-    static final Map<String, String> MARKS = Map.of("shelves", "From the shelves", "research", "Research started", "library", "From the library", "model", "The model's own words");
+    static final Map<String, String> MARKS = Map.of("shelves", "From the shelves", "research", "Research started", "library", "From the library", "model", "The model's own words",
+            QuickTurn.QUICK, "From the web, checked", QuickTurn.CHECK, "Your draft, checked");
 
     /**
      * An answer's mark: from the shelves when the model looked something up, research started when a tool filed a run, from the library
@@ -4258,7 +4297,8 @@ final class Pages {
      * time the answer took, and what was looked up on the way in plain words.
      */
     static String mark(JsonNode reply, List<String> tools, long askedAt) {
-        String kind = reply.path("by").asText("").equals("library") ? "library" : tools.stream().anyMatch(Librarian.STARTS_RUNS::contains) ? "research" : !tools.isEmpty() ? "shelves" : "model";
+        String kind = reply.path(QuickTurn.RECORD).isObject() ? reply.path(QuickTurn.RECORD).path("kind").asText(QuickTurn.QUICK)
+                : reply.path("by").asText("").equals("library") ? "library" : tools.stream().anyMatch(Librarian.STARTS_RUNS::contains) ? "research" : !tools.isEmpty() ? "shelves" : "model";
         long at = reply.path("at").asLong(0);
         StringBuilder b = new StringBuilder("<div class=\"mark ").append(kind).append("\"><b>").append(t(MARKS.get(kind))).append("</b>");
         if (askedAt > 0 && at >= askedAt) b.append("<span class=\"d\">").append(took(at - askedAt)).append("</span>");
@@ -4500,6 +4540,24 @@ final class Pages {
         String names = String.join(", ", posted.stream().map(Uploads.Uploaded::name).toList());
         try {
             if (!mayWrite(store, patron)) { chatReplied(s, "(" + t("a file: {0}", names) + ")", t("Only the person who keeps this library and those who may write to it put files on its shelves, so the file was not kept.")); return null; }
+            // a draft to check: read here and handed to the turn, never put on the shelves (the check keeps nothing); one draft at a time
+            if ("1".equals(form.get(CHECK)) || QuickTurn.asksCheck(form.getOrDefault("say", ""))) {
+                Uploads.Uploaded first = posted.stream().filter(u -> !Images.isPictureFile(u.path())).findFirst().orElse(null);   // a picture is no draft (the phone sends pictures only)
+                String name = first == null ? posted.get(0).name() : first.name();
+                ObjectNode att = M.createObjectNode().put("name", name).put("draft", first != null);
+                ArrayNode fs = att.putArray("files");
+                for (Uploads.Uploaded u : posted) {
+                    if (u == first) fs.addObject().put("name", u.name()).put("draft", true);
+                    else fs.addObject().put("name", u.name()).put("kept", false).put("said", t("One draft is checked at a time; this file was not taken."));
+                }
+                s.att = att;
+                if (first != null) {
+                    String text;
+                    try { text = DocText.convert(Files.readAllBytes(first.path()), first.name()).text(); } catch (IOException | RuntimeException e) { text = ""; }
+                    s.draft = text == null ? "" : text;
+                }
+                return "";
+            }
             List<Uploads.Uploaded> files = posted.size() > CHAT_FILES ? posted.subList(0, CHAT_FILES) : posted, over = posted.size() > CHAT_FILES ? posted.subList(CHAT_FILES, posted.size()) : List.of();
             String say = form.getOrDefault("say", "");
             List<Shelved> all = new ArrayList<>();   // every file, in order: the one an ask took first, then the rest as shelved, then the ones past the tenth
@@ -4571,6 +4629,8 @@ final class Pages {
 
     /** The page's buttons (yes, no, a named choice) post this beside their answer: their words are the page's, never typed, and give no go-ahead. */
     static final String PICK = "pick";
+    /** The composer's Quick answer box and its Check this draft button post these, each "1" ({@link QuickTurn}). */
+    static final String QUICK = "quick", CHECK = "check";
 
     /**
      * The same, {@code program} saying the post came from a program ({@link #program}). What the person typed in the box, before the files'
@@ -4587,6 +4647,9 @@ final class Pages {
         String words = form.getOrDefault("say", "").strip();
         String typed = program || form.containsKey(PICK) ? null : words;
         if (words.isEmpty() && form.getOrDefault("file.path", "").isBlank()) return null;
+        // the composer's Check this draft and Quick answer: the same line as /check and /quick typed, so every front asks one way (QuickTurn)
+        if ("1".equals(form.get(CHECK))) words = ("/check " + words).strip();
+        else if ("1".equals(form.get(QUICK)) && !words.isEmpty() && QuickTurn.parse(words) == null) words = "/quick " + words;
         Patrons.check(store, patron, Patrons.Level.read);
         Librarian.Session chosen = chatSession(store, patron, form);
         if (chosen == null) { Uploads.drop(form); throw ProtocolError.forbidden(t(CHAT_SIGN_IN)); }
@@ -4609,10 +4672,11 @@ final class Pages {
         return s;
     }
 
-    /** A line from the phone the library answers itself: a command that is not /go and a request; null for the model's words. */
+    /** A line from the phone the library answers itself: a command that is not /go and a request, /quick or /check; null for the model's words. */
     static String phoneCommand(String words) {
         if (!words.startsWith("/")) return null;
         String first = words.split("\\s+", 2)[0];
+        if (QuickTurn.command(first)) return null;   // a quick answer and a draft check are the phone's too, under its rules (QuickTurn)
         if (!first.equalsIgnoreCase(GoAhead.SLASH)) return PhoneRules.said(null);
         return words.strip().length() == first.length() ? t(ChatCommands.GO_USAGE) : null;
     }
@@ -4816,6 +4880,17 @@ final class Pages {
     }
 
     /**
+     * The chat where the page scrolls as a whole (a phone's width, a short window): the conversation is what a person sees and scrolls,
+     * and the composer keeps to the screen's foot, small: the box and one row of controls. Its hint shows in an empty conversation while
+     * the box is empty; the composer's New conversation gives way to the one in the conversation's head.
+     */
+    static final String NARROW_CHAT = ".shell.beside{height:auto}.shell.beside .conv{height:auto}.shell.beside .chat-view{display:block;min-height:0}"
+            + ".shell.beside .chat-view .turns{overflow:visible;min-height:0;max-height:none}"
+            + "form.composer{position:-webkit-sticky;position:sticky;bottom:0;z-index:5;margin-top:.4em;padding:.4em .6em calc(.4em + env(safe-area-inset-bottom))}form.composer textarea{min-height:2.6em}"
+            + "form.composer .row{gap:.4em .6em;padding-top:.35em}form.composer .row #chat-new{display:none}form.composer p.hint{display:none}"
+            + ".conv.empty form.composer textarea:placeholder-shown~p.hint{display:block}";
+
+    /**
      * The stylesheet, on every page. The brand's palette: cream, plum and teal by day, night, plum and lavender by dark; light unless
      * the computer or the switch says dark; every colour a token on :root, the dark ones under the computer's setting and under the
      * switch's. The old six names stay as aliases for the pages that style a thing of their own (the map, a dossier's columns).
@@ -4909,7 +4984,7 @@ final class Pages {
             .shell{display:grid;grid-template-columns:minmax(0,1fr);max-width:calc(var(--col) + 3em + var(--strip));margin:0 auto;padding:1.4em 1.4em 1em;gap:0 2.2em;align-items:stretch;height:100%;width:100%;grid-template-rows:minmax(0,1fr)}.shell.beside{grid-template-columns:minmax(0,1fr) var(--strip)}
             .shell,.conv,.strip{min-width:0}.conv{display:flex;flex-direction:column;height:100%;min-height:0;max-width:var(--col);position:relative}
             .convhead{flex:none;display:flex;flex-wrap:wrap;align-items:baseline;gap:.4em 1em;padding:0 0 .6em;border-bottom:1px solid var(--rule)}.convhead .title{font-weight:500}.convhead .btn{font-size:.84em}.convhead .counts{margin-left:auto}
-            .chat-view{flex:1;min-height:0;display:flex;flex-direction:column}.turns{flex:1;min-height:6em;overflow:auto;padding-right:.4em;overscroll-behavior:contain}
+            .chat-view{flex:1;min-height:6em;display:flex;flex-direction:column}.turns{flex:1;min-height:0;overflow:auto;padding-right:.4em;overscroll-behavior:contain}.turn.you.echo .say p{white-space:pre-wrap}
             .turn{padding:1.1em 0;border-top:1px solid var(--rule)}.turn:first-child{border-top:0}.turn .who{font-variant-caps:all-small-caps;letter-spacing:.1em;color:var(--ink-3);margin-bottom:.25em}.turn.you .who{color:var(--ink-2)}.turn.you .say{font-style:italic}
             .thumb{display:block;max-width:160px;max-height:160px;width:auto;height:auto;margin:.3em 0;border-radius:4px;border:1px solid var(--rule)}
             .shown .tiles{display:flex;flex-wrap:wrap;gap:.5em;margin:.4em 0}.shown figure.tile{margin:0}.shown figure.tile figcaption{font-size:.8em;color:var(--ink-3)}.shown .gallery{margin:.5em 0 .2em}
@@ -4924,9 +4999,14 @@ final class Pages {
             .cites{margin:.7em 0 0;padding:.5em 0 0;border-top:1px dotted var(--rule-2);font-size:.86em;color:var(--ink-3);display:flex;flex-wrap:wrap;gap:.3em 1.2em}.cites .c{white-space:nowrap}.cites .c .src{color:var(--ink-3)}
             .est{font:.8em var(--sans);color:var(--accept);text-decoration:none;margin:0 .1em;cursor:help;vertical-align:.1em}.est.no{color:var(--wait)}.est:hover{text-decoration:none}
             .ask{margin:.8em 0 0;padding:.7em .9em;border:1px solid var(--rule-2);background:var(--paper-2)}.ask p{margin:0 0 .5em}.ask .opts{display:flex;flex-wrap:wrap;gap:.5em;align-items:center}.ask .k3{font-size:.86em}.ask .opts .btn.opt{text-align:left;white-space:normal}
+            .qa details.qa-st,.qa p.qa-st,.qa details.qa-more{margin:.35em 0}.qa summary{list-style:none;cursor:pointer;display:flex;gap:.5em;align-items:baseline}.qa summary::-webkit-details-marker{display:none}
+            .qa summary::before{content:"▸";flex:none;width:.8em;color:var(--ink-3)}.qa details[open]>summary::before{content:"▾"}.qa p.qa-st{display:flex;gap:.5em;align-items:baseline;padding-left:1.3em}
+            .qa .qa-sign{flex:none;min-width:1em;text-align:center}.qa .qa-text{flex:1;min-width:0;overflow-wrap:anywhere}.qa blockquote{margin:.3em 0 .2em 1.8em;padding-left:.7em;border-left:2px solid var(--rule-2);color:var(--ink-2)}
+            .turn .qa p.qa-src{margin:.15em 0 .5em 1.8em;font-size:.86em}.turn .qa p.qa-st{margin:.35em 0}.turn .qa details>p.k{margin:.2em 0 .3em 1.8em}.qa details.qa-more{color:var(--ink-2)}.qa details.qa-more ul{margin:.3em 0 .3em 1.3em}.qa .k{font-size:.86em;color:var(--ink-3)}.qa .qa-opts{display:flex;flex-wrap:wrap;gap:.5em;margin-top:.6em}
+            #chat-check[hidden],form.composer label.pick[hidden]{display:none}.turn .mark.quick,.turn .mark.check{border-left-color:var(--accept)}form.composer label.pick{display:inline-flex;align-items:center;gap:.35em;font-size:.92em;cursor:pointer}form.composer label.pick input{display:inline-block;width:1.05em;height:1.05em}
             .thinking{font-style:italic;color:var(--ink-3)}.note{margin:.4em 0}.caret{display:inline-block;width:.55em;height:1em;background:var(--ink-2);vertical-align:-.15em;margin-left:.1em;animation:blink 1s steps(2) infinite}@keyframes blink{50%{opacity:0}}@media (prefers-reduced-motion:reduce){.caret{animation:none}}.turn.live .stop{font-size:.86em;color:var(--accent);background:none;border:0;padding:0;cursor:pointer}
             form.composer{flex:none;margin-top:1em;border:1px solid var(--ink);background:var(--paper-2);padding:.6em .8em}form.composer textarea{width:100%;border:0;background:transparent;resize:vertical;min-height:3.2em;outline:0;color:var(--ink);display:block}form.composer textarea::placeholder{color:var(--ink-3);font-style:italic}
-            form.composer .row{display:flex;flex-wrap:wrap;gap:.5em 1em;align-items:center;border-top:1px solid var(--rule);padding-top:.5em;margin-top:.3em}form.composer .row .hint{flex:1;min-width:12em;font-size:.84em;color:var(--ink-3)}
+            form.composer .row{display:flex;flex-wrap:wrap;gap:.5em 1em;align-items:center;border-top:1px solid var(--rule);padding-top:.5em;margin-top:.3em}form.composer .row #chat-check{margin-left:auto}form.composer .row #chat-check:not([hidden])+.go{margin-left:0}form.composer .row .go{margin-left:auto;display:flex;flex-wrap:nowrap;gap:1em;align-items:center}form.composer p.hint{margin:.45em 0 0;font-size:.84em;color:var(--ink-3)}
             .strip{font-size:.92em;max-height:100%;overflow:auto;min-height:0}.strip .striphead{display:flex;justify-content:space-between;align-items:baseline;font-variant-caps:all-small-caps;letter-spacing:.1em;color:var(--ink-3);border-bottom:1px solid var(--rule);padding:0 0 .35em;margin:0 0 .3em}
             .rline{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"nm stop" "ph ph" "bar el";gap:.15em .7em;align-items:center;padding:.55em 0;border-bottom:1px solid var(--rule)}
             .rline .nm{grid-area:nm;font-weight:500}.rline .nm a{color:var(--ink)}.rline form{grid-area:stop;justify-self:end}.rline .ph{grid-area:ph;color:var(--ink-2);font-size:.92em}.rline .bar{grid-area:bar;height:3px;background:var(--rule);position:relative}.rline .bar i{position:absolute;left:0;top:0;bottom:0;background:var(--run)}.rline .el{grid-area:el;font:.8em var(--mono);color:var(--ink-3);white-space:nowrap}
@@ -4949,6 +5029,13 @@ final class Pages {
             .strip{font-size:.84em}.strip.side{max-height:9.5em}.rline,.rline.done{grid-template-columns:minmax(0,1fr) 5.5em auto auto;grid-template-areas:"nm bar el stop";padding:.3em 0;gap:.1em .5em}.rline .ph{display:none}.rline.done{grid-template-areas:"nm ph el ."}.rline.done .ph{display:block}.rline.done .bar{display:none}.cites .c{white-space:normal}.rline .el{white-space:normal}
             .cards,.first .cards{grid-template-columns:1fr}.shell{padding:.8em 1em .6em}.convhead .counts{margin-left:0}.prow{grid-template-columns:1fr;gap:.1em}.prow .w{text-align:left}.urow{grid-template-columns:1fr;gap:.2em}.urow .acts{justify-content:flex-start}
             details.sec>summary{grid-template-columns:1em minmax(0,1fr)}details.sec>summary .gist{grid-column:2;white-space:normal}details.sec>.in{padding-left:0}}
+            """
+            // at a phone's width the page scrolls as a whole (a phone too old for :has as well); in a window too short for the chat's
+            // own layout, the chat page alone does, where the browser knows :has
+            + "@media (max-width:700px){body.fill{height:auto;min-height:100vh;min-height:100dvh;overflow:visible}body.fill>main{display:block}" + NARROW_CHAT + "}\n"
+            + "@supports selector(:has(a)){@media (max-height:540px){body.fill:has(.shell.beside form.composer){height:auto;min-height:100vh;min-height:100dvh;overflow:visible}"
+            + "body.fill:has(.shell.beside form.composer)>main{display:block}" + NARROW_CHAT + "}}\n"
+            + """
             """;
 
     // ---- http ----

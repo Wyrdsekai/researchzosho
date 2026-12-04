@@ -139,7 +139,7 @@ Korean has no plural, so the "one" and "other" strings are the same: the noun fi
 | show it | 보여 주세요 |
 | what happened | 무슨 일이 있었나요 |
 | find me some pictures of … | …의 이미지를 찾아 주세요 |
-| glossary line ("render Acme Corp as アクメ社 in Japanese") | 용어집: Acme Corp → 애크미사 (한국어) |
+| glossary line ("always render Acme Corp as アクメ社 in Japanese") | 용어집: Acme Corp → 애크미사 (한국어) |
 
 The phrases that name a model ("using deepseek", "translated by kimi", "checked by kimi", "have kimi k3 do a thorough check",
 "checked by the strongest other model") are written in English, in straight quotes, and string 2 says they are typed in English.

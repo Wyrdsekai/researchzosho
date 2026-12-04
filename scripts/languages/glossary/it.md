@@ -141,7 +141,7 @@ Patents → Brevetti · Video → Video · Books → Libri · Podcasts → Podca
 | no notes | senza note |
 | yes | sì (al prompt «(s/N)» anche «s») |
 | no | no |
-| render Acme Corp as アクメ社 in Japanese | rendi Acme Corp come アクメ社 in giapponese |
+| always render Acme Corp as アクメ社 in Japanese | rendi sempre Acme Corp come アクメ社 in giapponese |
 | find out … | scopri … |
 | show it | mostramelo |
 | what happened | cos'è successo |

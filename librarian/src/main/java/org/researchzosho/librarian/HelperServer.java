@@ -181,6 +181,7 @@ final class HelperServer implements AutoCloseable {
         try {
             HttpResponse<String> r = c.send(HttpRequest.newBuilder(URI.create(backend + "/health")).timeout(Duration.ofSeconds(10)).GET().build(), HttpResponse.BodyHandlers.ofString());
             if (r.statusCode() == 200 && !r.body().isBlank()) {
+                if (!r.body().strip().startsWith("{")) return "answering";   // the model proxy's own health is a word ("OK"), not JSON
                 var j = M.readTree(r.body());
                 String line = healthLine(j.path("model").asText(""), j.path("device").asText(""), j.path("card").asText(""), j.path("card_uuid").asText(""), j.has("card_uuid") ? HelperCards.cards() : List.of());
                 if (!line.isEmpty()) return line;
@@ -307,6 +308,8 @@ final class HelperServer implements AutoCloseable {
                     String set = Config.get("RESEARCHZOSHO_EMBED", "").strip(), own = Embed.address(), a = set.matches("(?i)https?://(127\\.0\\.0\\.1|localhost)(:\\d+)?/?") || set.replaceAll("/+$", "").equals(own) ? set.replaceAll("/+$", "") : own;   // its own address on the network with no way out (0.8.3), or its port
                     if (Embed.answers(a) || !Embed.state().equals("absent")) proxied.put(h.path, a); else { say.accept("no embeddings server answers here (researchzosho embed start starts one)"); if (onlyGiven) absent.put(h.path, NOT_SET_UP); }
                 }
+                // the guard model of this machine's model server (2026-12-03): passed on to the proxy, which starts it beside the model on demand
+                case GUARD -> { if (ModelServer.guardInConfig()) proxied.put(h.path, ModelServer.URL); else { say.accept("no guard model on this machine's model server (researchzosho model install adds one beside the model when the card has room)"); if (onlyGiven) absent.put(h.path, NOT_SET_UP); } }
                 case WHISPER -> { String a = "http://127.0.0.1:" + Video.WHISPER_PORT; if (answers(a) || !Video.state(Video.CONTAINER_WHISPER).equals("absent")) proxied.put(h.path, a); else { say.accept("speech-to-text does not answer here (researchzosho video install sets it up)"); if (onlyGiven) absent.put(h.path, NOT_SET_UP); } }
                 // the comic helper is served by this front itself, a process of its own for each library's comic job, on the processor
                 // whatever card the set is on; its models load at a job's first page, so nothing waits for them here

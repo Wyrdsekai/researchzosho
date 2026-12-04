@@ -481,6 +481,28 @@ final class PhoneDoor implements Closeable {
         x.getResponseHeaders().add("Set-Cookie", COOKIE + "=" + secret + "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=" + COOKIE_SECONDS);
     }
 
+    /**
+     * Whether the browser that sent this will not keep the door's cookie: its Origin is plain http on a host other than this machine's
+     * own loopback names. A browser keeps a Secure cookie, and one named __Host-, only on https or on localhost, 127.0.0.1 and ::1, which
+     * it counts as secure; at a plain-http address of any other name it drops it, so a pairing there would spend its code for nothing
+     * (Chrome 124 on Android, 2026-12-03). No Origin, or one that is not plain http, says nothing of the kind.
+     */
+    static boolean dropsTheCookie(HttpExchange x) { return dropsTheCookie(x.getRequestHeaders().getFirst("Origin")); }
+
+    /** The same, for an Origin as a browser sends it. */
+    static boolean dropsTheCookie(String origin) {
+        String o = origin;
+        if (o == null) return false;
+        o = o.strip().toLowerCase(Locale.ROOT);
+        if (!o.startsWith("http://")) return false;
+        String host = o.substring("http://".length());
+        int slash = host.indexOf('/');
+        if (slash >= 0) host = host.substring(0, slash);
+        if (host.startsWith("[")) { int end = host.indexOf(']'); host = end > 0 ? host.substring(1, end) : host; }
+        else { int colon = host.lastIndexOf(':'); if (colon >= 0) host = host.substring(0, colon); }
+        return !(host.equals("localhost") || host.endsWith(".localhost") || host.matches("127(\\.\\d{1,3}){3}") || host.equals("::1"));
+    }
+
     /** A form's fields, from an urlencoded body or query. */
     static Map<String, String> form(String encoded) {
         Map<String, String> m = new HashMap<>();

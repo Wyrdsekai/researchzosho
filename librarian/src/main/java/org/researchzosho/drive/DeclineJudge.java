@@ -44,7 +44,13 @@ public final class DeclineJudge {
      */
     public boolean sameAsk(String declinedQuestion, String gap) {
         if (judge == null) return false;
-        Judge.Answer a = judge.noul("THE DECLINED QUESTION:\n" + cut(declinedQuestion, STEP_CHARS) + "\n\nTHE NEW QUESTION:\n" + cut(gap, STEP_CHARS), SAME_QUESTION);
+        String state = "THE DECLINED QUESTION:\n" + cut(declinedQuestion, STEP_CHARS) + "\n\nTHE NEW QUESTION:\n" + cut(gap, STEP_CHARS);
+        DriveClient.Watch w = DriveClient.watching();   // a research run's trace, when one watches this thread: the question is a line of its own
+        Object mark = w == null ? null : w.asking("decline-check", state.length());
+        Judge.Answer a = null; RuntimeException failed = null;
+        try { a = judge.noul(state, SAME_QUESTION); }
+        catch (RuntimeException e) { failed = e; throw e; }
+        finally { if (mark != null) w.asked(mark, "judge", failed); }
         return a.ran() && !Judge.askedPlainly() && a.yes() && a.confidence() >= Judge.SURE;   // a word asked the plain way is no typed answer
     }
 
@@ -113,9 +119,14 @@ public final class DeclineJudge {
     public Verdict read(String step, String reply, boolean ends) {
         // the usage the caller reads next is the turn's own: the judge's question is not the work, and never counted as it (a trace's
         // tokens, the run ledger's, and the token scale the runner calibrates from the server's count)
-        long[] turn = DriveClient.lastUsage();
-        try { return judged(step, reply, ends); }
-        finally { DriveClient.restoreUsage(turn); }
+        DriveClient.UsageNow turn = DriveClient.usageNow();
+        // a research run's trace, when one watches this thread: the question is a line of its own, inside the call whose reply it reads
+        DriveClient.Watch w = DriveClient.watching();
+        Object mark = w == null ? null : w.asking("decline-check", (step == null ? 0 : Math.min(step.length(), STEP_CHARS)) + (reply == null ? 0 : Math.min(reply.length(), REPLY_CHARS)));
+        Verdict v = null; RuntimeException failed = null;
+        try { v = judged(step, reply, ends); return v; }
+        catch (RuntimeException e) { failed = e; throw e; }
+        finally { if (mark != null) w.asked(mark, v == null ? "" : v.by(), failed); DriveClient.restore(turn); }
     }
 
     private Verdict judged(String step, String reply, boolean ends) {

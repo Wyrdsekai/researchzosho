@@ -426,7 +426,7 @@ public final class HomeRecordsResearch {
         String drive = entry != null ? entry.drive() : Config.get("RESEARCHZOSHO_DRIVE", "http://localhost:8200"), model = entry != null ? entry.model() : Config.get("RESEARCHZOSHO_MODEL", "local-model");
         Researcher.Drive workers = Researcher.watched(drive, model, "workers", null), judge = Researcher.watchedJudge(drive, model, null);
         Researcher r = new Researcher(workers, judge, Researcher.webTools(), line -> Crews.log(store, "research", line, 0), store).onDrive(drive);
-        r.contentJudge(ContentJudge.of(new DriveClient(drive, model)));
+        r.contentJudge(ContentJudge.pages(drive, model));
         if (entry != null) r.entry(entry);   // the run's model, for its report and its cost in the spend ledger
         r.title(title);
         r.stopWhen(stop);

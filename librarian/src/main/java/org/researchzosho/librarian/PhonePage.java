@@ -46,6 +46,7 @@ final class PhonePage {
     static final String PAIR = "Pair this phone";
     static final String BAD_CODE = "This pairing link is not good any more. Make a new one on the library's machine: researchzosho phone pair.";
     static final String WRONG_CODES = "Too many wrong pairing links from here. Try again in {0}.";
+    static final String PLAIN_HTTP = "A phone cannot stay paired at an http:// address, so this pairing link has not been used: open it at the phone door's https:// address, which researchzosho phone shows.";
     static final String HOME = "Put it on the Home Screen";
     static final String HOME_ANDROID = "Android: tap the menu (⋮), then Add to Home screen, then Install.";
     static final String HOME_IPHONE = "iPhone: tap Share (on iOS 26 it is under ⋯), then Add to Home Screen.";
@@ -119,6 +120,9 @@ final class PhonePage {
     }
 
     static void pair(PhoneDoor door, LibraryStore store, HttpExchange x, String sender) throws IOException {
+        // a browser that will not keep the door's cookie (a plain-http address): refused before the code is read, so nothing is spent,
+        // nothing is told about the code, and nothing counts against the limit on wrong codes
+        if (PhoneDoor.dropsTheCookie(x)) { PhoneDoor.json(x, 403, M.createObjectNode().put("error", t(PLAIN_HTTP))); return; }
         String code = PhoneDoor.form(door.small(x, PhoneDoor.PAIR_BYTES)).getOrDefault("c", "").strip();
         PhoneDoor.Buckets b = door.buckets();
         long wait = Math.max(b.peek("wrong|" + sender, PhoneDoor.WRONG), b.peek("wrong|all", PhoneDoor.WRONG_ALL));
@@ -203,7 +207,10 @@ final class PhonePage {
     static ObjectNode conv(LibraryStore store, Patrons.Patron patron, Librarian.Session s, String note) throws IOException {
         ObjectNode o = M.createObjectNode();
         if (s == null) return o.put("html", "").put("session", "");
-        return o.put("html", phoneLinks(Pages.chatView(store, new LibraryProtocol(store), patron, s, note == null ? "" : note))).put("session", s.id);
+        o.put("html", phoneLinks(Pages.chatView(store, new LibraryProtocol(store), patron, s, note == null ? "" : note))).put("session", s.id);
+        // what the page says while a quick answer or a draft check works, with the most time this conversation's model gives it (QuickTurn)
+        o.putObject("waits").put("quick", QuickTurn.waiting(store, s, QuickTurn.QUICK)).put("check", QuickTurn.waiting(store, s, QuickTurn.CHECK));
+        return o;
     }
 
     // ---------------------------------------------------------------- Runs
@@ -385,11 +392,11 @@ final class PhonePage {
     static String words() {
         ObjectNode w = M.createObjectNode();
         w.put("ask", t("Ask")).put("runs", t("Runs")).put("read", t("Read")).put("send", t("Send")).put("picture", t(PICTURE)).put("placeholder", t("Ask the Librarian…"))
-         .put("newConv", t("New conversation")).put("notPaired", t(NOT_PAIRED)).put("howToPair", t(HOW_TO_PAIR)).put("pairLink", t(PAIR_LINK)).put("pairFirst", t(PAIR_FIRST)).put("pair", t(PAIR))
+         .put("newConv", t("New conversation")).put("notPaired", t(NOT_PAIRED)).put("howToPair", t(HOW_TO_PAIR)).put("pairLink", t(PAIR_LINK)).put("pairFirst", t(PAIR_FIRST)).put("plainHttp", t(PLAIN_HTTP)).put("pair", t(PAIR))
          .put("home", t(HOME)).put("homeAndroid", t(HOME_ANDROID)).put("homeIphone", t(HOME_IPHONE)).put("going", t(GOING)).put("since", t(SINCE)).put("recent", t(RECENT)).put("nothing", t(NOTHING_GOING)).put("noReports", t(NO_REPORTS)).put("narrow", t("Words the report holds…")).put("narrowGo", t("Narrow")).put("more", t("More")).put("noneHold", t("No report holds these words.")).put("stop", t("stop")).put("takeUp", t("Resume"))
          .put("report", t("the report")).put("back", t("Back")).put("thinking", t("The Librarian is thinking… this can take a while. You can type the next thing meanwhile."))
          .put("writing", t("Being written")).put("lost", t("The reply did not arrive here; the conversation keeps it. Reload the page in a moment."))
-         .put("opening", t(OPENING)).put("loading", t(LOADING)).put("sending", t(SENDING)).put("stopping", t("stopping…")).put("again", t("Try again")).put("notBack", t(NOT_BACK));
+         .put("opening", t(OPENING)).put("loading", t(LOADING)).put("sending", t(SENDING)).put("stopping", t("stopping…")).put("again", t("Try again")).put("notBack", t(NOT_BACK)).put("quick", t("Quick answer")).put("check", t("Check this draft"));
         w.put("tooBig", t(PICTURES_ONLY, (PhoneDoor.ASK_BYTES >> 20) + " MB")).put("maxBytes", PhoneDoor.ASK_BYTES).put("maxFiles", PhoneDoor.ASK_FILES);   // the page says the size before it sends
         return w.toString();
     }
@@ -408,7 +415,8 @@ final class PhonePage {
                 + "<main><section id=\"out\" hidden><h1></h1><p id=\"out-how\"></p><p id=\"out-first\" class=\"k\" hidden></p><button id=\"pair\" class=\"primary\" hidden></button><p id=\"pair-said\" class=\"err\"></p></section>"
                 + "<section id=\"t-ask\" class=\"tab\" hidden><div id=\"conv\"></div><p id=\"ask-said\" class=\"err\"></p>"
                 + "<form id=\"say\"><textarea name=\"say\" rows=\"2\"></textarea><div class=\"row\"><label class=\"btn quiet\"><span id=\"pic-word\"></span><input type=\"file\" name=\"file\" accept=\"image/*\" multiple hidden></label>"
-                + "<span id=\"pics\" class=\"k\"></span><button class=\"primary\" id=\"send\"></button></div></form>"
+                + "<span id=\"pics\" class=\"k\"></span><button class=\"quiet\" id=\"check\" name=\"check\" value=\"1\" hidden></button>"
+                + "<span class=\"go\"><label class=\"pick\"><input type=\"checkbox\" name=\"quick\" value=\"1\"> <span id=\"quick-word\"></span></label><button class=\"primary\" id=\"send\"></button></span></div></form>"
                 + "<div id=\"homebox\" hidden><button id=\"home\" class=\"quiet\"></button><p id=\"home-said\" class=\"k\"></p></div></section>"
                 + "<section id=\"t-runs\" class=\"tab\" hidden></section><section id=\"t-read\" class=\"tab\" hidden></section></main>"
                 + "<nav id=\"tabs\" hidden><button data-tab=\"ask\"></button><button data-tab=\"runs\"><span></span> <b id=\"badge\" hidden></b></button><button data-tab=\"read\"></button></nav>"
@@ -433,15 +441,23 @@ final class PhonePage {
             + ".k,.k3,.small{color:var(--k);font-size:.9em}.err{color:var(--err)}button,.btn{font:inherit;border-radius:10px;border:1px solid var(--edge);background:var(--box);color:var(--fg);padding:8px 14px;min-height:44px}"
             + "button.primary{background:var(--acc);color:var(--on-acc);border-color:var(--acc)}button.quiet,.btn.quiet{background:transparent}"
             + "textarea{width:100%;font:inherit;padding:10px;border-radius:10px;border:1px solid var(--edge);background:var(--box);color:var(--fg)}textarea::placeholder{color:var(--ink-3)}"
-            + ".row{display:flex;gap:8px;align-items:center;margin-top:8px}.row #send{margin-left:auto}"
+            + ".row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}.row #check{margin-left:auto}.row #check:not([hidden])+.go{margin-left:0}.row .go{margin-left:auto;display:flex;flex-wrap:nowrap;gap:12px;align-items:center}"
+            + "label.pick{display:inline-flex;align-items:center;gap:6px;min-height:44px}label.pick input{width:22px;height:22px;margin:0}"
+            // a quick answer's statements: the sign and the words apart, the words wrapping clear of the sign and the triangle that opens them
+            + ".qa details.qa-st,.qa p.qa-st,.qa details.qa-more{margin:8px 0}.qa summary{list-style:none;cursor:pointer;display:flex;gap:8px;align-items:baseline;min-height:24px}.qa summary::-webkit-details-marker{display:none}"
+            + ".qa summary::before{content:'\\25B8';flex:none;width:12px;color:var(--k)}.qa details[open]>summary::before{content:'\\25BE'}.qa p.qa-st{display:flex;gap:8px;align-items:baseline;padding-left:20px}"
+            + ".qa .qa-sign{flex:none;min-width:1em;text-align:center}.qa .qa-text{flex:1;min-width:0;overflow-wrap:anywhere}.qa blockquote{margin:4px 0 4px 28px;padding-left:8px;border-left:2px solid var(--line);color:var(--k)}"
+            + ".qa .qa-src{margin:2px 0 8px 28px;font-size:.9em}.qa details.qa-more ul{margin:4px 0 4px 20px;padding-left:16px}.qa .qa-opts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}"
             + ".turn{margin:10px 0;padding:10px 12px;border-radius:12px;background:var(--box);border:1px solid var(--line)}.turn.you{background:transparent}"
             + ".who,.mark{font-size:.8em;color:var(--k)}.mark .d{margin-left:.5em}.trace,.cites,.att{font-size:.85em;color:var(--k)}.ask .opts{display:flex;flex-wrap:wrap;gap:8px}.inline{display:inline}"
             + "nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--bg);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}"
+            // while the keyboard is up the tab bar would show its top edge above it (Chrome on Android, 2026-12-03): hidden then, and only then
+            + ":root.kb #tabs{visibility:hidden}"
             + "nav button{flex:1;border:0;border-radius:0;background:transparent}nav button.on{color:var(--acc);font-weight:600}"
             + "#badge{background:var(--acc);color:var(--on-acc);border-radius:9px;padding:0 6px;font-size:.8em}"
             + ".run{padding:10px 0;border-bottom:1px solid var(--line)}.bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin:6px 0}.bar i{display:block;height:100%;background:var(--acc)}"
             + ".rep{display:block;padding:10px 0;border-bottom:1px solid var(--line);text-decoration:none;color:var(--fg)}.badge{font-size:.85em}"
-            + ".live .say p{white-space:pre-wrap}"
+            + ".live .say p{white-space:pre-wrap}.turn.you.echo{white-space:pre-wrap}"
             // the waiting line: the palette's quiet words with a small wheel in the accent, at most 20 s of turning; a failure in the error colour
             + ".wait{display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:var(--k);font-size:.9em;margin:8px 0}.wait.failed{color:var(--err)}"
             + ".spin{flex:none;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--acc);border-radius:50%;animation:rz-turn .8s linear 25}"
@@ -457,6 +473,9 @@ final class PhonePage {
      * says light) and the rest waits for the page.
      */
     static final String JS = "(function(){'use strict';"
+            // the keyboard is up when what shows is shorter than the page by more than a browser's own bars (a pinch's zoom is not a
+            // keyboard; where the keyboard shrinks the page itself the two stay equal and the bar shows above it, as without a visual viewport)
+            + "var vv=window.visualViewport;if(vv){var kb=function(){document.documentElement.classList.toggle('kb',innerHeight-vv.height*vv.scale>120)};vv.addEventListener('resize',kb);addEventListener('resize',kb);kb()}"
             + "function look(v,keep){var r=document.documentElement;if(v==='light')r.setAttribute('data-theme','light');else r.removeAttribute('data-theme');"
             + "var m=document.querySelector('meta[name=theme-color]'),c=document.querySelector('meta[name=color-scheme]');"
             + "if(m)m.setAttribute('content',v==='light'?'" + Pages.colour(Pages.DAY, "--paper") + "':'" + Pages.colour(Pages.NIGHT, "--paper") + "');if(c)c.setAttribute('content',v);"
@@ -465,7 +484,7 @@ final class PhonePage {
             + "var v=null;try{v=localStorage.getItem('rz.theme')}catch(e){}v=v==='light'?'light':'dark';look(v,false);"
             + "document.addEventListener('DOMContentLoaded',function(){var lb=document.querySelectorAll('[data-look]');for(var i=0;i<lb.length;i++)lb[i].addEventListener('click',function(){look(this.getAttribute('data-look'),true)});look(v,false)})})();"
             + "document.addEventListener('DOMContentLoaded',function(){'use strict';var W=JSON.parse(document.body.getAttribute('data-words')||'{}');function $(i){return document.getElementById(i)}"
-            + "var H={'X-RZ-Phone':'1'},session='',tab='ask',busy=false,runsTimer=null;"
+            + "var H={'X-RZ-Phone':'1'},session='',tab='ask',busy=false,runsTimer=null,waits={};"
             + "function get(u){return fetch(u,{credentials:'same-origin'}).then(function(r){return r.json().then(function(j){if(!r.ok){var e=new Error(j.error||String(r.status));e.status=r.status;throw e}return j},function(){var e=new Error(String(r.status));e.status=r.status;throw e})})}"
             // the waiting line: shown at once on the tap, the tapped thing held until the answer, and after a failure or 20 seconds a
             // plain sentence with Try again; its little wheel turns 25 times (20 s) at most and not at all for a phone that asks for no motion
@@ -484,9 +503,9 @@ final class PhonePage {
             + "function post(u,body){var o={method:'POST',credentials:'same-origin',headers:Object.assign({},H)};if(body instanceof FormData)o.body=body;else{o.headers['Content-Type']='application/x-www-form-urlencoded';o.body=new URLSearchParams(body||{}).toString()}"
             + "return fetch(u,o).then(function(r){return r.json().then(function(j){if(!r.ok){var e=new Error(j.error||String(r.status));e.status=r.status;throw e}return j},function(){var e=new Error(String(r.status));e.status=r.status;throw e})})}"
             + "function codeHere(){var c=new URLSearchParams(location.search).get('c');return location.pathname==='/m/pair'&&c?{code:c}:null}"
-            + "function words(){$('pair').textContent=W.pair;$('send').textContent=W.send;$('pic-word').textContent=W.picture;$('new').textContent=W.newConv;$('home').textContent=W.home;"
+            + "function words(){$('pair').textContent=W.pair;$('send').textContent=W.send;$('pic-word').textContent=W.picture;$('check').textContent=W.check;$('quick-word').textContent=W.quick;$('new').textContent=W.newConv;$('home').textContent=W.home;"
             + "document.querySelector('[name=say]').placeholder=W.placeholder;var b=document.querySelectorAll('nav button');b[0].textContent=W.ask;b[1].firstChild.textContent=W.runs;b[2].textContent=W.read}"
-            + "function out(){$('out').hidden=false;$('out').querySelector('h1').textContent=W.notPaired;var c=codeHere();if(c){$('out-how').textContent=W.pairLink;$('out-first').textContent=W.pairFirst;$('out-first').hidden=false;$('pair').hidden=false}else $('out-how').textContent=W.howToPair}"
+            + "function out(){$('out').hidden=false;$('out').querySelector('h1').textContent=W.notPaired;var c=codeHere();if(c&&window.isSecureContext===false)$('out-how').textContent=W.plainHttp;else if(c){$('out-how').textContent=W.pairLink;$('out-first').textContent=W.pairFirst;$('out-first').hidden=false;$('pair').hidden=false}else $('out-how').textContent=W.howToPair}"
             + "function pair(c){$('pair').disabled=true;post('/m/pair',{c:c.code}).then(function(){if(location.pathname==='/m/pair'){location.replace('/m');return}start()}).catch(function(e){$('pair-said').textContent=e.message;$('pair').disabled=false;out()})}"
             + "function start(){get('/m/state').then(function(s){if(!s.paired){out();return}"
             + "$('out').hidden=true;$('lib').textContent=s.library||'ResearchZosho';$('tabs').hidden=false;$('new').hidden=false;if(location.pathname==='/m/pair'){location.replace('/m');return}"
@@ -496,17 +515,23 @@ final class PhonePage {
             + "function badge(n){$('badge').hidden=!n;$('badge').textContent=n||'';document.title=(n?'('+n+') ':'')+'ResearchZosho'}"
             // Ask
             + "function conv(sid){return get('/m/conv'+(sid?'?session='+encodeURIComponent(sid):'')).then(function(j){put(j)})}"
-            + "function put(j){session=j.session||session;var c=$('conv');c.innerHTML=j.html||'';wire(c);var s=c.querySelector('#chat-scroll');window.scrollTo(0,document.body.scrollHeight)}"
-            + "function wire(root){var fs=root.querySelectorAll('form.page-say');for(var i=0;i<fs.length;i++)fs[i].addEventListener('submit',function(ev){ev.preventDefault();var f=ev.target;send(new FormData(f),f.querySelector('[name=say]').value)});links(root)}"
+            + "function put(j){session=j.session||session;if(j.waits)waits=j.waits;var c=$('conv');c.innerHTML=j.html||'';wire(c);var s=c.querySelector('#chat-scroll');window.scrollTo(0,document.body.scrollHeight)}"
+            + "function wire(root){var fs=root.querySelectorAll('form.page-say');for(var i=0;i<fs.length;i++)fs[i].addEventListener('submit',function(ev){ev.preventDefault();var f=ev.target;send(new FormData(f),f.querySelector('[name=say]').value,f.getAttribute('data-wait')||'',false)});links(root)}"
             + "function links(root){var as=root.querySelectorAll('a[href^=\"/m/read/\"]');for(var i=0;i<as.length;i++)as[i].addEventListener('click',function(ev){ev.preventDefault();var id=this.getAttribute('href').slice(8);if(tab!=='read')show('read');open(id,this)})}"
             + "var fileIn=document.querySelector('[name=file]');fileIn.addEventListener('change',function(){$('pics').textContent=fileIn.files.length?fileIn.files.length+' \\u00d7 '+W.picture:''});"
-            + "$('say').addEventListener('submit',function(ev){ev.preventDefault();var fd=new FormData($('say'));if(!(fd.get('say')||'').trim()&&!fileIn.files.length)return;var tb=0;for(var i=0;i<fileIn.files.length;i++)tb+=fileIn.files[i].size;if(tb>W.maxBytes||fileIn.files.length>W.maxFiles){$('ask-said').textContent=W.tooBig;return}fd.set('session',session);send(fd,fd.get('say'))});"
-            + "function send(fd,shown){if(busy)return;busy=true;$('ask-said').textContent='';if(!fd.get('session'))fd.set('session',session);var c=$('conv'),me=document.createElement('div');me.className='turn you';me.textContent=shown||'';var th=document.createElement('p');th.className='k';th.textContent=W.thinking;c.appendChild(me);c.appendChild(th);"
+            // Check this draft while the box holds a web address; Quick answer then is not there, and unticked (a draft is not a quick question)
+            + "var ta=document.querySelector('[name=say]');function checkShown(){var on=/https?:\\/\\//i.test(ta.value),q=$('say').querySelector('[name=quick]');$('check').hidden=!on;if(on)q.checked=false;q.parentNode.hidden=on}ta.addEventListener('input',checkShown);"
+            // the button pressed, remembered for a browser whose submit event does not say it (an iPhone before iOS 15.4): its own name and value go with the message
+            + "var pressed=null;$('say').addEventListener('click',function(ev){var b=ev.target&&ev.target.closest?ev.target.closest('button'):null;if(b&&b.type==='submit')pressed=b},true);"
+            + "$('say').addEventListener('submit',function(ev){ev.preventDefault();var sub=ev.submitter||pressed;pressed=null;var fd=new FormData($('say'));if(sub&&sub.name)fd.set(sub.name,sub.value);if(!(fd.get('say')||'').trim()&&!fileIn.files.length)return;var tb=0;for(var i=0;i<fileIn.files.length;i++)tb+=fileIn.files[i].size;if(tb>W.maxBytes||fileIn.files.length>W.maxFiles){$('ask-said').textContent=W.tooBig;return}fd.set('session',session);send(fd,fd.get('say'),'',true)});"
+            + "function send(fd,shown,wait,fromBox){if(busy)return;busy=true;$('ask-said').textContent='';if(!fd.get('session'))fd.set('session',session);var c=$('conv'),me=document.createElement('div');me.className='turn you echo';me.textContent=shown||'';var th=document.createElement('p');th.className='k';"
+            + "var w=String(fd.get('say')||''),asCheck=fd.get('check')==='1'||/^\\/check(\\s|$)/i.test(w),asQuick=!asCheck&&(fd.get('quick')==='1'||/^\\/quick(\\s|$)/i.test(w));th.textContent=asCheck&&waits.check?waits.check:asQuick&&waits.quick?waits.quick:wait||W.thinking;c.appendChild(me);c.appendChild(th);"
+            + "if(fromBox){$('say').reset();$('pics').textContent='';checkShown()}window.scrollTo(0,document.documentElement.scrollHeight);"
             + "var pic=fd.getAll('file').some(function(f){return f&&f.size>0}),st=null;if(pic){th.className='wait';th.textContent='';th.appendChild(el('i','spin'));st=document.createTextNode(W.sending);th.appendChild(st)}"
             + "var live=null,lt=setInterval(function(){get('/m/live?session='+encodeURIComponent(session)).then(function(j){if(!busy||!j.text)return;if(!live){live=document.createElement('div');live.className='turn live';live.innerHTML='<div class=\"mark\"></div><div class=\"say\"><p></p></div><button type=\"button\">'+'</button>';live.querySelector('.mark').textContent=W.writing;var sb=live.querySelector('button');sb.textContent=W.stop;sb.addEventListener('click',function(){waitOn(sb,W.stopping,after(sb),function(){return post('/m/stop',{session:session}).then(function(){sb.remove()})})});th.replaceWith(live)}live.querySelector('p').textContent=j.text})},900);"
-            + "(pic?xpost('/m/ask',fd,function(pc){if(pc<0){th.className='k';th.textContent=W.thinking}else st.textContent=W.sending+' '+pc+'%'}):post('/m/ask',fd)).then(function(j){clearInterval(lt);busy=false;$('say').reset();$('pics').textContent='';put(j);runs(false)}).catch(function(e){clearInterval(lt);busy=false;"
-            + "if(e.stalled){th.className='wait failed';th.textContent=W.notBack+' ';var b=el('button','quiet',W.again);b.type='button';b.addEventListener('click',function(){me.remove();th.remove();send(fd,shown)});th.appendChild(b);return}"
-            + "th.className='k';th.textContent=e.status===409||e.status===429||e.status===400||e.status===413?e.message:W.lost})}"
+            + "(pic?xpost('/m/ask',fd,function(pc){if(pc<0){th.className='k';th.textContent=W.thinking}else st.textContent=W.sending+' '+pc+'%'}):post('/m/ask',fd)).then(function(j){clearInterval(lt);busy=false;checkShown();put(j);runs(false)}).catch(function(e){clearInterval(lt);busy=false;"
+            + "if(e.stalled){th.className='wait failed';th.textContent=W.notBack+' ';var b=el('button','quiet',W.again);b.type='button';b.addEventListener('click',function(){me.remove();th.remove();send(fd,shown,wait,false)});th.appendChild(b);return}"
+            + "th.className='k';th.textContent=e.status===409||e.status===429||e.status===400||e.status===413?e.message:W.lost;if(fromBox&&!ta.value.trim()){ta.value=shown||'';checkShown()}})}"
             + "$('new').addEventListener('click',function(){var nb=$('new');waitOn(nb,W.loading,top($('t-ask')),function(){return post('/m/new',{}).then(function(j){session=j.session;show('ask');return conv(session)})})});"
             // the two taps for the phone the browser says it is on; both when it says neither or both (an iPad may call itself a Mac)
             + "$('home').addEventListener('click',function(){var u=navigator.userAgent||'',a=/Android/i.test(u),i=/iPhone|iPad|iPod/i.test(u)||(/Macintosh/.test(u)&&navigator.maxTouchPoints>1);"
