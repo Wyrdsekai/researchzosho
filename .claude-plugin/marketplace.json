@@ -1,0 +1,14 @@
+{
+  "name": "researchzosho",
+  "owner": {
+    "name": "Wyrdsekai"
+  },
+  "plugins": [
+    {
+      "name": "researchzosho",
+      "source": "./plugins/researchzosho",
+      "description": "Research with every sentence checked against its source: quick cited answers, draft checks and deep research runs, from a ResearchZosho library."
+    }
+  ],
+  "description": "ResearchZosho for assistants: research with every sentence checked against its source."
+}

@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -10,6 +11,7 @@ import org.researchzosho.tools.Tool;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
@@ -82,6 +84,47 @@ class ResearchResumeTest {
     @Test void aRunWithReadersSideBySideResumesEachOfThemAtItsOwnTurn(@TempDir Path tmp) throws Exception {
         resumesWhereItStopped(tmp, 3, 5);
         resumesWhereItStopped(tmp, 3, 10);
+    }
+
+    /**
+     * A run parked before a kept answer carried the name of the ask it answered (2026-12-06), taken up after: its record is in the old form,
+     * with no names. The run's own lane meets its first named ask, finds a kept answer with no name, asks the model, and goes on with the
+     * model from there: the critic is asked again though it answered before the stop. The workers' kept turns, chats that carry no name,
+     * are given back. The report is the one a run nobody stopped writes.
+     */
+    @Test void aRunParkedBeforeAsksWereNamedAsksItsOwnLaneAgainAndGivesBackItsWorkersTurns(@TempDir Path tmp) throws Exception {
+        LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
+        ResearcherTest.ScriptedDrive d0 = new ResearcherTest.ScriptedDrive(); Counted t0 = new Counted();
+        Researcher.Result whole = new Researcher(d0, d0, t0, s -> { }, 1, null).run(ASK, "");
+        ResearcherTest.ScriptedDrive d1 = new ResearcherTest.ScriptedDrive(); Counted t1 = new Counted();
+        Checkpoint first = Checkpoint.open(store, "J-0003", "research", "q");
+        Researcher r1 = new Researcher(d1, d1, t1, s -> { }, 1, null).checkpoint(first);
+        r1.stopWhen(() -> d1.offered.size() >= 13);   // in the second round, after the critic
+        assertThrows(Stopping.Requested.class, () -> r1.run(ASK, ""));
+        first.close();
+        String critic = "You are reviewing research COVERAGE for";
+        assertEquals(1, d1.classifies.stream().filter(c -> c.startsWith(critic)).count(), "the critic answered before the stop: " + d1.classifies);
+        // the record as a build before names wrote it: no name in any kept answer
+        Path art = Checkpoint.dir(store, "J-0003").resolve(Checkpoint.ARTIFACTS);
+        List<String> rewritten = new ArrayList<>(); int named = 0;
+        for (String l : Files.readAllLines(art)) {
+            ObjectNode line = (ObjectNode) J.readTree(l); JsonNode v = line.path("v");
+            if (v.isObject() && v.path("fp").asText("").contains("|ask:")) { named++; ((ObjectNode) v).put("fp", v.path("fp").asText().replaceFirst("\\|ask:.*$", "")); ((ObjectNode) v).remove("ask"); }
+            rewritten.add(J.writeValueAsString(line));
+        }
+        assertTrue(named >= 1, "the critic's kept answer carried its name");
+        Files.write(art, rewritten);
+
+        ResearcherTest.ScriptedDrive d2 = new ResearcherTest.ScriptedDrive(); Counted t2 = new Counted();
+        Checkpoint second = Checkpoint.open(store, "J-0003", "research", "q");
+        assertTrue(second.resumed());
+        Researcher.Result resumed = new Researcher(d2, d2, t2, s -> { }, 1, null).checkpoint(second).run(ASK, "");
+        second.close();
+        assertEquals(whole.answer(), resumed.answer(), "the same report");
+        assertEquals(1, d2.classifies.stream().filter(c -> c.startsWith(critic)).count(), "the critic, a named ask, is not given the answer kept with no name: asked again: " + d2.classifies);
+        assertTrue(calls(d1) + calls(d2) > calls(d0), "the run's lane was asked again from its first named ask: " + calls(d1) + " + " + calls(d2) + " against " + calls(d0));
+        assertTrue(second.givenBack.get() > 0, "the workers' turns before the stop came back: " + second.givenBack.get());
+        assertEquals(t0.fetches.get(), t1.fetches.get() + t2.fetches.get(), "no page fetched twice: a tool's kept result is found by the tool and its words, as before");
     }
 
     /** A worker's tool that brings back what it did beside its answer: given back, it is done again on the run's counts, not run again. */

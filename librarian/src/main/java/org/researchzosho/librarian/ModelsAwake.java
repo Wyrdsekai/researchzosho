@@ -250,10 +250,16 @@ final class ModelsAwake {
      * What the library knows of a container of this machine's that it puts to sleep: {@code ASLEEP} (the idle rule stopped it, {@code at},
      * after {@code minutes} without use, and nothing has used or started it since), {@code STARTING} (a start made for a request is under
      * way), {@code FAILED} (the last start, {@code at}, did not bring it up: {@code why}); null when none of these holds (it runs, it is
-     * not one of this machine's, or it was stopped by someone else).
+     * not one of this machine's, or it was stopped by someone else). {@code by} says who puts it to sleep: {@link #LIBRARY}, or
+     * {@link #MODEL_SERVER} for an embeddings server a model proxy stops after its own idle time ({@link ProxyWake}), whose {@code at} is
+     * 0 and {@code minutes} 0 when they are not known, or {@link #HELPERS} for one the helpers machine serves and has stopped, as its front
+     * says ({@link SearchByMeaning}, 2026-12-04; {@code at} 0, {@code minutes} 0 when the front names none).
      */
-    record Rest(String kind, long at, int minutes, String why) {
+    record Rest(String kind, long at, int minutes, String why, String by) {
         static final String ASLEEP = "asleep", STARTING = "starting", FAILED = "failed", STOPPED = "stopped";
+        static final String LIBRARY = "library", MODEL_SERVER = "model server", HELPERS = "helpers machine";
+        Rest(String kind, long at, int minutes, String why) { this(kind, at, minutes, why, LIBRARY); }
+        boolean byModelServer() { return MODEL_SERVER.equals(by); }
         boolean asleep() { return kind.equals(ASLEEP); }
         /** Not running, with no record of why (stopped before this version kept one, a machine that restarted, a person): the next search starts it. */
         boolean stopped() { return kind.equals(STOPPED); }

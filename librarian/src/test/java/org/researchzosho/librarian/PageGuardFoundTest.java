@@ -52,7 +52,7 @@ class PageGuardFoundTest {
     final LongHolder now = new LongHolder();
     final Function<String, ModelServer.Served> realList = GuardFound.LIST;
     final Predicate<String> realAnother = GuardFound.ANOTHER_MACHINE;
-    final Supplier<String> realHelpers = GuardFound.HELPERS;
+    final Supplier<GuardFound.Seen> realHelpers = GuardFound.HELPERS;
     final AtomicInteger looks = new AtomicInteger();
 
     static final class LongHolder { final AtomicLong v = new AtomicLong(1_000_000); }
@@ -215,7 +215,7 @@ class PageGuardFoundTest {
         assertNull(GuardFound.find(null));
         assertTrue(started.await(10, TimeUnit.SECONDS), "the slow look began");
         GuardFound.forget();
-        GuardFound.HELPERS = () -> "http://127.0.0.1:9/guard";   // the helpers machine serves a guard now
+        GuardFound.HELPERS = () -> new GuardFound.Seen("http://127.0.0.1:9/guard", GuardFound.Seen.LISTS);   // the helpers machine serves a guard now
         assertNull(GuardFound.find(null), "a look of its own begins: nothing known yet");
         slow.countDown();   // the old look ends, with none
         assertTrue(GuardFound.settle(Duration.ofSeconds(60)), "the looks under way ended");
@@ -229,9 +229,9 @@ class PageGuardFoundTest {
         // a look with nothing to ask (no helpers machine set) can end before its caller has gone on. Until 2026-12-03 it then gave up its
         // place from inside its own putting, which the map refuses: the look's future failed, stayed in its place for as long as the
         // program ran, held every later look of its key off, and made every wait for the looks end at once
-        for (int i = 0; i < 2000; i++) assertEquals("", GuardFound.known("instant-" + i, false, () -> ""));
+        for (int i = 0; i < 2000; i++) assertEquals("", GuardFound.known("instant-" + i, false, () -> GuardFound.Seen.none(GuardFound.Seen.NOT_ASKED)).at());
         assertTrue(GuardFound.settle(Duration.ofSeconds(60)), "every look ended, none failed");
-        for (int i = 0; i < 2000; i++) assertEquals("", GuardFound.known("instant-" + i, false, () -> { throw new IllegalStateException("asked again"); }), "kept: not looked at again");
+        for (int i = 0; i < 2000; i++) assertEquals("", GuardFound.known("instant-" + i, false, () -> { throw new IllegalStateException("asked again"); }).at(), "kept: not looked at again");
         assertTrue(GuardFound.settle(Duration.ofSeconds(60)));
     }
 
@@ -270,13 +270,20 @@ class PageGuardFoundTest {
 
     @Test
     void theStatusSaysWhyThereIsNoneWhenTheCardHasNoRoom() throws Exception {
-        Server model = new Server();
-        drive(model);
-        assertEquals("", LibrarianCli.guardStatus(), "nothing to say");
+        // the library's model is this machine's model server, which has no guard: why is said only when that server recorded it
+        Config.set("RESEARCHZOSHO_DRIVE", ModelServer.URL); Config.invalidate();
         Files.createDirectories(ModelServer.dir());
+        Files.writeString(ModelServer.dir().resolve("config.yaml"), "models:\n  \"large-model\":\n    cmd: x\n");
+        assertEquals("", LibrarianCli.guardStatus(), "nothing to say");
         ModelServer.recordGuard(ModelServer.dir(), "no-room", "");
         assertEquals("No guard model: the card has no room for it beside the model, so the model checks every page alone.", LibrarianCli.guardStatus());
         ModelServer.recordGuard(ModelServer.dir(), "taken-out", "the guard model did not answer as it should");
         assertTrue(LibrarianCli.guardStatus().startsWith("No guard model: it was tried beside the model on ") && LibrarianCli.guardStatus().endsWith("; researchzosho model status says why."), LibrarianCli.guardStatus());
+        // the library's model on another machine, which answers and lists none (2026-12-04): this machine's card is not the reason
+        Server model = new Server();
+        drive(model);
+        ModelServer.recordGuard(ModelServer.dir(), "no-room", "");
+        GuardFound.forget();
+        assertEquals("No guard model: the model server at " + model.url() + " serves none, so the model checks every page alone. This machine's own model server has none: its card has no room for it beside its model.", LibrarianCli.guardStatus());
     }
 }

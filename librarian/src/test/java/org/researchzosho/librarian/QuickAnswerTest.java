@@ -183,7 +183,9 @@ class QuickAnswerTest {
         ObjectNode a = M.createObjectNode();
         a.put("question", question);
         for (int i = 0; i + 1 < more.length; i += 2) { if (more[i + 1].matches("\\d+")) a.put(more[i], Integer.parseInt(more[i + 1])); else a.put(more[i], more[i + 1]); }
-        return new LibraryProtocol(store).quick(a, new Patrons.Patron("did:key:zTester", "A tester", "test"), (e, q, l) -> { ceilings.add(l.ceilingMs()); return parts; });
+        JsonNode r = new LibraryProtocol(store).quick(a, new Patrons.Patron("did:key:zTester", "A tester", "test"), (e, q, l) -> { ceilings.add(l.ceilingMs()); return parts; });
+        ResultShapesTest.conforms(ResultShapesTest.QUICK, r);   // every result of these scenes keeps to the published shape (2026-12-05)
+        return r;
     }
 
     static JsonNode claim(JsonNode r, String startsWith) {
@@ -456,6 +458,12 @@ class QuickAnswerTest {
         assertEquals(searched, search.asked.size(), "nothing was searched");
         assertEquals(lines, Spend.lines(store).size(), "nothing went on the ledger");
         assertEquals(4, ceilings.size(), "no parts were made for a refused call");
+        // the keeper's own setting holds to the same range: a program that waits for an answer waits by it
+        Config.set(QuickAnswer.SECONDS, "900");
+        ask("When was the Brooklyn Bridge opened?", parts(pages()));
+        Config.set(QuickAnswer.SECONDS, "1");
+        ask("When was the Brooklyn Bridge opened?", parts(pages()));
+        assertEquals(List.of(300_000L, 5_000L), ceilings.subList(4, 6), "a setting above 300 seconds is 300, one below 5 is 5");
     }
 
     @Test

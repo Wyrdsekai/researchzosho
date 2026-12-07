@@ -254,7 +254,15 @@ public final class Export {
         Path f = Images.kept(store, src.substring("/images/".length()));
         if (f == null) return null;
         Images.Shelved s = Images.entryFor(store, src);
-        try { return new ExportDoc.Image(s == null ? "" : s.title(), src, Files.readAllBytes(f), s == null ? "" : s.page()); } catch (IOException e) { return null; }
+        try {
+            if (Images.removedAddress(store, f)) {
+                // a removed picture's address: the tile as a PNG, which both writers draw whatever the address's format (Java reads no
+                // WebP and no AVIF), its words in the document's language as the caption, and no page (2026-12-06)
+                return new ExportDoc.Image(Chrome.now().t("Image removed"), src, RemovedTile.forName("removed.png"), "");
+            }
+            byte[] b = Files.readAllBytes(f);
+            return new ExportDoc.Image(s == null ? "" : s.title(), src, b, s == null ? "" : s.page());
+        } catch (IOException e) { return null; }
     }
 
     /** The document: a title, a line of facts, the text, then the sources; a reading says what it is and rests on. */
@@ -338,7 +346,7 @@ public final class Export {
         blocks.add(new Heading(1, List.of(Span.plain(title.replace('\n', ' ')))));
         blocks.add(new Para(List.of(Span.plain(facts(store, inv, written, tr == null ? "" : lang))), true));
         if (!note.isEmpty()) blocks.add(new Para(List.of(Span.plain(note)), false));
-        blocks.addAll(ExportDoc.parse(reportMarkdown(store, inv, t), cites(inv.body())));
+        blocks.addAll(ExportDoc.parse(reportMarkdown(store, inv, t), cites(inv.body()), src -> picture(store, src)));   // its kept pictures embedded, as the how-to says (they were captions only, 2026-12-06)
         ExportDoc d = new ExportDoc(title, tr == null ? written : lang, store.identity().name() + " · " + shortId(inv.id()) + " · " + LocalDate.now(), blocks);
         return made(d, inv.id() + (tr == null ? "" : "." + lang), fmt, "report", written, tr == null ? "" : lang, note);
     }

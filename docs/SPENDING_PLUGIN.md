@@ -68,7 +68,7 @@ claims = jwt.decode(token, keys.get_signing_key_from_jwt(token).key, algorithms=
 | `account` | the account's id, `acct_…`, which does not change |
 | `account_name` | the name the account signs in with, as it is now |
 | `library` | the library's id, `lib_…` |
-| `kind` | `research`, `translation`, `picture`, `other` (jobs); `chat` (a chat turn); `nightly` (a library's night, the keeper's); `add` (a page added by its address); `upload` (a document sent from a person's computer); `page` (a page's or a program's own call outside any run, not a job) |
+| `kind` | `research`, `translation`, `picture`, `other` (jobs); `chat` (a chat turn); `nightly` (a library's night, the keeper's); `add` (a page added by its address); `upload` (a document sent from a person's computer); `page` (a page's or a program's own call outside any run, not a job); `answer` (a quick answer, `library_quick`) and `verify` (a draft check, `library_verify`), neither of them a job |
 | `entry` | the model entry the use runs on (`default` for the service's model) |
 | `payer` | `operator`, or `own` when the person's own key carries the use's model |
 | `estimate_dollars`, `estimate_minutes` | what the service expects the use to take, from this library's past uses |
@@ -81,6 +81,12 @@ The claims also carry `lang` (the person's language, `en`, `ja`…), `month` (`2
 `{"kind":"model|search|fetch|background|helper|speech|storage","payer":"operator|own","quantity":…,"tokens":…,"bytes":…,"dollars":…,"estimated":…}`.
 `quantity` is calls for `model`, searches, connections to the web for `fetch` (the account's work) and `background` (a library's
 own, such as a check for a newer version), seconds for `helper` and `speech`, and megabyte-days for `storage`; `estimated` counts the model calls whose tokens were worked out from their size.
+
+A use of a caller with no account ([ACCOUNTS.md](ACCOUNTS.md#callers-with-no-account)) carries one more claim, `address`: the
+caller's address as the service counts it (behind a trusted proxy the forwarded one; an IPv6 address by its first 64 bits, written
+with `/64`), for rules of your own. The use's `account` is then the one account every call with no account runs as. The service does
+not write the address down, and no other call carries it. The free calls' counts (`limit.free`, `limit.free_total`) are the
+service's and hold with a plug-in too; their dollars a day are yours to decide, as the month's are.
 
 The answer is a 200 with a JSON object:
 

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.researchzosho.Stopping;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -107,6 +108,9 @@ final class QuickTurn {
         return check(store, s, patron, user, text, name, 0);
     }
 
+    /** What the conversation says of a quick answer or a draft check stopped by its person: the words a stopped turn of the chat says. */
+    static final String STOPPED = "(Stopped by you before an answer came.)";
+
     /** What a person who may only read is told. */
     static final String WRITERS = "A quick answer and a draft check search the web and spend this library's model, so they are for those who may write to this library.";
 
@@ -147,6 +151,7 @@ final class QuickTurn {
         ObjectNode r;
         try { r = run(store, patron, args, kind); }
         catch (ProtocolError e) { return said(user, e.getMessage()); }   // the library's own sentence: a limit passed, where to find help
+        catch (Stopping.Requested e) { return said(user, Pages.t(STOPPED)); }   // the chat's stop (2026-12-04): the question kept, nothing of the call shown as an answer
         ObjectNode rec = M.createObjectNode();
         rec.put("kind", kind);
         kept.into(rec);
@@ -260,13 +265,13 @@ final class QuickTurn {
         return null;
     }
 
-    /** "5 pages read · 41 s · at no cost". */
-    private static String closing(JsonNode result) {
+    /** "5 pages read · 41 s · at no cost"; nothing of the cost when the result does not say it (under an account service that did not). */
+    static String closing(JsonNode result) {
         int read = 0;
         for (JsonNode p : result.path("sources")) if (!p.has("read") || p.path("read").asBoolean()) read++;
-        double usd = result.path("spent").path("usd").asDouble(0);
-        return Pages.n(read, "1 page read", "{0} pages read") + " · " + Pages.took(result.path("took_ms").path("total").asLong(0)) + " · "
-                + (usd == 0 ? Pages.t("at no cost") : Spend.dollars(usd));
+        JsonNode usd = result.path("spent").path("usd");
+        return Pages.n(read, "1 page read", "{0} pages read") + " · " + Pages.took(result.path("took_ms").path("total").asLong(0))
+                + (!usd.isNumber() ? "" : " · " + (usd.asDouble() == 0 ? Pages.t("at no cost") : Spend.dollars(usd.asDouble())));
     }
 
     /** "Of 5 statements: 3 hold, 1 does not, 1 cites no page." */

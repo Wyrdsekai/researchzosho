@@ -52,7 +52,10 @@ public final class Changes {
         else if (!before.findings().equals(after.findings())) append(store, "investigation", after.id(), "findings:" + after.findings().size(), String.join(",", after.findings()));
     }
 
-    static void append(LibraryStore store, String kind, String id, String event, String detail) {
+    static void append(LibraryStore store, String kind, String id, String event, String detail) { appended(store, kind, id, event, detail); }
+
+    /** The same, saying whether the line was written: a caller that tells the person "this is recorded" says it only then. */
+    static boolean appended(LibraryStore store, String kind, String id, String event, String detail) {
         Change written;
         try {
             written = store.locked("changes", () -> {
@@ -69,9 +72,10 @@ public final class Changes {
             });
         } catch (IOException ignored) {
             // the feed is a courtesy to patrons; it never breaks the write it describes
-            return;
+            return false;
         }
         Webhooks.deliver(store, written);   // outside the lock, asynchronous: a slow receiver never slows a write
+        return true;
     }
 
     /** Everything after {@code since} (0 = from the beginning), at most {@code limit}. */

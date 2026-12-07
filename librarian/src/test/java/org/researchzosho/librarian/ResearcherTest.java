@@ -79,6 +79,26 @@ class ResearcherTest {
         int criticRounds = 0;
         boolean criticWantsMore = true;
 
+        /** How the picture steps' two asks begin: which of the names found a picture is looked for, and what picture each part needs. */
+        static final String NAMES_ASK = "A research report is being written for the question below. The program found these names", SECTIONS_ASK = "A research report is being written for the question below, in the parts listed";
+
+        /** The names this stand-in says are people when it chooses among names: none unless a test names them. */
+        Set<String> people = Set.of();
+
+        /** The answer that chooses every name of a names ask's list: {"look_for": [1, 2, …]}, no name a person. */
+        static String everyName(String prompt) { return everyName(prompt, Set.of()); }
+
+        /** The same, saying which of the names are people: {"look_for": [1, 2, …], "people": [2]}. */
+        static String everyName(String prompt, Set<String> people) {
+            List<String> listed = prompt.substring(prompt.indexOf("\nNAMES:\n")).lines().filter(l -> l.matches("\\d+\\. .*")).toList();
+            StringBuilder b = new StringBuilder("{\"look_for\": ["), p = new StringBuilder();
+            for (int i = 1; i <= listed.size(); i++) {
+                b.append(i == 1 ? "" : ", ").append(i);
+                if (people.contains(listed.get(i - 1).substring(listed.get(i - 1).indexOf(". ") + 2))) p.append(p.isEmpty() ? "" : ", ").append(i);
+            }
+            return b.append("]").append(people.isEmpty() ? "" : ", \"people\": [" + p + "]").append("}").toString();
+        }
+
         static List<String> names(ArrayNode tools) {
             List<String> n = new ArrayList<>();
             for (JsonNode t : tools) n.add(t.path("function").path("name").asText());
@@ -130,6 +150,10 @@ class ResearcherTest {
                 criticRounds++;
                 return criticWantsMore && criticRounds == 1 ? "{\"sufficient\": false, \"missing\": [\"what tools survive?\"]}" : "{\"sufficient\": true}";
             }
+            // the picture steps' two asks, answered in the form they ask for (2026-12-06): every name found is chosen, as a run looked for each
+            // before the run's model chose among them, and no part of the report asks for a picture of its own
+            if (prompt.startsWith(NAMES_ASK)) return everyName(prompt, people);
+            if (prompt.startsWith(SECTIONS_ASK)) return "{\"pictures\": []}";
             return "FALLBACK PROSE: the gears were cut by hand (https://example.org/gears).";
         }
 

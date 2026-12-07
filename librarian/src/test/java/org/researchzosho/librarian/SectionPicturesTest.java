@@ -26,7 +26,8 @@ import java.util.regex.Pattern;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The library decides the sections' pictures (0.7.0): at the plan, each sub-question whose words name a thing a picture can show gets one
+ * The library decides the sections' pictures (0.7.0; what each part needs is the run's model's to say since 2026-12-06, and the word lists
+ * that read it from the words alone are gone): at the plan, each part that needs one gets one
  * ask — a diagram of a mechanism, a map of a place, a portrait, a photograph of an object — made after the workers on a held turn, judged
  * under the shows-rule in the question's connection, the first yes kept and handed to the writer with the section it belongs to; a
  * sub-question that argues or interprets gets none, and the trace says why. Bounded at five a report, and stopped with the numbers when the
@@ -50,40 +51,6 @@ class SectionPicturesTest {
     }
     @AfterEach void restore() { System.setProperty("user.home", home); Config.invalidate(); Images.ENGINES = engines; Images.FETCHER = fetcher; Vision.DRIVES = drives; Images.CHECK = check; }
 
-    @Test void thePlanReadsWhatEachSectionNeedsShownFromTheSubQuestionsWordsAlone() {
-        Set<String> chain = Set.of("antikythera mechanism");
-        RunPictures.SectionAsk a = RunPictures.sectionAsk(GEARS, chain);
-        assertNull(a.skipped(), a.toString()); assertEquals("a diagram of the gear train of the Antikythera Mechanism", a.what()); assertEquals("diagram", a.kind());
-        a = RunPictures.sectionAsk(WRECK, chain);
-        assertNull(a.skipped(), a.toString()); assertEquals("a map of the Antikythera wreck site", a.what()); assertEquals("map", a.kind());
-        a = RunPictures.sectionAsk(WHY, chain);
-        assertEquals("it asks why, or weighs significance or interpretation; a section of argument stands on its words", a.skipped());
-        assertEquals("it asks why, or weighs significance or interpretation; a section of argument stands on its words", RunPictures.sectionAsk("Why does the gear train give the Moon a varying speed?", chain).skipped());
-        a = RunPictures.sectionAsk("how did the pin-and-slot mechanism produce the anomaly?", chain);
-        assertEquals("a diagram of the pin-and-slot mechanism", a.what(), "a sub-question in lower case, its hyphenated head read");
-        a = RunPictures.sectionAsk("What do the inscriptions say?", chain);
-        assertEquals("a photograph of the inscriptions", a.what()); assertEquals("photo", a.kind());
-        a = RunPictures.sectionAsk("Who was Valerios Stais?", Set.of());
-        assertEquals("a portrait of Valerios Stais", a.what()); assertEquals("photo", a.kind());
-        assertEquals("the run looks for pictures of valerios stais already", RunPictures.sectionAsk("Who was Valerios Stais?", Set.of("valerios stais")).skipped(), "the question's own subject has the chain's pictures; no second ask");
-        assertEquals("the run looks for pictures of antikythera mechanism already", RunPictures.sectionAsk("What is the Antikythera Mechanism?", chain).skipped());
-        assertEquals("its words name no thing a picture can show", RunPictures.sectionAsk("What did the Ephor General decide?", chain).skipped(), "a title is no thing to show");
-        assertEquals("its words name no thing a picture can show", RunPictures.sectionAsk("what happened next?", chain).skipped());
-        assertEquals("a map of the shipwreck site near Antikythera", RunPictures.sectionAsk("Where is the shipwreck site near Antikythera?", chain).what(), "\"site\" is not said twice (J-0013)");
-        // J-0014 (2026-11-08): two sub-questions of argument that slipped through, and a name inside one that earns a portrait
-        assertEquals("it asks why, or weighs significance or interpretation; a section of argument stands on its words", RunPictures.sectionAsk("To what extent is the current understanding of the lunar gear train based on speculative reconstruction rather than surviving evidence?", chain).skipped());
-        assertEquals("it asks why, or weighs significance or interpretation; a section of argument stands on its words", RunPictures.sectionAsk("Who was the likely creator or patron of the Antikythera Mechanism, and how does its existence challenge previous assumptions about ancient technology?", chain).skipped(), "a role word alone names nobody");
-        a = RunPictures.sectionAsk("Who was the likely creator or patron of the mechanism — Valerios Stais, as some have assumed?", chain);
-        assertEquals("a portrait of Valerios Stais", a.what(), "a person NAMED in a sub-question of argument earns a portrait"); assertEquals("photo", a.kind());
-        // Japanese sub-questions: the heads name the thing, the kind's word follows the phrase
-        a = RunPictures.sectionAsk("ピンとスロット機構の仕組みは？", chain); assertEquals("ピンとスロット機構の図", a.what()); assertEquals("diagram", a.kind());
-        a = RunPictures.sectionAsk("アンティキティラの沈没船はどこで見つかった？", chain); assertEquals("アンティキティラの沈没船の地図", a.what()); assertEquals("map", a.kind());
-        assertEquals("it asks why, or weighs significance or interpretation; a section of argument stands on its words", RunPictures.sectionAsk("なぜ歯車が重要なのか？", chain).skipped());
-        a = RunPictures.sectionAsk("Which museum in Athens holds the fragments today?", chain);
-        assertEquals("a map of the museum in Athens", a.what(), "a place wins over an object; the phrase is the words around the head, with \"the\" before a bare head");
-        assertEquals("a photograph of the inscriptions on the fragments", RunPictures.sectionAsk("What do the inscriptions on the fragments say?", chain).what(), "the phrase runs on over a preposition to what follows");
-    }
-
     @Test void theLibraryAsksForTheSectionsPicturesBeforeTheWriteUpAndTheWriterPlacesThemUnderTheirSections(@TempDir Path tmp) throws Exception {
         LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
         ImagesTest.seeingDefault();
@@ -91,6 +58,11 @@ class SectionPicturesTest {
         Vision.DRIVES = (d, m) -> RunPicturesTest.eyesFor(questions, "a diagram of the gear train", "a map of the Antikythera wreck");
         Map<String, String> handedLines = new LinkedHashMap<>(), handedNumbers = new LinkedHashMap<>();
         ResearcherTest.ScriptedDrive drive = new ResearcherTest.ScriptedDrive() {
+            // the run's model says what the parts need: the gear train's diagram, the wreck's map, none for the argument (2026-12-06; the word lists said it before)
+            @Override public String classify(ArrayNode messages, int maxTokens) {
+                if (messages.get(messages.size() - 1).path("content").asText().startsWith("A research report is being written for the question below, in the parts listed")) return "{\"pictures\": [{\"part\": 1, \"kind\": \"diagram\", \"thing\": \"the gear train of the Antikythera Mechanism\"}, {\"part\": 2, \"kind\": \"map\", \"thing\": \"the Antikythera wreck\"}]}";
+                return super.classify(messages, maxTokens);
+            }
             @Override public ObjectNode chat(ArrayNode history, ArrayNode tools, int maxTokens, String toolChoice) {
                 List<String> n = names(tools);
                 if (!n.contains("write_section")) return super.chat(history, tools, maxTokens, toolChoice);   // the workers: web_search, web_fetch, note on example.org/gears
@@ -119,17 +91,17 @@ class SectionPicturesTest {
         var r = researcher.run(new Researcher.Ask("How does the Antikythera Mechanism work, and where was its wreck found?", "depth", 60, List.of(GEARS, WRECK, WHY)), "");
         assertTrue(r.done(), r.summary());
         // the plan: two asks, the abstract sub-question none, and the turns held for them
-        assertTrue(log.stream().anyMatch(l -> l.startsWith("pictures: 2 of 3 sub-question(s) name a thing a picture can show; the library will ask for \"a diagram of the gear train of the Antikythera Mechanism\" for \"How does the gear train") && l.contains("\"a map of the Antikythera wreck site\" for \"Where exactly was the Antikythera wreck found?\" before the write-up")), log.toString());
+        assertTrue(log.stream().anyMatch(l -> l.startsWith("pictures: the run's model asked for a picture for 2 of the 3 parts of the report: \"a diagram of the gear train of the Antikythera Mechanism\" for \"How does the gear train") && l.contains("\"a map of the Antikythera wreck\" for \"Where exactly was the Antikythera wreck found?\", before the write-up")), log.toString());
         assertTrue(log.stream().anyMatch(l -> l.startsWith("pictures: 3 turns kept back from the workers for pictures of Antikythera Mechanism and for the sections on 2 sub-questions, so the step after them has its turns")), log.toString());
         // the asks ran after the workers, each kept one picture, said with the words and the criteria
         List<RunPictures.Picture> forSections = researcher.pictures.kept.stream().filter(p -> !p.section().isEmpty()).toList();
         assertEquals(List.of(GEARS, WRECK), forSections.stream().map(RunPictures.Picture::section).toList(), researcher.pictures.kept.toString());
         RunPictures.Picture gears = forSections.get(0), wreck = forSections.get(1);
         assertEquals("a diagram of the gear train of the Antikythera Mechanism", gears.judged().criteria(), "the words carry the subject: no connection added");
-        assertEquals("a map of the Antikythera wreck site, in connection with Antikythera Mechanism", wreck.judged().criteria(), "the words do not carry the whole subject: the connection is added");
-        assertTrue(questions.stream().anyMatch(q -> q.startsWith("Does this picture show a map of the Antikythera wreck site, in connection with Antikythera Mechanism? ") && q.contains(Images.SHOWS_RULE)), questions.toString());
+        assertEquals("a map of the Antikythera wreck, in connection with Antikythera Mechanism", wreck.judged().criteria(), "the words do not carry the whole subject: the connection is added");
+        assertTrue(questions.stream().anyMatch(q -> q.startsWith("Does this picture show a map of the Antikythera wreck, in connection with Antikythera Mechanism? ") && q.contains(Images.SHOWS_RULE)), questions.toString());
         assertTrue(log.stream().anyMatch(l -> l.startsWith("pictures: a picture for \"" + GEARS + "\" (a diagram of the gear train of the Antikythera Mechanism): ") && l.contains(" judged against \"a diagram of the gear train of the Antikythera Mechanism\", kept as " + gears.kept().id())), log.toString());
-        assertTrue(log.stream().anyMatch(l -> l.startsWith("pictures: a picture for \"" + WRECK + "\" (a map of the Antikythera wreck site): ") && l.contains("found for \"a map of the Antikythera wreck site Antikythera Mechanism\" through Brave and SearXNG, ") && l.contains(", kept as " + wreck.kept().id())), log.toString());
+        assertTrue(log.stream().anyMatch(l -> l.startsWith("pictures: a picture for \"" + WRECK + "\" (a map of the Antikythera wreck): ") && l.contains("found for \"a map of the Antikythera wreck Antikythera Mechanism\" through Brave and SearXNG, ") && l.contains(", kept as " + wreck.kept().id())), log.toString());
         assertNotEquals(gears.kept().url(), wreck.kept().url(), "two pictures: the one kept for the gearing is not judged again for the wreck");
         // the writer was handed the lines with their sections and told where they go
         assertEquals(Set.of(GEARS, WRECK), handedLines.keySet(), handedLines.toString());
@@ -141,15 +113,15 @@ class SectionPicturesTest {
         assertTrue(r.answer().contains("## The gear train\n\nA pin-and-slot pair gave the Moon's pointer its varying speed [3][1].\n\n" + gears.line() + "\n\nThe largest wheel drove the rest [3]."), r.answer());
         assertTrue(r.answer().contains("## The wreck site\n\nThe wreck lies off the island's north-east coast [3][2].\n\n" + wreck.line() + "\n\nSponge divers found it [3]."), r.answer());
         assertTrue(r.answer().contains("[1] Wild Dog Breeds: Red Fox — " + RunPicturesTest.FOX + "  (a picture, kept as " + gears.kept().id() + ", from the page " + RunPicturesTest.FOX_PAGE + "; judged \"a diagram of the gear train of the Antikythera Mechanism\": yes — a red fox stands in snow)"), r.answer());
-        assertTrue(r.answer().contains("[2] " + wreck.title()) && r.answer().contains("(a picture, kept as " + wreck.kept().id() + ", from the page " + wreck.kept().found().page() + "; judged \"a map of the Antikythera wreck site, in connection with Antikythera Mechanism\": yes — a red fox stands in snow)"), r.answer());
+        assertTrue(r.answer().contains("[2] " + wreck.title()) && r.answer().contains("(a picture, kept as " + wreck.kept().id() + ", from the page " + wreck.kept().found().page() + "; judged \"a map of the Antikythera wreck, in connection with Antikythera Mechanism\": yes — a red fox stands in snow)"), r.answer());
         assertTrue(r.answer().contains("[3] ") && r.answer().contains("https://example.org/gears"), "the workers' page is numbered after the sections' pictures: " + r.answer());
         assertFalse(r.answer().contains("## Significance\n\nIt is the oldest known geared computer [3].\n\n!["), "the abstract section has no picture");
         assertEquals(Set.of(gears.kept().url(), wreck.kept().url()), researcher.pictures.forSections);
         // the trace: each ask by the library with its outcome, the skipped sub-question with its reason
         String traced = Files.readString(RunTrace.fileFor(store, "J-sections"));
         assertTrue(traced.contains("\"capture\":\"picture_for\"") && traced.contains("\"by\":\"the library\"") && traced.contains("\"section\":\"" + WRECK + "\"") && traced.contains("\"outcome\":\"kept as " + wreck.kept().id() + "\"") && traced.contains("\"outcome\":\"kept as " + gears.kept().id() + "\""), traced);
-        assertTrue(traced.contains("\"section\":\"" + WHY + "\"") && traced.contains("\"outcome\":\"skipped: it asks why, or weighs significance or interpretation; a section of argument stands on its words\""), traced);
-        assertTrue(traced.contains("\"why_searched\":\"the library asked for a map of the Antikythera wreck site for the section on \\\"" + WRECK + "\\\"\""), traced);
+        assertTrue(traced.contains("\"section\":\"" + WHY + "\"") && traced.contains("\"outcome\":\"skipped: the run's model asked for no picture for it\""), traced);
+        assertTrue(traced.contains("\"why_searched\":\"the library asked for a map of the Antikythera wreck for the section on \\\"" + WRECK + "\\\"\""), traced);
         // the writer's own tool stayed on the table, and the library's two count toward its five
         assertTrue(drive.offered.stream().anyMatch(o -> o.contains("write_section") && o.contains(RunPictures.FOR)), drive.offered.toString());
         assertEquals(2, researcher.pictures.keptForSections());
@@ -174,6 +146,7 @@ class SectionPicturesTest {
         Vision.DRIVES = (d, m) -> RunPicturesTest.eyesFor(questions, "a diagram", "a map");
         List<String> log = new ArrayList<>();
         RunPictures pictures = new RunPictures(store, log::add, (k, o) -> { });
+        pictures.sectionsBy(msgs -> "{\"pictures\": [{\"part\": 1, \"kind\": \"diagram\", \"thing\": \"the gear train\"}, {\"part\": 2, \"kind\": \"map\", \"thing\": \"the Antikythera wreck\"}]}");   // the run's model says what the parts need
         Researcher.Ask ask = new Researcher.Ask("How does the Antikythera Mechanism work, and where was its wreck found?", "depth", 60, List.of(GEARS, WRECK, WHY), null, null, 25, null, null, null);
         assertEquals(2, pictures.planSections(List.of(GEARS, WRECK, WHY), ask));
         budget.hold(pictures.sectionTurnsToReserve(budget) + 1);
@@ -210,10 +183,13 @@ class SectionPicturesTest {
         Vision.DRIVES = (d, m) -> RunPicturesTest.eyesFor(questions, "a diagram", "a map", "a photograph");
         List<String> log = new ArrayList<>(); List<ObjectNode> events = new ArrayList<>();
         RunPictures pictures = new RunPictures(store, log::add, (t, o) -> { if (t.equals("picture_for")) events.add(o); });
+        // the run's model says what the parts need: seven pictures for eight parts, the argument none (the word lists said it before, 2026-12-06);
+        // the wreck and the museum named in their parts, since a map is of a named place
+        pictures.sectionsBy(msgs -> "{\"pictures\": [{\"part\": 1, \"kind\": \"diagram\", \"thing\": \"the gear train\"}, {\"part\": 2, \"kind\": \"map\", \"thing\": \"the Antikythera wreck site\"}, {\"part\": 3, \"kind\": \"diagram\", \"thing\": \"the dials\"}, {\"part\": 4, \"kind\": \"photograph\", \"thing\": \"the inscriptions\"}, {\"part\": 5, \"kind\": \"diagram\", \"thing\": \"the pin-and-slot mechanism\"}, {\"part\": 6, \"kind\": \"map\", \"thing\": \"the National Archaeological Museum\"}, {\"part\": 7, \"kind\": \"diagram\", \"thing\": \"the escapement\"}]}");
         Researcher.Ask ask = new Researcher.Ask("How does the Antikythera Mechanism work?", "depth", 60, List.of());
-        List<String> subs = List.of("How does the gear train work?", "Where is the wreck site?", "How do the dials read?", "What do the inscriptions say?", "How does the pin-and-slot mechanism move?", "Where is the museum that holds it?", "How does the escapement work?", WHY);
+        List<String> subs = List.of("How does the gear train work?", "Where is the Antikythera wreck site?", "How do the dials read?", "What do the inscriptions say?", "How does the pin-and-slot mechanism move?", "Where is the National Archaeological Museum that holds it?", "How does the escapement work?", WHY);
         assertEquals(5, pictures.planSections(subs, ask));
-        assertEquals(List.of("a diagram of the gear train", "a map of the wreck site", "a diagram of the dials", "a photograph of the inscriptions", "a diagram of the pin-and-slot mechanism"), pictures.planned().stream().map(RunPictures.SectionAsk::what).toList());
+        assertEquals(List.of("a diagram of the gear train", "a map of the Antikythera wreck site", "a diagram of the dials", "a photograph of the inscriptions", "a diagram of the pin-and-slot mechanism"), pictures.planned().stream().map(RunPictures.SectionAsk::what).toList());
         assertEquals(3, events.stream().filter(o -> o.path("outcome").asText().startsWith("skipped: ")).count(), events.toString());
         assertEquals(2, events.stream().filter(o -> o.path("outcome").asText().equals("skipped: 5 pictures for the sections are asked for already, the most for a report")).count(), events.toString());
         // the held turns: one an ask, bounded by a sixth of the workers' share
@@ -227,14 +203,14 @@ class SectionPicturesTest {
         events.clear();
         assertEquals("", pictures.sections(ask, late));
         String noTime = log.get(log.size() - 1);
-        assertTrue(noTime.startsWith("pictures: no time left for pictures for the sections on \"How does the gear train work?\", \"Where is the wreck site?\", \"How do the dials read?\", \"What do the inscriptions say?\", \"How does the pin-and-slot mechanism move?\": ") && noTime.endsWith(" min left, the write-up's estimate is 10.0 min"), noTime);
+        assertTrue(noTime.startsWith("pictures: no time left for pictures for the sections on \"How does the gear train work?\", \"Where is the Antikythera wreck site?\", \"How do the dials read?\", \"What do the inscriptions say?\", \"How does the pin-and-slot mechanism move?\": ") && noTime.endsWith(" min left, the write-up's estimate is 10.0 min"), noTime);
         assertEquals(5, events.stream().filter(o -> o.path("outcome").asText().equals("refused: no time")).count(), events.toString());
         assertEquals(0, late.used()); assertTrue(questions.isEmpty(), "nothing went to the model");
         // with time, the asks run on the held turns, the first yes kept each
         events.clear();
         budget.hold(5);
         String piece = pictures.sections(ask, budget);
-        assertTrue(piece.startsWith("SUB-QUESTION: pictures for the report's sections\nSUMMARY: The library looked for a picture for each sub-question whose words name a thing a picture can show"), piece);
+        assertTrue(piece.startsWith("SUB-QUESTION: pictures for the report's sections\nSUMMARY: The library looked for a picture for each part the run's model said a reader would want to see"), piece);
         assertTrue(piece.contains("- A picture judged to show a diagram of the gear train, in connection with Antikythera Mechanism: \"Wild Dog Breeds: Red Fox\", from a-z-animals.com — source: " + RunPicturesTest.FOX), piece);
         assertEquals(5, budget.used(), "one held turn an ask"); assertEquals(0, budget.held());
         assertTrue(pictures.keptForSections() >= 2 && pictures.keptForSections() <= 5, "the fixtures hold a few distinct pictures; each ask keeps a new one until they run out: " + pictures.keptForSections());

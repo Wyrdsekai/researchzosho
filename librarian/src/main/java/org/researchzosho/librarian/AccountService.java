@@ -1,6 +1,7 @@
 package org.researchzosho.librarian;
 
 import org.researchzosho.tools.Outbound;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -40,6 +41,7 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
@@ -100,8 +102,12 @@ public final class AccountService {
     boolean reachedOnlyHere;
     private final HttpClient client = Outbound.client(HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(10)).executor(Executors.newVirtualThreadPerTaskExecutor()).build());
 
-    /** Who a request is: the account, how it proved it (a browser's session, or a key that reads and writes or reads), and what it proved it with. */
-    record Who(AccountStore.Account account, String via, AccountStore.Key key, String session) {
+    /**
+     * Who a request is: the account, how it proved it (a browser's session, or a key that reads and writes or reads), and what it proved it
+     * with; {@code app}, the connection of an assistant's app whose token it showed ({@link AppSignIn}), which is a key of its library and level.
+     */
+    record Who(AccountStore.Account account, String via, AccountStore.Key key, String session, String app) {
+        Who(AccountStore.Account account, String via, AccountStore.Key key, String session) { this(account, via, key, session, null); }
         boolean browser() { return key == null; }
     }
 
@@ -124,6 +130,7 @@ public final class AccountService {
         String at = "http://" + (host.equals("0.0.0.0") || host.equals("::") ? "127.0.0.1" : host) + ":" + s.getAddress().getPort();
         AccountService a = new AccountService(store, s, at, issuer -> runner.apply(issuer, at));
         a.reachedOnlyHere = InetAddress.getByName(host).isLoopbackAddress();
+        FreeCalls.SELF = at;   // where a node's gate in this process says people sign in, when no setting names it
         store.signing();   // the key is made before the first request, so two first requests do not make two
         // what every process of the service must read alike: the sign-ins begun through the provider, and the failed tries
         Oidc.SHARED = a.pending = new Oidc.Shared() { @Override public void put(String st, String v) throws IOException { store.pendingPut(st, v); } @Override public String take(String st) throws IOException { return store.pendingTake(st); } };
@@ -232,18 +239,30 @@ public final class AccountService {
                 over = limits.take(RateLimits.Limit.ADDRESS, RateLimits.ofAddress(x));
                 if (over != null) tooMany(x, null, path, method, over); else json(x, 403, error(e.code, e.getMessage()));
                 return;
+            } catch (AppSignIn.Unauthorized e) {   // an app's token that is no good at an MCP address: 401, never a caller with no account (2026-12-05)
+                over = limits.take(RateLimits.Limit.ADDRESS, RateLimits.ofAddress(x));
+                if (over != null) tooMany(x, null, path, method, over); else AppSignIn.unauthorized(x, path);
+                return;
             }
             over = who != null ? limits.take(who.browser() ? RateLimits.Limit.PAGES : RateLimits.Limit.API, RateLimits.ofAccount(who.account().id()))
                     : says ? limits.take(RateLimits.Limit.ADDRESS, RateLimits.ofAddress(x)) : null;
             if (over != null) { tooMany(x, who, path, method, over); return; }
+            if (AppSignIn.own(path) && AppSignIn.on()) { AppSignIn.handle(this, x, who, path, method); return; }   // an assistant's app signing in (2026-12-05)
+            // a caller with no account, while the service gives free calls (0.8.7): nothing it sent says who it is, not even a key or a
+            // session that is no good; the sign-in, join and account pages are served to it as to anyone
+            if (who == null && !says && !AccountPages.own(path)) {
+                AccountStore.Guest guest = freeGuest();
+                if (guest != null) { free(x, guest, path, method); return; }
+            }
             if (path.equals(USAGE)) {   // the account's month, for a program with the account's key, or a signed-in browser (stage 3, step 5)
-                if (who == null) { json(x, 403, error("forbidden", "Sign in at " + address() + "/login, or send a key a signed-in person made: Authorization: Bearer rz_…")); return; }
+                if (who == null) { json(x, 403, error("forbidden", nobodySaid())); return; }
                 Chrome.here(Chrome.choose(null, null, query(x).get(Chrome.QUERY), Pages.cookie(x, Chrome.COOKIE), x.getRequestHeaders().getFirst("Accept-Language")));
                 try { json(x, 200, AccountPages.monthJson(store, who.account())); } finally { Chrome.clear(); }
                 return;
             }
             if (path.equals(ARCHIVE) && method.equals("GET")) { archive(x, who); return; }   // a library to take home (stage 4): the service's to answer, never a library's
             if (AccountPages.own(path)) {
+                noFrames(x);   // the service's own pages are shown inside no other site's page (2026-12-05)
                 if (!OwnPage.allowed(x)) { OwnPage.refuse(x); return; }   // a form from another site is not carried out, here as in a library
                 Map<String, String> q = query(x);
                 Chrome.here(Chrome.choose(null, null, q.get(Chrome.QUERY), Pages.cookie(x, Chrome.COOKIE), x.getRequestHeaders().getFirst("Accept-Language")));
@@ -259,19 +278,26 @@ public final class AccountService {
         } finally { x.close(); }
     }
 
-    /** Who the request is: a key in the Authorization header, else this browser's session; null for nobody. A key the service does not know is refused. */
+    /**
+     * Who the request is: a key in the Authorization header, else this browser's session; null for nobody. A key the service does not know
+     * is refused; at an MCP address an app's token that is no good is {@link AppSignIn.Unauthorized}.
+     */
     Who identify(HttpExchange x) throws IOException {
         String auth = x.getRequestHeaders().getFirst("Authorization");
-        if (auth != null && auth.regionMatches(true, 0, "Bearer ", 0, 7)) {
-            AccountStore.Key k = store.resolveKey(auth.substring(7).strip());
+        // the authorization's own addresses take no bearer: a token to revoke comes in the form (RFC 7009), and a header beside it is no key here (2026-12-05)
+        if (auth != null && auth.regionMatches(true, 0, "Bearer ", 0, 7) && !(AppSignIn.own(x.getRequestURI().getPath()) && AppSignIn.on())) {
+            // at an MCP address, while apps sign in here, a bearer that is not a key is an app's token, good or not (2026-12-05)
+            String bearer = auth.substring(7).strip();
+            if (!bearer.startsWith(ApiKeys.PREFIX) && AppSignIn.mcp(x.getRequestURI().getPath()) && AppSignIn.on()) return AppSignIn.who(this, x, bearer);
+            AccountStore.Key k = store.resolveKey(bearer);
             AccountStore.Account a = k == null ? null : store.account(k.account());
             if (a != null && (a.state().equals("suspended") || a.state().equals("deleting"))) throw ProtocolError.forbidden(AccountActs.notActiveSaid(store, a));   // kept, and refused while it is (stage 4)
-            if (a == null || !a.active()) throw ProtocolError.forbidden("That key does not match any this service made, or it was revoked. The person it belonged to makes a new one on their account page.");
+            if (a == null || !a.active() || store.isGuest(a.id())) throw ProtocolError.forbidden("That key does not match any this service made, or it was revoked. The person it belonged to makes a new one on their account page.");
             return new Who(a, k.reads() ? Statement.KEY_READ : Statement.KEY, k, null);
         }
         String secret = Pages.cookie(x, COOKIE);
         AccountStore.Session s = store.session(secret);
-        AccountStore.Account a = s == null ? null : store.account(s.account());
+        AccountStore.Account a = s == null || store.isGuest(s.account()) ? null : store.account(s.account());   // nobody signs in as the callers with no account
         // a deleting account signs in to its account page alone, where it may cancel its deletion (stage 4); a suspended one has no session
         return a == null || !(a.active() || a.state().equals("deleting")) ? null : new Who(a, Statement.SESSION, null, secret);
     }
@@ -281,7 +307,8 @@ public final class AccountService {
     /** What is not passed on in either direction: what belongs to one connection, and what says who is asking, which the statement alone says to a library. */
     private static final Set<String> NOT_PASSED = Set.of("connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length", "expect", "date",
             "authorization", "cookie", "x-rz-statement", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "forwarded", "x-real-ip", "tailscale-user-login", "tailscale-user-name", "tailscale-user-profile-pic",
-            "cf-access-authenticated-user-email", "cf-access-jwt-assertion");
+            "cf-access-authenticated-user-email", "cf-access-jwt-assertion",
+            "x-rz-refused");   // the mark a library puts on an answer for the service alone (AppSignIn.MARK), in either direction
 
     /**
      * Whether a library's answer sets one of the service's own cookies (its session, a sign-in under way): never passed on, so a library cannot
@@ -298,7 +325,9 @@ public final class AccountService {
             // nobody signed in: a browser asking for a page is sent to the sign-in page, a program is told in a sentence
             String accept = x.getRequestHeaders().getFirst("Accept");
             if (method.equals("GET") && accept != null && accept.contains("text/html")) { x.getRequestBody().close(); Pages.redirect(x, "/login"); return; }
-            throw ProtocolError.forbidden("Sign in at " + address() + "/login, or send a key a signed-in person made: Authorization: Bearer rz_…");
+            // at an MCP address, while apps sign in here: 401 with where to sign in, the same body (2026-12-05: a 401 is what starts an app's sign-in)
+            if (AppSignIn.mcp(path) && AppSignIn.on()) { x.getRequestBody().close(); x.getResponseHeaders().set("WWW-Authenticate", AppSignIn.challenge(path, false)); json(x, 401, error("forbidden", nobodySaid())); return; }
+            throw ProtocolError.forbidden(nobodySaid());
         }
         if (who.browser() && !OwnPage.allowed(x)) { OwnPage.refuse(x); return; }   // a cookie proves a browser only for a request its own pages sent
         if (!who.account().active()) {   // being deleted: its account page alone, where it may cancel
@@ -330,6 +359,16 @@ public final class AccountService {
         // the page is told nothing and keeps what it shows; the library is not started for it
         boolean byItself = method.equals("GET") && path.equals(Held.RUNS_STRIP);
         AccountStore.Signing signing = store.signing();
+        // the statement names the start of the library it is made for: a start that has been replaced does not answer it
+        passOn(x, lib, method, byItself, who, epoch -> Statement.sign(signing.key(), signing.kid(), Statement.Claims.now(issuer, lib.id(), who.account().id(), who.account().name(), level, who.via()).epoch(epoch)));
+    }
+
+    /**
+     * The request sent on to its library with the statement {@code statement} makes for the library's start (its epoch), and the library's
+     * answer passed back as it comes. {@code who}: the caller, null for a caller with no account (who is never a browser here).
+     */
+    private void passOn(HttpExchange x, AccountStore.Library lib, String method, boolean byItself, Who who, Function<Long, String> statement) throws IOException {
+        boolean browser = who != null && who.browser();
         HttpResponse<InputStream> r = null;
         boolean counted = false;
         try {
@@ -337,16 +376,14 @@ public final class AccountService {
                 String address;
                 try { address = byItself ? runner.ifAwake(lib) : runner.ensure(lib); }   // held here while a sleeping library starts
                 catch (Node.Packing p) {   // being packed to take home: a page says so on the account page, a program is told to ask again in a minute
-                    if (who.browser() && method.equals("GET")) { x.getRequestBody().close(); Pages.redirect(x, noted("/account", p.getMessage(), who.session())); return; }
+                    if (browser && method.equals("GET")) { x.getRequestBody().close(); Pages.redirect(x, noted("/account", p.getMessage(), who.session())); return; }
                     x.getResponseHeaders().set("Retry-After", "60");
                     throw ProtocolError.unavailable(p.getMessage());
                 }
                 catch (IOException e) { throw ProtocolError.unavailable(e.getMessage()); }
                 if (address == null) { nothing(x); return; }
                 counted = true;
-                // the statement names the start of the library it is made for: a start that has been replaced does not answer it
-                String statement = Statement.sign(signing.key(), signing.kid(), Statement.Claims.now(issuer, lib.id(), who.account().id(), who.account().name(), level, who.via()).epoch(runner.epoch(lib.id())));
-                try { r = send(x, address, statement, method); }
+                try { r = send(x, address, statement.apply(runner.epoch(lib.id())), method); }
                 catch (ConnectException gone) {   // the library is not at its address any more: looked for again, once
                     runner.done(lib.id()); counted = false;
                     runner.lost(lib.id());
@@ -360,13 +397,64 @@ public final class AccountService {
             for (Map.Entry<String, List<String>> h : r.headers().map().entrySet()) if (!NOT_PASSED.contains(h.getKey().toLowerCase(Locale.ROOT))) for (String v : h.getValue()) if (!servicesCookie(h.getKey(), v)) x.getResponseHeaders().add(h.getKey(), v);
             long length = r.headers().firstValueAsLong("content-length").orElse(-1);
             boolean none = method.equals("HEAD") || r.statusCode() == 204 || r.statusCode() == 304 || length == 0;
-            x.sendResponseHeaders(r.statusCode(), none ? -1 : length > 0 ? length : 0);
+            // the library's mark, read here alone: a caller with no account refused for want of one, or an app's connection that reads only, asking to write
+            String mark = r.headers().firstValue(AppSignIn.MARK).orElse(null);
+            int status = mark == null ? r.statusCode() : AppSignIn.marked(x, who, mark, r.statusCode(), x.getRequestURI().getPath());
+            x.sendResponseHeaders(status, none ? -1 : length > 0 ? length : 0);
             byte[] buf = new byte[16384];
             try (InputStream in = r.body(); OutputStream out = none ? OutputStream.nullOutputStream() : x.getResponseBody()) {
                 for (int n; (n = in.read(buf)) > 0; ) { out.write(buf, 0, n); out.flush(); }   // as it comes: an answer written over minutes is read over minutes
             } catch (IOException left) { /* the browser or the program went away: closing the library's answer here ends the library's side too */ }
         } finally { if (counted) runner.done(lib.id()); }   // answered to its end: the library may sleep when nothing else is open
     }
+
+    // ---- a caller with no account (0.8.7) ----
+
+    /** What a program with nothing that says who it is was told before free calls, and is told while there are none. */
+    String nobodySaid() { return "Sign in at " + address() + "/login, or send a key a signed-in person made: Authorization: Bearer rz_…"; }
+
+    /**
+     * The guest, when the service gives free calls now and the guest and its library are open: made at the first such call. Null when free
+     * calls are off, the guest is suspended or being deleted, its library is out of service, or another process is making it this moment.
+     */
+    AccountStore.Guest freeGuest() {
+        if (!FreeCalls.on()) return null;
+        try {
+            AccountStore.Guest g = FreeCalls.guest(store, root());
+            if (g == null) return null;
+            AccountStore.Account a = store.account(g.account());
+            AccountStore.Library lib = store.library(g.library());
+            return a == null || !a.active() || lib == null || !lib.active() || !AccountActs.keeperOpen(store, lib) ? null : g;
+        } catch (IOException | RuntimeException e) { LOG.warn("The library of the callers with no account could not be made or read: {}", e.getMessage()); return null; }
+    }
+
+    /** What a caller with no account is told of anything it may not do here: the sentence, and where to sign in beside it, 403 as before. */
+    ObjectNode needsAccount(String signIn, List<String> tools) {
+        ObjectNode e = error("forbidden", FreeCalls.needsAccount(signIn, tools));
+        ((ObjectNode) e.get("error")).put("sign_in", signIn);
+        return e;
+    }
+
+    /**
+     * A request of a caller with no account: a browser's page goes to the sign-in page; a free tool's route and the MCP address go on to the
+     * guest's library under a statement of their own kind; anything else is answered here, and wakes no library.
+     */
+    private void free(HttpExchange x, AccountStore.Guest guest, String path, String method) throws IOException {
+        String accept = x.getRequestHeaders().getFirst("Accept");
+        if (method.equals("GET") && accept != null && accept.contains("text/html")) { x.getRequestBody().close(); Pages.redirect(x, "/login"); return; }
+        List<String> tools = FreeCalls.tools();
+        String signIn = FreeCalls.signIn(address());
+        if (!FreeCalls.opens(tools, method, path)) { x.getRequestBody().close(); json(x, 403, needsAccount(signIn, tools)); return; }
+        if (!OwnPage.allowed(x)) { OwnPage.refuse(x); return; }   // a page of another site does not spend this address's free calls
+        AccountStore.Library lib = store.library(guest.library());
+        AccountStore.Signing signing = store.signing();
+        String address = RateLimits.address(x);
+        passOn(x, lib, method, false, null, epoch -> Statement.sign(signing.key(), signing.kid(),
+                Statement.Claims.now(issuer, lib.id(), guest.account(), FreeCalls.NAME, Statement.READ, Statement.FREE).epoch(epoch).free(tools, address, signIn).listsAll(AppSignIn.on())));   // where apps sign in, every tool is listed (2026-12-05)
+    }
+
+    /** The mark an address is counted by: worked out from it under the service's own key, so the store holds no address of a caller with no account. */
+    String addressMark(String address) { return mac("free-address\n" + (address == null ? "" : address), 22); }
 
     /** An answer with nothing in it: a page that asked by itself keeps what it shows. */
     private static void nothing(HttpExchange x) throws IOException {
@@ -528,6 +616,52 @@ public final class AccountService {
         return false;
     }
 
+    /**
+     * How a request to the routes the libraries alone call (their uses, their account's month, their people and keys) is let in. A library
+     * calls from this machine or a node's host, and nothing in its call says a router passed it on.
+     */
+    enum Door {
+        /** From elsewhere, or passed on by a router (it carries a header a router adds): answered as if nothing were served there. */
+        CLOSED,
+        /** A library's own call: answered, and refused in a sentence when what it carries is no good. */
+        OPEN,
+        /**
+         * From the address of a router named in {@code trusted_proxy} that is also the libraries' own (a router on this machine, 2026-12-04),
+         * and saying nothing of a router: answered only when it carries what a library alone holds, a statement this service signed or the key
+         * it gave with a use; as if nothing were served there otherwise. No caller through a router holds either: the service sends a statement
+         * to a library alone and takes it off every request and every answer it passes on, and a use's key goes to the library that asked for it.
+         */
+        PROVE
+    }
+
+    /** {@link Door} for a request from {@code from}, from a trusted router or not, carrying a router's header or not. */
+    static Door door(InetAddress from, boolean proxied, boolean forwarded, Predicate<InetAddress> nodeHost) {
+        // a router passed it on, named in the setting or not: refused before the nodes are looked up, so what comes through the generated
+        // set-up's Caddy (which adds X-Forwarded-For) costs no more than when every request from a trusted router was refused at once
+        if (from == null || forwarded) return Door.CLOSED;
+        if (!(from.isLoopbackAddress() || nodeHost.test(from))) return Door.CLOSED;   // from elsewhere
+        return proxied ? Door.PROVE : Door.OPEN;
+    }
+
+    private Door door(HttpExchange x) {
+        InetSocketAddress from = x.getRemoteAddress();
+        return door(from == null ? null : from.getAddress(), Proxy.proxied(x), Proxy.forwarded(x.getRequestHeaders()), this::nodeHost);
+    }
+
+    /** The answer to a request the libraries' routes do not take: as if nothing were served there. */
+    private static void notServed(HttpExchange x) throws IOException { json(x, 404, error("not_found", "Nothing is served at " + x.getRequestURI().getPath() + ".")); }
+
+    /** The body of a call to the libraries' routes; null, and answered as if nothing were served there, when it is not JSON and the call has yet to prove it is a library's. */
+    private static JsonNode args(HttpExchange x, Door door) throws IOException {
+        try { return Statement.M.readTree(x.getRequestBody().readAllBytes()); }
+        catch (JsonProcessingException e) { if (door != Door.PROVE) throw e; notServed(x); return null; }
+    }
+
+    /** A call to the libraries' routes that carries nothing good: told so in a sentence when it is a library's, else answered as if nothing were served there. */
+    private static void refused(HttpExchange x, Door door, String said) throws IOException {
+        if (door == Door.PROVE) notServed(x); else json(x, 403, error("forbidden", said));
+    }
+
     /** The service's own keys, by their ids. */
     PublicKey ownKey(String kid) throws IOException {
         for (String k : store.publicJwks()) { JsonNode j = Statement.M.readTree(k); if (j.path("kid").asText("").equals(kid)) return Statement.fromJwk(j); }
@@ -546,11 +680,13 @@ public final class AccountService {
 
     /** A library asks for the month of the account its request's statement names (its spend call, stage 3, step 5). */
     private void internalUsage(HttpExchange x) throws IOException {
-        InetSocketAddress from = x.getRemoteAddress();
-        if (Proxy.proxied(x) || from == null || from.getAddress() == null || !(from.getAddress().isLoopbackAddress() || nodeHost(from.getAddress()))) { json(x, 404, error("not_found", "Nothing is served at " + x.getRequestURI().getPath())); return; }
-        JsonNode args = Statement.M.readTree(x.getRequestBody().readAllBytes());
+        Door door = door(x);
+        if (door == Door.CLOSED) { notServed(x); return; }
+        JsonNode args = args(x, door);
+        if (args == null) return;
         Statement.Claims c;
-        try { c = Statement.read(x.getRequestHeaders().getFirst(Statement.HEADER), this::ownKey, issuer); } catch (IOException e) { json(x, 403, error("forbidden", e.getMessage())); return; }
+        try { c = Statement.read(x.getRequestHeaders().getFirst(Statement.HEADER), this::ownKey, issuer); } catch (IOException e) { refused(x, door, e.getMessage()); return; }
+        if (c.free()) { json(x, 403, error("forbidden", "A caller with no account has no month to ask for.")); return; }   // the guest's month is the service's own (0.8.7)
         AccountStore.Library lib = store.library(c.aud());
         AccountStore.Account who = lib == null ? null : c.via().equals(Statement.SERVICE) ? store.account(lib.owner()) : store.account(c.sub());
         if (who == null || !who.active()) { json(x, 403, error("forbidden", "Your account may not open this library.")); return; }
@@ -561,10 +697,11 @@ public final class AccountService {
 
     /** A library asks whether a use of its has reached its cap: the sentence the person is told when it has (stage 3, step 5). */
     private void internalUseState(HttpExchange x) throws IOException {
-        InetSocketAddress from = x.getRemoteAddress();
-        if (Proxy.proxied(x) || from == null || from.getAddress() == null || !(from.getAddress().isLoopbackAddress() || nodeHost(from.getAddress()))) { json(x, 404, error("not_found", "Nothing is served at " + x.getRequestURI().getPath())); return; }
-        JsonNode args = Statement.M.readTree(x.getRequestBody().readAllBytes());
-        if (!keyed(args)) { json(x, 403, error("forbidden", "A use's state is told to the library that has it.")); return; }
+        Door door = door(x);
+        if (door == Door.CLOSED) { notServed(x); return; }
+        JsonNode args = args(x, door);
+        if (args == null) return;
+        if (!keyed(args)) { refused(x, door, "A use's state is told to the library that has it."); return; }
         AccountStore.Use u = store.use(args.path("use").asText(""));
         String lang = args.path("lang").asText("");
         if (lang.matches("[a-z]{2}(-[A-Za-z]{2,4})?")) Chrome.here(lang);
@@ -579,11 +716,12 @@ public final class AccountService {
     }
 
     private void internalUse(HttpExchange x, boolean start) throws IOException {
-        InetSocketAddress from = x.getRemoteAddress();
-        if (Proxy.proxied(x) || from == null || from.getAddress() == null || !(from.getAddress().isLoopbackAddress() || nodeHost(from.getAddress()))) { json(x, 404, error("not_found", "Nothing is served at " + x.getRequestURI().getPath() + ".")); return; }
-        JsonNode args = Statement.M.readTree(x.getRequestBody().readAllBytes());
+        Door door = door(x);
+        if (door == Door.CLOSED) { notServed(x); return; }
+        JsonNode args = args(x, door);
+        if (args == null) return;
         if (!start) {
-            if (!keyed(args)) { json(x, 403, error("forbidden", "A use is ended by the library that has it.")); return; }
+            if (!keyed(args)) { refused(x, door, "A use is ended by the library that has it."); return; }
             String state = args.path("state").asText("done");
             AccountStore.Use u;
             try { u = Uses.end(store, spending, args.path("use").asText(""), Set.of("done", "stopped", "failed").contains(state) ? state : "done"); }
@@ -595,7 +733,8 @@ public final class AccountService {
             return;
         }
         Statement.Claims c;
-        try { c = Statement.read(x.getRequestHeaders().getFirst(Statement.HEADER), this::ownKey, issuer); } catch (IOException e) { json(x, 403, error("forbidden", e.getMessage())); return; }
+        try { c = Statement.read(x.getRequestHeaders().getFirst(Statement.HEADER), this::ownKey, issuer); } catch (IOException e) { refused(x, door, e.getMessage()); return; }
+        if (c.free()) { freeUse(x, c, args); return; }
         AccountStore.Library lib = store.library(c.aud());
         String account = null;
         if (lib != null && c.via().equals(Statement.SERVICE)) account = lib.owner();   // the service's own work in a library: its night, for its keeper
@@ -627,11 +766,53 @@ public final class AccountService {
                     Math.round(args.path("estimate_dollars").asDouble(0) * 1_000_000), args.path("estimate_minutes").asLong(0), args.path("job").asText(""),
                     Math.round(args.path("next_step_dollars").asDouble(0) * 1_000_000));
         } finally { Chrome.clear(); }
+        useAnswer(x, u);
+    }
+
+    /** A use as the library is told it: its id and state, the sentence, the key its end is told with, its ceilings. */
+    private void useAnswer(HttpExchange x, AccountStore.Use u) throws IOException {
         ObjectNode o = Statement.M.createObjectNode();
         o.put("use", u.id()); o.put("state", u.state()); o.put("said", u.said());
         if (!u.id().isEmpty()) o.put("key", useKey(u.id()));   // what its end and its state are told with
         o.put("ceiling_dollars", u.ceilingMicros() < 0 ? -1 : u.ceilingMicros() / 1_000_000.0); o.put("ceiling_minutes", u.ceilingMinutes());
         json(x, 200, o);
+    }
+
+    /** A use that does not start, as the library is told it: its sentence, and nothing else. */
+    private static void refusedUse(HttpExchange x, String said) throws IOException {
+        ObjectNode refused = Statement.M.createObjectNode();
+        refused.put("use", ""); refused.put("state", "refused"); refused.put("said", said);
+        json(x, 200, refused);
+    }
+
+    /**
+     * A use of a caller with no account (0.8.7), asked for under its statement: the guest's, in the guest's library, and only while the
+     * service gives free calls and the guest is open. One statement starts one use. Its address's count and the pool's are looked at first
+     * and counted nothing; the built-in caps (or the plug-in, told the address) answer; and only then are both counted, in the step that
+     * writes the use, so a call another limit refuses costs the caller nothing.
+     */
+    private void freeUse(HttpExchange x, Statement.Claims c, JsonNode args) throws IOException {
+        AccountStore.Guest g = store.guestNow();
+        AccountStore.Library lib = store.library(c.aud());
+        if (g == null || lib == null || !g.account().equals(c.sub()) || !g.library().equals(c.aud())) { json(x, 403, error("forbidden", "Your account may not open this library.")); return; }
+        String lang = args.path("lang").asText("");
+        if (lang.matches("[a-z]{2}(-[A-Za-z]{2,4})?")) Chrome.here(lang);   // what the caller is told, in the library's language
+        try {
+            AccountStore.Account guest = store.account(g.account());
+            String signIn = c.signin().isBlank() ? FreeCalls.signIn(address()) : c.signin();
+            // free calls turned off since the door let it in, or the guest suspended: refused, as the door refuses now
+            if (!FreeCalls.on() || guest == null || !guest.active() || !lib.active() || !AccountActs.keeperOpen(store, lib)) { refusedUse(x, nobodySaid()); return; }
+            if (!store.oneMoreUse(statementHash(x.getRequestHeaders().getFirst(Statement.HEADER)), 1, store.clock() + 10 * 60_000L)) {
+                json(x, 403, error("forbidden", "This request's statement has started as many uses as one request can.")); return;
+            }
+            String mark = addressMark(c.addr());
+            String full = FreeCalls.full(store, mark, signIn);
+            if (full != null) { refusedUse(x, full); return; }
+            AccountStore.Use u = Uses.start(store, spending, guest.id(), lib.id(), args.path("kind").asText("other"), args.path("entry").asText(""), "operator",
+                    Math.round(args.path("estimate_dollars").asDouble(0) * 1_000_000), args.path("estimate_minutes").asLong(0), args.path("job").asText(""),
+                    Math.round(args.path("next_step_dollars").asDouble(0) * 1_000_000), new FreeCalls.Asked(c.addr(), signIn, () -> FreeCalls.take(store, guest.id(), mark, signIn)));
+            useAnswer(x, u);
+        } finally { Chrome.clear(); }
     }
 
     /**
@@ -654,11 +835,12 @@ public final class AccountService {
     }
 
     private void internalAccess(HttpExchange x) throws IOException {
-        // a library's own call, from this machine: nobody who came through a router, and nobody from elsewhere, is answered here
-        InetSocketAddress from = x.getRemoteAddress();
-        if (Proxy.proxied(x) || from == null || from.getAddress() == null || !(from.getAddress().isLoopbackAddress() || nodeHost(from.getAddress()))) { json(x, 404, error("not_found", "Nothing is served at " + ServiceAccess.PATH + ".")); return; }
+        // a library's own call, from this machine: nobody who came through a router, and nobody from elsewhere, is answered here (Door)
+        Door door = door(x);
+        if (door == Door.CLOSED) { notServed(x); return; }
         Statement.Claims c;
-        try { c = Statement.read(x.getRequestHeaders().getFirst(Statement.HEADER), this::ownKey, issuer); } catch (IOException e) { json(x, 403, error("forbidden", e.getMessage())); return; }
+        try { c = Statement.read(x.getRequestHeaders().getFirst(Statement.HEADER), this::ownKey, issuer); } catch (IOException e) { refused(x, door, e.getMessage()); return; }
+        if (c.free()) { json(x, 403, error("forbidden", "A caller with no account has no people and no keys to ask about.")); return; }   // though the guest keeps its library (0.8.7)
         JsonNode args = Statement.M.readTree(x.getRequestBody().readAllBytes());
         // a change made for the person is made once for each statement their request brought: a library cannot use one again (round F, S8)
         String op = args.path("op").asText("list");
@@ -698,7 +880,7 @@ public final class AccountService {
         Chrome.here(Chrome.choose(null, null, query(x).get(Chrome.QUERY), Pages.cookie(x, Chrome.COOKIE), x.getRequestHeaders().getFirst("Accept-Language")));
         try {
             ProtocolError said = ProtocolError.rateLimited(r.said(), r.seconds());
-            if (path.equals("/rpc") && method.equals("POST")) {
+            if ((path.equals("/rpc") || path.equals(AgentTools.PATH)) && method.equals("POST")) {   // either MCP address: the JSON-RPC error
                 JsonNode req;
                 try { req = Statement.M.readTree(x.getRequestBody().readNBytes(1 << 20)); } catch (IOException e) { req = null; }
                 JsonNode id = req == null ? null : req.get("id");
@@ -715,11 +897,18 @@ public final class AccountService {
             }
             String accept = x.getRequestHeaders().getFirst("Accept");
             if ((who == null || who.browser()) && accept != null && accept.contains("text/html")) {
+                noFrames(x);
                 Pages.send(x, 429, path.equals("/login") ? AccountPages.loginPage(this, said.getMessage()) : AccountPages.waitPage(this, who, said.getMessage(), method.equals("GET") ? x.getRequestURI().toString() : null));
                 return;
             }
             json(x, 429, error(said));
         } finally { Chrome.clear(); }
+    }
+
+    /** A page this service answers itself: never framed (X-Frame-Options, and frame-ancestors in the page's policy, {@link Pages#send}). */
+    static void noFrames(HttpExchange x) {
+        x.getResponseHeaders().set("X-Frame-Options", "DENY");
+        x.setAttribute(Pages.NO_FRAMES, Boolean.TRUE);
     }
 
     static void json(HttpExchange x, int status, JsonNode body) throws IOException {

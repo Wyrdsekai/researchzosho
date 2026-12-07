@@ -130,6 +130,12 @@ final class ImagesPage {
         String differ = form.differBy();
         b.append("<div class=\"pics\">");
         for (JsonNode p : m.path("passed")) {
+            if (p.path("removed").asBoolean(false)) {   // removed from the library by its owner: the tile, in its place, with the words in the page's language
+                String gone = esc(t("Image removed"));
+                b.append("<figure><img class=\"thumb\" src=\"").append(esc(base + p.path("thumb").asText())).append("\" alt=\"").append(gone).append("\" loading=\"lazy\"><figcaption><b>")
+                 .append(p.path("n").asInt()).append(". ").append(gone).append("</b></figcaption></figure>");
+                continue;
+            }
             String title = p.path("title").asText("").isBlank() ? host(p) : p.path("title").asText();
             b.append("<figure><a href=\"").append(esc(p.path("image").asText())).append("\" rel=\"noreferrer\"><img class=\"thumb\" src=\"").append(esc(base + p.path("thumb").asText())).append("\" alt=\"").append(esc(title)).append("\" loading=\"lazy\"></a><figcaption><b>")
              .append(p.path("n").asInt()).append(". ").append(esc(title)).append("</b><br>").append(esc(p.path("width").asInt() + "×" + p.path("height").asInt())).append(" · ").append(esc(p.path("format").asText("").toUpperCase(Locale.ROOT)));
@@ -157,12 +163,14 @@ final class ImagesPage {
         if (m.path("copies").size() > 0 || m.path("unverified").size() > 0) {
             b.append("<h2>").append(t("Not counted")).append("</h2><div class=\"pics\">");
             for (JsonNode c : m.path("copies")) {
+                if (c.path("removed").asBoolean(false)) { removedFigure(b, base, c); continue; }
                 b.append("<figure><a href=\"").append(esc(c.path("image").asText())).append("\" rel=\"noreferrer\"><img class=\"thumb\" src=\"").append(esc(base + c.path("thumb").asText())).append("\" alt=\"\" loading=\"lazy\"></a><figcaption>")
                  .append(esc(t("a copy of picture {0}: {1}", c.path("of").asInt(), c.path("how").asText("")))).append("<br>").append(esc(c.path("width").asInt() + "×" + c.path("height").asInt()));
                 if (!c.path("page").asText("").isBlank()) b.append(" · <a href=\"").append(esc(c.path("page").asText())).append("\" rel=\"noreferrer\">").append(esc(host(c))).append("</a>");
                 b.append("</figcaption></figure>");
             }
             for (JsonNode u : m.path("unverified")) {
+                if (u.path("removed").asBoolean(false)) { removedFigure(b, base, u); continue; }
                 b.append("<figure><a href=\"").append(esc(u.path("image").asText())).append("\" rel=\"noreferrer\"><img class=\"thumb\" src=\"").append(esc(base + u.path("thumb").asText())).append("\" alt=\"\" loading=\"lazy\"></a><figcaption>")
                  .append(esc(t("not counted: no record of who made it or when"))).append("<br>").append(esc(u.path("width").asInt() + "×" + u.path("height").asInt()));
                 if (!u.path("page").asText("").isBlank()) b.append(" · <a href=\"").append(esc(u.path("page").asText())).append("\" rel=\"noreferrer\">").append(esc(host(u))).append("</a>");
@@ -178,6 +186,12 @@ final class ImagesPage {
             b.append("</ol></details>");
         }
         return b.toString();
+    }
+
+    /** A row the library's owner removed, among what was not counted: the tile in its place, "Image removed" in the page's language. */
+    static void removedFigure(StringBuilder b, String base, JsonNode r) {
+        String gone = esc(t("Image removed"));
+        b.append("<figure><img class=\"thumb\" src=\"").append(esc(base + r.path("thumb").asText())).append("\" alt=\"").append(gone).append("\" loading=\"lazy\"><figcaption>").append(gone).append("</figcaption></figure>");
     }
 
     static String capital(String s) { return s == null || s.isEmpty() ? "" : Character.toUpperCase(s.charAt(0)) + s.substring(1); }

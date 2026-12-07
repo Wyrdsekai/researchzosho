@@ -22,13 +22,17 @@ public final class Addresses {
         LINK_LOCAL,
         /** Nowhere to go: 0.0.0.0/8, ::, multicast (224.0.0.0/4, ff00::/8), 240.0.0.0/4 and the broadcast address. */
         UNUSABLE,
-        /** A private network: 10/8, 172.16/12, 192.168/16, the shared 100.64/10 carriers and tailnets use, fec0::/10, fc00::/7. */
+        /**
+         * A private network: 10/8, 172.16/12, 192.168/16, the shared 100.64/10 carriers and tailnets use, fec0::/10, fc00::/7; and since
+         * 2026-12-05 192.0.0.0/24 (the protocols' own addresses) and NAT64's local-use 64:ff9b:1::/48, which carries any address of a network's own.
+         */
         PRIVATE
     }
 
     /**
      * What {@code a} is, or null for an address on the open internet. An IPv6 address that carries an IPv4 one (::a.b.c.d, NAT64's
-     * 64:ff9b::/96, 6to4's 2002::/16; ::ffff:a.b.c.d Java gives as IPv4 already) is what the IPv4 address in it is.
+     * 64:ff9b::/96, 6to4's 2002::/16, the IPv4-translated ::ffff:0:a.b.c.d; ::ffff:a.b.c.d Java gives as IPv4 already) is what the IPv4
+     * address in it is.
      */
     public static Kind kind(InetAddress a) {
         if (a == null) return Kind.UNUSABLE;
@@ -40,10 +44,11 @@ public final class Addresses {
         if (b.length == 4) {
             int first = b[0] & 0xff;
             if (first == 0 || first >= 240) return Kind.UNUSABLE;
-            if (a.isSiteLocalAddress() || (first == 100 && (b[1] & 0xc0) == 64)) return Kind.PRIVATE;
+            if (a.isSiteLocalAddress() || (first == 100 && (b[1] & 0xc0) == 64) || (first == 192 && b[1] == 0 && b[2] == 0)) return Kind.PRIVATE;
             return null;
         }
         if (a.isSiteLocalAddress() || (b[0] & 0xfe) == 0xfc) return Kind.PRIVATE;
+        if ((b[0] & 0xff) == 0x00 && (b[1] & 0xff) == 0x64 && (b[2] & 0xff) == 0xff && (b[3] & 0xff) == 0x9b && b[4] == 0 && b[5] == 1) return Kind.PRIVATE;   // 64:ff9b:1::/48
         return null;
     }
 
@@ -56,6 +61,9 @@ public final class Addresses {
         boolean nat64 = (b[0] & 0xff) == 0x00 && (b[1] & 0xff) == 0x64 && (b[2] & 0xff) == 0xff && (b[3] & 0xff) == 0x9b;
         for (int i = 4; nat64 && i < 12; i++) if (b[i] != 0) nat64 = false;
         if (nat64) return v4(Arrays.copyOfRange(b, 12, 16));
+        boolean translated = (b[8] & 0xff) == 0xff && (b[9] & 0xff) == 0xff && b[10] == 0 && b[11] == 0;   // ::ffff:0:a.b.c.d
+        for (int i = 0; translated && i < 8; i++) if (b[i] != 0) translated = false;
+        if (translated) return v4(Arrays.copyOfRange(b, 12, 16));
         if ((b[0] & 0xff) == 0x20 && (b[1] & 0xff) == 0x02) return v4(Arrays.copyOfRange(b, 2, 6));
         return null;
     }

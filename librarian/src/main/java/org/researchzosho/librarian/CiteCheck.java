@@ -1562,13 +1562,68 @@ public final class CiteCheck {
      * its page ("[Lantern Search](…)", "[page](…)") shows where the line's claim is read and claims nothing, and a number in brackets alone
      * ("[56]", put after the full stop of the sentence it cites) says nothing. Such a clause is not checked, counted or marked, and costs no
      * call (2026-12-03: a report's judge was asked fifteen times whether a page supports a line that was only its link,
-     * "[Lantern Search](https://lantern.example/products/search)").
+     * "[Lantern Search](https://lantern.example/products/search)"). A link's words of four words or more are named for its page too when they
+     * are its title ({@link #namedForItsPage}): until 2026-12-04 the judge was asked whether a page supports its own name ("[Lantern Deep
+     * Research Agent](https://blog.lantern.example/…)", three such lines of product pages in five kept reports).
      */
     static boolean saysSomething(String clause, List<Ref> refs) {
         Matcher l = MDLINK.matcher(clause);
-        while (l.find()) if (checkable(l.group(1), refs)) return true;
+        while (l.find()) if (checkable(l.group(1), refs) && !namedForItsPage(l.group(1), l.group(2), refs)) return true;
         String rest = withoutCitations(MDLINK.matcher(clause).replaceAll(" "), refs).replaceFirst("^(?:[-*•]|\\d{1,2}[.)])(?:\\s+|$)", "");
         return rest.codePoints().anyMatch(Character::isLetterOrDigit);
+    }
+
+    /** The parts of an address's host that name no site: the ones every address has, and a site's sections. */
+    private static final Set<String> HOST_PARTS = Set.of("www", "com", "org", "net", "edu", "gov", "int", "mil", "info", "biz", "app", "dev", "blog", "docs", "wiki", "web", "site", "html", "api");
+    /** The short words a name or a title writes in small letters ("Bridge of the Year"), and the "s" of a possessive. */
+    private static final Set<String> JOINING = Set.of("a", "an", "the", "of", "on", "in", "for", "to", "and", "or", "at", "by", "vs", "with", "from", "s");
+    /** Words that call a link a page: up to three words, a word for a page, then nothing or what it is on ("The museum's page on the opening of the bridge"). */
+    private static final Pattern CALLS_IT_A_PAGE = Pattern.compile("(?i)^(?:\\S+\\s+){0,3}?(?:web\\s?page|page|web\\s?site|homepage|home\\s+page|article|documentation|docs)(?:\\s+(?:on|about|for|of|from|at|covering|describing)\\b.*)?$");
+
+    /**
+     * Whether a link's words name the page it links to rather than say something: they call it a page ("The museum's page on the opening of
+     * the bridge", "Encyclopedia article on the Brooklyn Bridge"); they are the cited page's title as the references give it, or its
+     * beginning ("The Kestrel Sound Ferry, 1911-1968"); or they spell the name of its site, a part of its address's host ("Lantern" for
+     * blog.lantern.example, "Oar.example" for oar.example, "Port Aldwin Museum" for port-aldwin-museum.org), with nothing beside it but words
+     * written as a name writes them ("Lantern Deep Research Agent", "Port Aldwin Museum Ferry Collection"). Words that name the site and say
+     * something of it in small letters ("Lantern released its first search engine in 1998") are a statement, and so is every link's words
+     * this cannot tell: a link whose words are a sentence stays checked.
+     */
+    static boolean namedForItsPage(String name, String address, List<Ref> refs) {
+        String plain = name.replaceAll("[*_`]+", " ").replaceAll("\\s+", " ").strip();
+        if (CALLS_IT_A_PAGE.matcher(plain).matches()) return true;
+        List<String> words = new ArrayList<>();
+        for (String w : plain.split("[^\\p{L}\\p{N}]+")) if (!w.isEmpty()) words.add(w);
+        if (words.isEmpty()) return false;
+        String said = String.join(" ", words).toLowerCase(Locale.ROOT);
+        Ref ref = map(address, refs);
+        if (ref != null && !ref.title().isBlank()) {
+            String title = String.join(" ", ref.title().toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+")).strip();
+            if (title.equals(said) || title.startsWith(said + " ")) return true;
+        }
+        String host = hostOf(address);
+        if (host == null) return false;
+        boolean[] spelt = new boolean[words.size()];
+        boolean site = false;
+        for (String label : host.split("\\.")) {
+            String part = label.replace("-", "");
+            if (part.isEmpty()) continue;
+            for (int i = 0; i < words.size(); i++) {
+                StringBuilder run = new StringBuilder();
+                for (int j = i; j < words.size() && run.length() < part.length(); j++) {
+                    run.append(words.get(j).toLowerCase(Locale.ROOT));
+                    if (!run.toString().equals(part)) continue;
+                    for (int k = i; k <= j; k++) spelt[k] = true;
+                    if (part.length() >= 3 && !HOST_PARTS.contains(part)) site = true;
+                }
+            }
+        }
+        if (!site) return false;
+        for (int i = 0; i < words.size(); i++) {
+            String w = words.get(i);
+            if (!spelt[i] && !Character.isUpperCase(w.codePointAt(0)) && !Character.isDigit(w.codePointAt(0)) && !JOINING.contains(w)) return false;
+        }
+        return true;
     }
 
     /** Whether there is something to check in {@code text}: four words or more that are not its citations (a bare address is no claim). */
@@ -1593,7 +1648,7 @@ public final class CiteCheck {
                     + "\n\nSOURCE (excerpt):\n" + Fence.wrap("SOURCE TEXT", source) + "\n" + Fence.rule("SOURCE TEXT")
                     + "\n\nAnswer with JSON only: {\"quote\": \"<the passage, or none>\"}");
             String raw;
-            try (var step = Declines.step("copy the passage of a source that supports a sentence of a report, as JSON")) { raw = judge.classify(msgs, 160); }
+            try (var step = Declines.step("copy the passage of a source that supports a sentence of a report, as JSON"); var named = Checkpoint.asking("cite-passage")) { raw = judge.classify(msgs, 160); }
             int a = raw.indexOf('{'), b = raw.lastIndexOf('}');
             if (a < 0 || b <= a) return "";
             String q = M.readTree(raw.substring(a, b + 1)).path("quote").asText("").strip();
@@ -1612,7 +1667,7 @@ public final class CiteCheck {
                     + "clearly implies it; unsupported = the source contradicts it or says something materially different; "
                     + "cannot-tell = the excerpt does not cover it.");
             String raw;
-            try (var step = Declines.step("say whether a source supports a sentence of a report, as JSON")) { raw = judge.classify(msgs, 60); }
+            try (var step = Declines.step("say whether a source supports a sentence of a report, as JSON"); var named = Checkpoint.asking("cite-support")) { raw = judge.classify(msgs, 60); }
             int a = raw.indexOf('{'), b = raw.lastIndexOf('}');
             if (a < 0 || b <= a) return verdictInProse(raw);
             JsonNode j = M.readTree(raw.substring(a, b + 1));

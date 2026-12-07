@@ -54,7 +54,11 @@ final class ChatShown {
         }
         for (String f : files) {
             if (pictures.size() >= MOST) break;
-            Images.Shelved e = Images.entryFor(store, f);
+            Images.Shelved e;
+            try {
+                // shown under the reply: stamped, under the removals' lock, so a removal in the next minute replaces it rather than deletes it
+                e = Removal.withoutARemoval(store, () -> { Images.Shelved s = Images.entryFor(store, f); if (s != null) PictureStamps.stamp(store, s.id()); return s; });
+            } catch (IOException x) { e = null; }
             if (e == null) continue;
             pictures.addObject().put("title", e.title() == null ? "" : e.title()).put("thumb", e.url()).put("full", e.url()).put("page", e.page() == null ? "" : e.page());
         }
@@ -73,7 +77,7 @@ final class ChatShown {
         galleries.addObject().put("job", job).put("path", Collection.gallery(job)).put("kept", man.path("passed").size()).put("running", "running".equals(man.path("state").asText("")));
         for (JsonNode p : man.path("passed")) {
             if (pictures.size() >= MOST) break;
-            if (p.path("thumb").asText("").isBlank()) continue;
+            if (p.path("thumb").asText("").isBlank() || p.path("removed").asBoolean(false)) continue;   // a picture the library's owner removed is not shown
             pictures.addObject().put("title", p.path("title").asText("")).put("thumb", "/images/collections/" + job + "/" + p.path("thumb").asText()).put("full", p.path("image").asText("")).put("page", p.path("page").asText(""));
         }
     }

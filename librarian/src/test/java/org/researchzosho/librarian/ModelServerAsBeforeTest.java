@@ -30,6 +30,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * NVIDIA card with 13 and 16 GB of RAM). The expected text is what the code before the sizes change wrote and said on the same stand-in
  * machine (2026-12-03), kept under models-before-sizes/: its date and the guard's share of the card, a measured number that changed
  * (2.2 GB then, 2.3 GB now), are written TODAY and GUARD there; the plan may carry the new lines beside its old ones (setting=, placement=).
+ * Two later changes are in the said text (2026-12-04): two lines begin with a capital, and one ends with a full stop now; and the Mac and
+ * Windows installs ask the model for a first answer before "Done.", in a line of their own.
  */
 class ModelServerAsBeforeTest {
     final ModelServer.Os realOs = ModelServer.os;

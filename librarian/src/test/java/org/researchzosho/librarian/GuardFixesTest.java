@@ -250,6 +250,7 @@ class GuardFixesTest {
                 Map.entry("library_sift.videos", "the same"), Map.entry("library_candidates.exclude", "the same"),
                 Map.entry("library_follow.which", "a show by its name or its feed, looked up among the shows followed; nothing is asked for"),
                 Map.entry("library_read.locator", "the address a saved copy was fetched from: read from the shelves"),
+                Map.entry("library_remove.id", "an entry's id, or a kept picture's /images/ address on this library: only its file name is matched against the shelves; nothing is fetched"),
                 Map.entry("library_submit.sources", "citations kept with a claim; one with its scheme is read as every value is"),
                 Map.entry("library_verify.sources", "the addresses a draft's numbers stand for: only one written with http or https is read (Verify.web), and one with its scheme is read as every value is"),
                 Map.entry("library_bookmarks.text", "lines pasted: every address in them is read as every value's is, and each must be given"),

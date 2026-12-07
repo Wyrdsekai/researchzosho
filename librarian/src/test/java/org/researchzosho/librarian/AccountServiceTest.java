@@ -16,7 +16,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -176,7 +178,11 @@ class AccountServiceTest {
         // ---- keys ----
         HttpResponse<String> made = a.form("/account", "op=key-new&library=" + annLib + "&level=write&label=" + enc("an agent"));
         Caller agent = new Caller(svc.url()); agent.key = found(made.body(), "<pre>(rz_[A-Za-z0-9_-]+)</pre>");
-        assertFalse(a.get("/account").body().contains(agent.key), "shown once, never again");
+        String accountPage = a.get("/account").body();
+        assertFalse(accountPage.contains(agent.key), "shown once, never again");
+        // the line for an assistant: the agents' address, its tools, the address with every tool (2026-12-05)
+        assertTrue(accountPage.contains("connects at <code>" + svc.address() + "/mcp</code> with a key, and is shown the tools made for it: library_quick, library_verify, library_research, library_job, library_job_stop, library_get, library_ask. Every tool is at <code>" + svc.address() + "/rpc</code>."), accountPage);
+        assertTrue(accountPage.contains("<pre>claude mcp add --transport http zosho " + svc.address() + "/mcp --header 'Authorization: Bearer rz_…'</pre>"), accountPage);
         assertEquals(annLib, agent.status().path("library_id").asText());
         assertEquals(200, agent.json("/v1/frontier", ADD).statusCode());
         Caller reads = new Caller(svc.url()); reads.key = found(a.form("/account", "op=key-new&library=" + annLib + "&level=read&label=reads").body(), "<pre>(rz_[A-Za-z0-9_-]+)</pre>");
@@ -193,6 +199,14 @@ class AccountServiceTest {
         Set<String> names = new HashSet<>(); for (JsonNode t : tools) names.add(t.path("name").asText());
         assertTrue(names.contains("library_ask") && !names.contains("library_share") && !names.contains("library_models"), names.toString());
         assertTrue(agent.json("/rpc", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"library_status\",\"arguments\":{}}}").body().contains(annLib));
+        // the agents' address is passed on as /rpc is (2026-12-05): the tools made for assistants, the same key, the same library
+        JsonNode agentTools = M.readTree(agent.json(AgentTools.PATH, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}").body()).path("result").path("tools");
+        List<String> agentNames = new ArrayList<>(); for (JsonNode t : agentTools) agentNames.add(t.path("name").asText());
+        assertEquals(AgentTools.UNSET, agentNames);
+        JsonNode jobsThere = M.readTree(agent.json(AgentTools.PATH, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"library_job\",\"arguments\":{}}}").body());
+        assertEquals(annLib, jobsThere.path("result").path("structuredContent").path("library_id").asText(), jobsThere.toString());
+        assertTrue(M.readTree(agent.json(AgentTools.PATH, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"library_status\",\"arguments\":{}}}").body()).path("error").path("message").asText().contains("library_status is at /rpc"));
+        assertEquals(403, wrong.json(AgentTools.PATH, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/list\"}").statusCode(), "a key the service does not know is refused there as at /rpc");
         // a form sent from another site with her cookie is not carried out
         HttpResponse<String> crossSite = a.c.send(a.to("/account").header("Content-Type", "application/x-www-form-urlencoded").header("Origin", "https://elsewhere.example").POST(HttpRequest.BodyPublishers.ofString("op=key-new&library=" + annLib + "&level=write&label=stolen")).build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(403, crossSite.statusCode()); assertFalse(crossSite.body().contains("rz_"));

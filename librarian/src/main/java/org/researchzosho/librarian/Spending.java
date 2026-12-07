@@ -22,6 +22,12 @@ public interface Spending {
 
     Answer mayStart(Use use) throws IOException;
 
+    /**
+     * The same for a caller with no account (0.8.7), {@code free} saying its address as the service counts it and where it signs in; the
+     * use is the guest's. Unless an answer of its own is given, as any use.
+     */
+    default Answer mayStart(Use use, FreeCalls.Asked free) throws IOException { return mayStart(use); }
+
     void spent(Use use, Actual actual) throws IOException;
 
     /**

@@ -200,7 +200,7 @@ class ModelServerShutInTest {
             };
             String said = ModelServer.uninstall(true);
             assertFalse(said.startsWith("!"), "the model server is uninstalled; a file left is said, it is no failure: " + said);
-            assertTrue(said.endsWith("; 1 file of it in " + dir + " could not be removed yet, because a program that was just stopped still holds it: give this command again in a moment"), said);
+            assertTrue(said.endsWith("; 1 file of it in " + dir + " could not be removed yet, because a program that was just stopped still holds it: give this command again in a moment. " + ModelServer.LINGER_OFF), said);
             assertTrue(Files.exists(dll) && !Files.exists(dir.resolve("config.yaml")), "all but the held file is gone");
         } finally { ModelServer.deleter = Files::deleteIfExists; }
         String again = ModelServer.uninstall(true);
@@ -469,7 +469,7 @@ class ModelServerShutInTest {
         String out = install();
         assertEarlierWay("/data/" + Embed.FOLDER);
         assertTrue(out.contains("The model server could not be set up with no way out to the network on this machine, because Docker did not make its network (Error response from daemon: invalid pool request"), out);
-        assertTrue(machine.asked.isEmpty(), "nothing to prove: the model is not loaded by the install, as in every release before: " + machine.asked);
+        assertEquals(List.of("complete open", "rest"), machine.asked, "nothing to prove of the way out: the model is asked for a first answer all the same, once, and let go");
         assertEquals(0, machine.count("systemctl", "--user", "restart"));
         assertTrue(ModelServer.status().contains("because Docker did not make its network"), ModelServer.status());
         ModelServer.health = base -> false; ModelServer.uninstall(true); machine.install(); machine.started = false;
@@ -508,10 +508,11 @@ class ModelServerShutInTest {
         Config.set(ModelServer.MODEL_NETWORK, "open");
         String out = install();
         assertEarlierWay("/data/" + Embed.FOLDER);
-        assertTrue(machine.networks.isEmpty() && machine.asked.isEmpty() && machine.count("docker", "network", "create") == 0, "no network, no proof: " + machine.ran);
+        assertTrue(machine.networks.isEmpty() && machine.asked.equals(List.of("complete open", "rest")) && machine.count("docker", "network", "create") == 0, "no network, no proof of it; the model asked once for a first answer: " + machine.asked + " " + machine.ran);
         assertTrue(out.contains("The setting model_network is open, so the model server is set up able to reach the network, as earlier versions did."), out);
         assertEquals("asked", plan().get("network_why"));
         assertTrue(ModelServer.status().contains("  network: The model server can reach the network, because the setting model_network is open. With it closed or unset, researchzosho model install sets it up with no way out.\n"), ModelServer.status());
+        machine.asked.clear();
         install();
         assertTrue(machine.asked.isEmpty(), "given again with the setting open, it is as wanted");
         // closed: the status says how to get it, and `model install` changes it over
@@ -849,7 +850,7 @@ class ModelServerShutInTest {
         Files.writeString(dir.resolve("notes.txt"), "written by another program");
         ModelServer.health = base -> false;
         String r = ModelServer.uninstall(true);
-        assertTrue(r.endsWith("; the folder " + dir + " stays, since it holds what this program did not make (notes.txt)"), r);
+        assertTrue(r.endsWith("; the folder " + dir + " stays, since it holds what this program did not make (notes.txt). " + ModelServer.LINGER_OFF), r);
         try (var left = Files.list(dir)) { assertEquals(List.of("notes.txt"), left.map(p -> p.getFileName().toString()).toList(), "what it made is gone, the other file stays"); }
         assertNull(machine.networks.get(NET));
         // with nothing else in it the folder goes too
@@ -1087,7 +1088,7 @@ class ModelServerShutInTest {
         assertTrue(Files.isRegularFile(ModelServer.lingerKept()), "it was off, so turning it on is kept");
         ModelServer.health = base -> false;
         String u = ModelServer.uninstall(true);
-        assertTrue(u.endsWith("; login linger, which the install turned on, is off again"), u);
+        assertTrue(u.endsWith(". Login linger, which the model server's install turned on, is off again: no service of this program's is left that needs it."), u);
         assertEquals("no", machine.linger);
         assertFalse(Files.exists(ModelServer.lingerKept()));
         assertFalse(Files.exists(home.resolve(".config/systemd")), "the three folders the install and systemctl made, empty again, are gone");

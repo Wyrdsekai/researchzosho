@@ -424,6 +424,12 @@ public final class Service {
                 // now is not it (measured 2026-09-08: the port still answered after uninstall). The server
                 // records its pid; stop that too, anywhere it is recorded.
                 stopRecorded(pidFile(), out);
+                // login linger that the model server's install turned on goes back when this was the last service of this program's
+                if (plan.os() == Os.linux) {
+                    PrintStream quiet = new PrintStream(OutputStream.nullOutputStream());
+                    String linger = ModelServer.lingerBack(cmd -> new ModelServer.Result(exec(cmd, quiet), ""));
+                    if (!linger.isEmpty()) out.println("  " + linger);
+                }
                 return 0;
             }
             case "restart" -> {

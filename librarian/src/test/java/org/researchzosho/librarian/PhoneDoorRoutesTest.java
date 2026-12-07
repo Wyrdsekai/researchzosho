@@ -38,7 +38,7 @@ class PhoneDoorRoutesTest {
         for (String p : Pages.PAGE_PREFIXES) all.add(p + "I-0001-a-report");
         for (Profile p : Profiles.known()) all.addAll(p.pagePaths());
         for (String r : LibrarianDaemon.v1Routes()) all.add("/v1/" + r.replace("{id}", "J-0001"));
-        all.addAll(List.of("/v1/status", "/v1/jobs", "/v1/resources", "/v1/resources/templates", "/v1/resource", "/rpc", "/healthz", A2a.CARD, A2a.PATH,
+        all.addAll(List.of("/v1/status", "/v1/jobs", "/v1/resources", "/v1/resources/templates", "/v1/resource", "/rpc", AgentTools.PATH, "/healthz", A2a.CARD, A2a.PATH,
                 Held.STILL_YOURS, Held.NIGHT, "/favicon.ico", "/favicon.png", "/static/mermaid-11.17.2.min.js", "/static/README.md", Pages.FOUND_PATH + "?u=https://example.org/a.png"));
         for (String s : Pages.SCRIPTS.keySet()) all.add("/static/rz-" + s + ".en.js");
         return all;

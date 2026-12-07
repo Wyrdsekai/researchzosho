@@ -46,8 +46,12 @@ import org.researchzosho.drive.DriveClient;
 import org.researchzosho.drive.ModelWait;
 import org.researchzosho.drive.Gated;
 import org.researchzosho.mcp.McpServer;
+import org.researchzosho.mcp.Modern;
 import org.researchzosho.drive.Declined;
 import java.time.Duration;
+import java.nio.file.Path;
+import java.net.InetAddress;
+import java.util.function.Predicate;
 /**
  * The Librarian as a long-running process: the library protocol over HTTP (the transport the
  * SDKs speak), bearer tokens that PROVE a patron's did, overnight research jobs, and the crews.
@@ -68,6 +72,7 @@ import java.time.Duration;
  *   POST /v1/crews/run  →  {job_id}                                       (write; as library_crews op=run)
  *   GET  /healthz        no sign-in
  *   POST /rpc            MCP over Streamable HTTP (request/response subset): what `claude mcp add --transport http` speaks
+ *   POST /mcp            the same, with only the tools made for assistants ({@link AgentTools}): the address an assistant is given
  * </pre>
  * Errors: HTTP status by code (not_found 404, forbidden 403, no_sources 422, invalid_args 400,
  * unavailable 503) with body {@code {"error": {"code", "message"}}}.
@@ -754,7 +759,7 @@ public final class LibrarianDaemon {
         // The Librarian's endpoint serves THE LIBRARY: a patron must not reach `fix` or `secure` through it
         // (seen 2026-09-03 — a Claude Code session registered against /rpc listed every codezaiku tool).
         McpServer.setToolFilter(vouching == null ? n -> n.startsWith("library_") : n -> n.startsWith("library_") && (!Hosted.any() || Hosted.offered(n)));   // a hosted library's list leaves the machine's tools out, while one runs in this process
-        McpServer.trustProven(true);   // over /rpc the patron is the one this daemon proved by a key or a session, the keeper included
+        McpServer.trustProven(true);   // over /rpc and /mcp the patron is the one this daemon proved by a key or a session, the keeper included
         LibrarianDaemon d = new LibrarianDaemon(store, s, driveUrl, model);
         d.lease = lease;
         if (vouching != null) { d.vouching = vouching; Gated.CONTEXT = ServiceUses::context; Gated.CAPTURE = ServiceUses::capture; Gated.UNMARKED = ServiceUses::unmarked; Gated.WEB = ServiceUses::webUse; NodeGates.placesThrough(Config.get(NodeGates.SEARCH_GATE)); Hosted.begin(store); Config.writable(Hosted::ownSetting); ServiceAccess.service = vouching.at; ServiceUses.keepEndsIn(store.root().resolve("catalog")); }   // the ends of uses it kept before it stopped are told again   // from here this process changes only the library's own settings
@@ -781,6 +786,7 @@ public final class LibrarianDaemon {
         catch (IOException e) { Crews.log(store, "upgrade", "the fields ledger could not be written: " + e.getMessage() + ". researchzosho profile runs upgrade tries again", 0); }
         d.jobs.start();   // re-queues what a previous daemon left behind
         d.indexUpkeep = IndexUpkeep.start(store, crewHour >= 0 || vouching != null && Scheduler.nightsOn());   // the search index brought to this version's shape behind the library's work: the words at once, the vectors as the search model allows
+        IndexRewrites.resume(store);   // removed pictures' words an earlier process owed the index's files, written out of them in the background (2026-12-06)
         Help.prefetch();   // an installed release fetches its documentation now, off this thread, so the first question finds it kept
         // a SearXNG settings file an earlier version wrote, unchanged, is written again for this one (0.8.1 leaves out the engines based in an avoided place); an edited one is the person's
         Thread searx = new Thread(() -> { String did = Searx.upgrade(); if (!did.isEmpty()) Crews.log(store, "upgrade", did, 0); }, "searxng-settings");
@@ -993,7 +999,7 @@ public final class LibrarianDaemon {
         V1.put("patents", LibraryProtocol::patents); V1.put("patent_abstracts", op("abstracts", LibraryProtocol::patents)); V1.put("patent_claims", op("claims", LibraryProtocol::patents));
         V1.put("home", LibraryProtocol::home); V1.put("records", op("records", LibraryProtocol::home));
         V1.put("career", LibraryProtocol::career); V1.put("board", op("board", LibraryProtocol::career));
-        V1.put("job", LibraryProtocol::job); V1.put("crews", LibraryProtocol::crews); V1.put("spend", LibraryProtocol::spend);
+        V1.put("job", LibraryProtocol::job); V1.put("job_stop", op("stop", LibraryProtocol::job)); V1.put("crews", LibraryProtocol::crews); V1.put("spend", LibraryProtocol::spend);
         V1.put("images", LibraryProtocol::images); V1.put("quick", LibraryProtocol::quick); V1.put("verify", LibraryProtocol::verify);
     }
 
@@ -1023,12 +1029,17 @@ public final class LibrarianDaemon {
                 return;
             }
             if (!vouched(x, path)) return;
+            // a caller with no account (0.8.7): the free tools' routes and the MCP address go on, and nothing else, whatever it is (a page, a
+            // file, a run, a resource, a route added later): one refusal by default, before the surfaces are told apart
+            Vouching.Free free = (Vouching.Free) x.getAttribute(FREE_SEEN);
+            if (free != null && !free.opens(method, path)) { x.getRequestBody().close(); reply(x, 403, needsAccount(free)); return; }
             Held h = Held.quiet(path) ? null : held;   // what a page asks by itself is not use: it keeps no library awake
             if (h != null) { h.open.incrementAndGet(); h.used(); }
             Vouching.CURRENT.set(x.getRequestHeaders().getFirst(Statement.HEADER));
+            if (free != null) Vouching.FREE.set(free);
             ServiceUses.RequestUse asked = new ServiceUses.RequestUse(store);   // a call that costs outside any run is this request's use (stage 3)
             ServiceUses.REQUEST.set(asked);
-            try { served(x, path, method); } finally { ServiceUses.REQUEST.remove(); asked.end(); Vouching.CURRENT.remove(); if (h != null) { h.open.decrementAndGet(); h.used(); } }
+            try { served(x, path, method); } finally { ServiceUses.REQUEST.remove(); asked.end(); Vouching.CURRENT.remove(); Vouching.FREE.remove(); if (h != null) { h.open.decrementAndGet(); h.used(); } }
             return;
         }
         served(x, path, method);
@@ -1038,6 +1049,15 @@ public final class LibrarianDaemon {
     private Vouching vouching;
     /** Request attribute: who the request's statement says it is. */
     static final String VOUCHED = "rz.vouched";
+    /** Request attribute: what a caller with no account may use, when its statement is one (0.8.7). */
+    static final String FREE_SEEN = "rz.free";
+
+    /** What a caller with no account is told of anything but its free tools: the sentence, and where to sign in beside it. */
+    static ObjectNode needsAccount(Vouching.Free free) {
+        ObjectNode e = error("forbidden", FreeCalls.needsAccount(free.signIn(), free.tools()));
+        ((ObjectNode) e.get("error")).put("sign_in", free.signIn());
+        return e;
+    }
     /** The library's own sign-in pages, which a hosted library does not have: the account service answers at these addresses. */
     private static final Set<String> OWN_SIGN_IN = Set.of("/login", "/login/code", "/login/oidc", "/login/oidc/callback", "/login/passkey", "/login/passkey/options", "/logout", "/join", "/account", "/account/passkey", "/account/passkey/options");
 
@@ -1118,8 +1138,9 @@ public final class LibrarianDaemon {
         try {
             Statement.Claims c = vouching.claims(x, store);
             x.setAttribute(VOUCHED, vouching.patron(store, c));
+            if (c.free()) x.setAttribute(FREE_SEEN, new Vouching.Free(c.tools(), c.signin(), c.addr(), c.all()));   // the address the service vouched for: whose calls a cancel may name
             sameStart(c);
-            if (OWN_SIGN_IN.contains(path)) { reply(x, 404, error("not_found", "Signing in and accounts are at the account service this library runs under (" + vouching.service + ").")); return false; }
+            if (!c.free() && OWN_SIGN_IN.contains(path)) { reply(x, 404, error("not_found", "Signing in and accounts are at the account service this library runs under (" + vouching.service + ").")); return false; }
             return true;
         } catch (IOException | RuntimeException e) {
             x.getRequestBody().close();
@@ -1179,6 +1200,9 @@ public final class LibrarianDaemon {
                 if (!reads) jobs.pickUp();   // a run a page's form filed through a ledger of its own (a translation, a picture collection, a run) starts now, not at the workers' next look
                 return;
             }
+            // either MCP address: a request a page of another site sent (its Origin is not this library's own address as the browser sees it)
+            // is refused before it is read, as the MCP specification requires against DNS rebinding; one with no Origin (a program's) goes on (2026-12-05)
+            if (("/rpc".equals(path) || AgentTools.PATH.equals(path)) && foreignOrigin(x)) { reply(x, 403, originRefused()); return; }
             JsonNode parsed = bodyText.isBlank() ? M.createObjectNode() : M.readTree(bodyText);
             if (!parsed.isObject()) throw ProtocolError.invalidArgs("The request body must be a JSON object.");
             ObjectNode body = (ObjectNode) parsed;
@@ -1187,22 +1211,44 @@ public final class LibrarianDaemon {
             body.set("patron", patronNode(patron));
             LibraryProtocol p = new LibraryProtocol(store);
             JsonNode out;
-            if ("/rpc".equals(path)) {
+            if ("/rpc".equals(path) || AgentTools.PATH.equals(path)) {
                 // MCP over Streamable HTTP, the request/response subset: POST a JSON-RPC message, get JSON back;
                 // a notification is accepted with 202 and no body; the server-push stream (GET) is not offered (405).
+                // /mcp is the same, with the tools made for assistants alone (2026-12-05): one handler, one filter more
                 if (!"POST".equals(method)) { x.getResponseHeaders().set("Allow", "POST"); x.sendResponseHeaders(405, -1); x.close(); return; }
                 JsonNode req = M.readTree(bodyText);
                 if (req.path("params").path("arguments").isObject()) ((ObjectNode) req.path("params").path("arguments")).set("patron", provenNode(patron));
-                // resources carry no arguments: the proven caller rides in the params, over whatever the request named there
-                if (req.isObject() && req.path("method").asText("").startsWith("resources/")) {
+                // resources and a task's methods carry no arguments: the proven caller rides in the params, over whatever the request named there
+                if (req.isObject() && (req.path("method").asText("").startsWith("resources/") || req.path("method").asText("").startsWith("tasks/"))) {
                     if (!req.path("params").isObject()) ((ObjectNode) req).putObject("params");
                     ((ObjectNode) req.get("params")).set("patron", provenNode(patron));
                 }
-                ObjectNode env = McpServer.envelopeFor(req, store);
-                if (req.path("method").asText("").equals("tools/call")) jobs.pickUp();   // a run or a translation the tool filed through a ledger of its own starts now, not at the workers' next look
+                Vouching.Free free = Vouching.free();
+                McpServer.Shortlist agents = AgentTools.PATH.equals(path) ? AgentTools.shortlist() : null;   // null at /rpc: every tool, as before
+                // a caller with no account: its own door; where apps sign in at the service, its list is every tool here, and a call the door refuses is the 401 that starts an app's sign-in (2026-12-05)
+                Predicate<String> only = free == null ? null : free.listsAll() && "tools/list".equals(req.path("method").asText("")) ? name -> true : free.tools()::contains;
+                String refusal = free == null ? null : FreeCalls.needsAccount(free.signIn(), free.tools());
+                ObjectNode extra = free == null ? null : M.createObjectNode().put("sign_in", free.signIn());
+                // the revision of 2026-07-28 when the request names it, by its own rules; every other request as it always was (2026-12-05)
+                boolean modern = Modern.asks(req, x.getRequestHeaders().getFirst(Modern.HEADER_VERSION));
+                Hangup.Work<McpServer.Answer> call = modern ? () -> McpServer.modernFor(req, store, only, refusal, extra, agents, x.getRequestHeaders()::getFirst)
+                        : () -> { ObjectNode e = McpServer.envelopeFor(req, store, only, refusal, extra, agents); return new McpServer.Answer(e, e == null ? 202 : 200); };
+                String watched = Hangup.ofRpc(req);
+                String caller = mcpCaller(x, patron, free);
+                // a client of a revision before 2026-07-28 cancels a call with a message of its own: the same caller's call under way stops; any
+                // other is left as it is. Under the revision of 2026-07-28 a hang-up is the cancel, and such a message does nothing (2026-12-05)
+                if (!modern && req.path("method").asText("").equals("notifications/cancelled") && (req.get("id") == null || req.get("id").isNull()))
+                    Hangup.cancel(caller, req.path("params").get("requestId"));
+                // a call with a progress token, from a client that accepts an event stream, is answered as one: its stages, then its response
+                JsonNode token = req.path("params").path("_meta").get("progressToken");
+                boolean stream = watched != null && token != null && (token.isTextual() || token.isIntegralNumber()) && acceptsStream(x);
+                McpServer.Answer a = watched == null ? call.call() : Hangup.watch(x, watched, stream ? token : null, caller, req.get("id"), call);   // a quick answer or a draft check stops when its caller hangs up (2026-12-05)
+                if (req.path("method").asText("").equals("tools/call") || req.path("method").asText("").equals("tasks/update")) jobs.pickUp();   // a run or a translation the tool filed (or an answer released) through a ledger of its own starts now, not at the workers' next look
+                ObjectNode env = a.envelope();
                 if (env == null) { x.sendResponseHeaders(202, -1); x.close(); return; }
+                if (vouching != null && !Hangup.headSent(x)) { String mark = AppSignIn.mark(env, free, patron); if (mark != null) x.getResponseHeaders().set(AppSignIn.MARK, mark); }   // for the account service alone, which never passes it on; never once the head is out (2026-12-05)
                 String gaveUp = notHolder;   // a tool that would write, refused because another process holds the library: 503, as over the other routes
-                reply(x, gaveUp != null && env.path("error").path("message").asText("").contains(gaveUp) ? 503 : 200, env);
+                reply(x, gaveUp != null && env.path("error").path("message").asText("").contains(gaveUp) ? 503 : a.status(), env);
                 return;
             }
             if (("/favicon.ico".equals(path) || "/favicon.png".equals(path)) && "GET".equals(method)) {
@@ -1264,7 +1310,8 @@ public final class LibrarianDaemon {
                 Hosted.call(store, name);   // a call of the machine's, in a library under an account service: refused whole
                 Route route = V1.get(name);
                 if (route == null) throw ProtocolError.notFound("route " + path);
-                out = route.apply(p, body);
+                String watched = Hangup.ofRoute(name);
+                out = watched == null ? route.apply(p, body) : Hangup.watch(x, watched, () -> route.apply(p, body));   // a quick answer or a draft check stops when its caller hangs up (2026-12-05)
                 jobs.pickUp();   // a job the call filed or released through a ledger of its own (a translation, a run, a merge) is taken up now, not at the workers' next look
             } else {
                 throw ProtocolError.notFound("route " + method + " " + path);
@@ -1349,7 +1396,7 @@ public final class LibrarianDaemon {
         String auth = x.getRequestHeaders().getFirst("Authorization");
         if (auth == null) { String c = Pages.cookie(x, Pages.COOKIE); if (c != null && !c.isBlank()) auth = "Bearer " + c; }   // a browser signed in on /login
         JsonNode claimed = body.get("patron");
-        // over /rpc the client's patron rides inside the JSON-RPC envelope, in params.arguments; read it from there
+        // over /rpc (and /mcp) the client's patron rides inside the JSON-RPC envelope, in params.arguments; read it from there
         // too, or the runtime it names is lost and the circulation log says "via http" (Wyrdsekai, 2026-09-08)
         if ((claimed == null || !claimed.isObject()) && body.path("params").path("arguments").path("patron").isObject()) {
             claimed = body.path("params").path("arguments").path("patron");
@@ -1464,8 +1511,49 @@ public final class LibrarianDaemon {
         return m;
     }
 
+    /**
+     * Who asks at an MCP address, as this daemon proved it, for the calls a cancel message may name: the library, and the patron's id (a key
+     * or a session's person, a reader's token, the account the service's statement names); for a caller with no account the address the
+     * service vouched for; for an anonymous caller the address it calls from.
+     */
+    String mcpCaller(HttpExchange x, Patrons.Patron patron, Vouching.Free free) { return mcpCaller(store.root(), patron, free, Proxy.client(x)); }
+
+    /** The same, from what it is made of: the library's folder, the patron, the free door's statement, the address the request came from. */
+    static String mcpCaller(Path library, Patrons.Patron patron, Vouching.Free free, InetAddress from) {
+        String who;
+        if (free != null) who = "free@" + free.address();
+        else if (patron == null || patron.anonymous()) who = "anonymous@" + (from == null ? "" : from.getHostAddress());
+        else who = patron.did();
+        return library.toAbsolutePath() + "|" + who;
+    }
+
+    /** Whether a request's client accepts an answer as an event stream. */
+    static boolean acceptsStream(HttpExchange x) {
+        for (String a : x.getRequestHeaders().getOrDefault("Accept", List.of())) if (a.toLowerCase(Locale.ROOT).contains("text/event-stream")) return true;
+        return false;
+    }
+
+    /** What a request a page of another site sent to an MCP address is told. */
+    static final String ORIGIN_REFUSED = "This request came from a page of another site (its Origin is not this library's own address), so it was not carried out.";
+
+    /** Whether a request names, in Origin, a site that is not this library's own address as the browser sees it ({@link OwnPage#own}). No Origin: no. */
+    static boolean foreignOrigin(HttpExchange x) {
+        String origin = x.getRequestHeaders().getFirst("Origin");
+        return origin != null && !origin.isBlank() && !OwnPage.own(origin, x);
+    }
+
+    /** The answer to such a request: a JSON-RPC error, as every answer at an MCP address is, under the 403 the specification gives. */
+    static ObjectNode originRefused() {
+        ObjectNode env = M.createObjectNode();
+        env.put("jsonrpc", "2.0");
+        env.putNull("id");
+        env.putObject("error").put("code", -32003).put("message", ORIGIN_REFUSED).putObject("data").put("code", "forbidden");
+        return env;
+    }
+
     private static void reply(HttpExchange x, int status, JsonNode body) throws IOException {
         byte[] bytes = Hosted.any() ? Hosted.shown(M.writeValueAsString(body)).getBytes(StandardCharsets.UTF_8) : M.writeValueAsBytes(body);   // a hosted library shows its people no path of the service's machine
+        if (Hangup.answered(x, status, body, bytes)) return;   // a quick answer or a draft check whose blanks went out: its answer after them, or none
         x.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         x.sendResponseHeaders(status, bytes.length);
         try (OutputStream os = x.getResponseBody()) { os.write(bytes); }

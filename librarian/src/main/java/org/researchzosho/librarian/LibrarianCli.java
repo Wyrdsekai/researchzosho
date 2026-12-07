@@ -13,7 +13,6 @@ import java.time.LocalDate;
 
 import org.researchzosho.drive.OpenRouterProviders;
 import org.researchzosho.drive.ContentJudge;
-import org.researchzosho.drive.PageGuard;
 import org.researchzosho.drive.DriveClient;
 import org.researchzosho.drive.Judge;
 
@@ -136,8 +135,8 @@ public final class LibrarianCli {
               db list · schema <name> · query <name> "<sql>" [--limit N] · remove <name> · drivers · driver install <kind>
                                            your databases: SQLite, PostgreSQL, MySQL or MariaDB in the box. SQL Server, MongoDB and DuckDB (also CSV and Parquet files) are fetched on request
               survey --from <report id> [--top 5] [--do "…"]   the repositories a report names, the first N cloned into the library and read; --do files a research question about each
-              remove <I-…|F-…> [--report-only | --claims-only] [--yes]
-                                           delete a report and its claims, only the report, only the claims, or one claim. retire keeps a claim but stops using it
+              remove <I-…|F-…|picture id> [--report-only | --claims-only] [--yes]
+                                           delete a report and its claims, only the report, only the claims, one claim, or one kept picture. retire keeps a claim but stops using it
               check <draft> [--verify]     your own draft or notes. Lists the claims to check, fetches its citations, saves its questions as open questions
               reading <bib|ris|csv|list> [--watch]
                                            a reading list. Every DOI and url is fetched into the library as a collection
@@ -851,9 +850,11 @@ public final class LibrarianCli {
                     System.err.println("[researchzosho-mcp] made a new library at " + store.root() + " (there was none; `researchzosho setup` names a model and a service)");
                 } else {
                     System.out.println("no library at " + store.root() + " — run `researchzosho init` to create one");
+                    if (verb.equals("status") && AccountService.on() && !AppSignIn.statusLine().isEmpty()) System.out.println("  " + AppSignIn.statusLine());   // a machine that serves accounts alone: whether apps sign in (2026-12-05)
                     return verb.equals("status") ? 0 : 1;
                 }
             }
+            finishCuts(store, verb);   // a program that may write the library finishes the removals that were cut first (2026-12-07)
             switch (verb) {
                 case "models" -> {
                     // the named models a run may use (add, remove, key, test, list), then which model to run on this card: measured, with the command that serves it
@@ -996,7 +997,10 @@ public final class LibrarianCli {
                             boolean off = e == null || e.isBlank() || e.equalsIgnoreCase("off") || e.equalsIgnoreCase("none");
                             ModelsAwake.Rest rest = off ? null : ModelsAwake.rest(e);   // asleep or starting: asked nothing, so it stays asleep
                             String at = rest == null ? "" : ModelsAwake.HH_MM.format(Instant.ofEpochMilli(rest.at()));
+                            // one a model server starts on demand and has stopped: asked what it runs, never for a vector, which would start it (2026-12-04)
+                            String behind = off || rest != null ? null : ProxyWake.said(ProxyWake.seen(e, Config.get("RESEARCHZOSHO_EMBED_MODEL", "embed")));
                             System.out.println("  embeddings server: " + (off ? "none (search is by words only)"
+                                    : behind != null ? e + " " + behind
                                     : rest != null && rest.asleep() ? e + " asleep: the library stopped it at " + at + " after " + rest.minutes() + (rest.minutes() == 1 ? " minute" : " minutes") + " without a search, and the next search starts it again"
                                     : rest != null && rest.starting() ? e + " starting: the library is starting it for a search"
                                     : rest != null && rest.stopped() ? e + " stopped: its container is not running, and the next search starts it"
@@ -2148,32 +2152,43 @@ public final class LibrarianCli {
     }
 
     /**
-     * The guard model in a sentence for `status`: the one the settings name, the one the library found by itself (beside the model, on
-     * this machine's card, on the helpers machine), off, or none and why when this machine's model server has none; "" when there is
-     * nothing to say.
+     * The library's guard model in a sentence for `status` ({@link GuardFound#account}): the one the settings name, the one the library
+     * found by itself (beside the model, on this machine's card, on the helpers machine), off, or none and why, when the why is this
+     * library's: this machine's model server's "no room" only when the library's model is that server (until 2026-12-04 it was said of a
+     * library whose model is on another machine). What this machine's own model server lacks may follow, worded as this machine's. ""
+     * when nothing is known.
      */
     static String guardStatus() {
         Chrome c = Chrome.now();
-        if (PageGuard.off()) return c.t("The guard model is off (page_guard_drive off), so the model checks every page alone.");
-        String[] set = PageGuard.seat();
-        if (set != null) return c.t("Pages are screened first by a guard model: the model {0} at {1}.", set[1], set[0]);
-        PageGuard found = PageGuard.configuredNow(Config.get("RESEARCHZOSHO_DRIVE"));   // a command: the looks that are due made now
-        if (found != null) {
-            String at = found.client().baseUrl();
-            return switch (found.where()) {
-                case GuardFound.ON_THIS_MACHINE -> c.t("Pages are screened first by the guard model on this machine's card, at {0}.", at);
-                case GuardFound.ON_HELPERS -> c.t("Pages are screened first by the guard model the helpers machine serves, at {0}.", at);
-                default -> c.t("Pages are screened first by the guard model beside the model, at {0}.", at);
+        GuardFound.Account a = GuardFound.account();   // a command: the looks that are due made now
+        switch (a.state()) {
+            case GuardFound.OFF: return c.t("The guard model is off (page_guard_drive off), so the model checks every page alone.");
+            case GuardFound.SET: return c.t("Pages are screened first by a guard model: the model {0} at {1}.", a.model(), a.at());
+            case GuardFound.FOUND: return switch (a.where()) {
+                case GuardFound.ON_THIS_MACHINE -> c.t("Pages are screened first by the guard model on this machine's card, at {0}.", a.at());
+                case GuardFound.ON_HELPERS -> c.t("Pages are screened first by the guard model the helpers machine serves, at {0}.", a.at());
+                default -> c.t("Pages are screened first by the guard model beside the model, at {0}.", a.at());
             };
+            default: break;
         }
-        try {
-            Map<String, String> m = ModelServer.guardState(ModelServer.dir());
-            return switch (m.getOrDefault("guard", "")) {
-                case "no-room" -> c.t("No guard model: the card has no room for it beside the model, so the model checks every page alone.");
-                case "taken-out" -> c.t("No guard model: it was tried beside the model on {0} and taken out again; researchzosho model status says why.", m.getOrDefault("guard_tried", "?"));
-                default -> "";
-            };
-        } catch (Exception e) { return ""; }
+        String none = switch (a.why()) {
+            case GuardFound.HALF -> c.t("No guard model: page_guard_drive names a server, but page_guard_model names no model on it, so the model checks every page alone.");
+            case GuardFound.NO_ROOM -> c.t("No guard model: the card has no room for it beside the model, so the model checks every page alone.");
+            case GuardFound.TAKEN_OUT -> c.t("No guard model: it was tried beside the model on {0} and taken out again; researchzosho model status says why.", a.tried());
+            case GuardFound.LISTS_NONE -> c.t("No guard model: the model server at {0} serves none, so the model checks every page alone.", a.server());
+            // a place that could serve one did not answer: what is known is that none is in use now, and no more
+            case GuardFound.NOT_KNOWN -> a.serverSilent() && a.helpersSilent()
+                    ? c.t("No guard model is in use now: the model server at {0} and the helpers machine at {1} do not answer, so whether either serves one is not known.", a.server(), a.helpers())
+                    : a.serverSilent() ? c.t("No guard model is in use now: the model server at {0} does not answer, so whether it serves one is not known.", a.server())
+                    : c.t("No guard model is in use now: the helpers machine at {0} does not answer, so whether it serves one is not known.", a.helpers());
+            default -> a.here().isEmpty() ? "" : c.t("No guard model, so the model checks every page alone.");
+        };
+        String here = switch (a.here()) {   // this machine's own model server, which could have held one: a second fact, about this machine
+            case GuardFound.NO_ROOM -> c.t("This machine's own model server has none: its card has no room for it beside its model.");
+            case GuardFound.TAKEN_OUT -> c.t("This machine's own model server has none: it was tried there on {0} and taken out again; researchzosho model status says why.", a.tried());
+            default -> "";
+        };
+        return here.isEmpty() ? none : none + " " + here;
     }
 
     /** The most `status` waits for its look at the embeddings server; the look's own bounds end it sooner (two seconds to connect, ten to answer). */
@@ -2206,6 +2221,11 @@ public final class LibrarianCli {
         long waiting = AccessRequests.pending(store);
         if (waiting > 0) System.out.println("  access requests waiting: " + waiting + "   (researchzosho reader requests)");
         System.out.println("  " + Share.statusLine());
+        System.out.println("  " + AgentTools.statusLine(ChatShown.address(store)));   // where an assistant connects, and what it is shown there (2026-12-05)
+        System.out.println("  " + ServedSkill.statusLine());   // and whether it is handed the skill with the connection (2026-12-05)
+        if (AccountService.on() && !AppSignIn.statusLine().isEmpty()) System.out.println("  " + AppSignIn.statusLine());   // and, with accounts on, whether its own app signs in (2026-12-05)
+        String agents = AgentTools.saidNow();
+        if (!agents.isEmpty()) System.out.println("  " + agents);
         String[] pageCheck = ContentJudge.ownPageSeat();   // the page check on a model server of its own: said, since it is not the research model
         if (pageCheck != null) System.out.println("  " + Chrome.now().t("The page check is asked of a model server of its own: the model {0} at {1}.", pageCheck[1], pageCheck[0]));
         String guardLine = guardStatus();   // the guard model that screens pages first: said, since it decides which questions the page check asks
@@ -2221,6 +2241,8 @@ public final class LibrarianCli {
         if (!night.isEmpty()) System.out.println("  " + night);
         IndexUpkeep.Standing ix = IndexUpkeep.standing(store);   // the search index brought to this version's shape (0.8.5): said while it is under way
         if (ix != null && ix.tells()) System.out.println("  " + ix.sentence(Chrome.now()));
+        String unfinished = IndexRewrites.unfinishedSaid(store);   // a removal begun and not finished, its program gone: and how it is finished (2026-12-07)
+        if (!unfinished.isEmpty()) System.out.println("  " + unfinished);
         for (String p : scan.problems()) System.out.println("  PROBLEM: " + p);
         for (String told : UncheckedPages.tell(store)) System.out.println("  " + told);   // pages saved before their check, and pages a later check removed
         if (drafts + stale > 0) System.out.println("  → `researchzosho inbox` has " + (drafts + stale) + " item(s) for you");
@@ -2621,12 +2643,19 @@ public final class LibrarianCli {
             System.out.print("  …"); System.out.flush();
             String reply;
             int before = current[0].size();
+            // the reply is printed the moment it is saved, with every line of the library's own; a picture under it is asked for after, and
+            // printed when it comes (2026-12-06: the terminal waited for that ask before it showed anything)
+            String[] printed = {null};
+            libH[0].whenSaved(saved -> { String shown = forTerminal(store, current[0], saved, before); System.out.print("\r   \r"); synchronized (System.out) { System.out.println(ChatIo.plain(shown)); } printed[0] = saved; });
             try { reply = libH[0].say(line, line); } catch (Exception e) { String away = Librarian.awayReply(e); reply = away.isEmpty() ? Chrome.now().t("(the model did not answer: {0})", e.getMessage()) : away; }
-            // the library's own addresses in it as a terminal opens them, and what it shows under the reply: the gallery and each picture by its full address
-            reply = ChatShown.forTerminal(reply, ChatShown.address(store));
-            for (ObjectNode m : current[0].repliesSince(before)) { String under = ChatShown.text(m.path("shown"), ChatShown.address(store), Chrome.now(), ChatShown.galleryIn(m.path("content").asText(""), m.path("shown"))); if (!under.isEmpty()) reply = reply + "\n\n" + under; }
-            System.out.print("\r   \r");
-            synchronized (System.out) { System.out.println(ChatIo.plain(reply)); }   // the model's words, with no control character a terminal would obey
+            finally { libH[0].whenSaved(null); }
+            if (printed[0] == null) {
+                String shown = forTerminal(store, current[0], reply, before);
+                System.out.print("\r   \r");
+                synchronized (System.out) { System.out.println(ChatIo.plain(shown)); }   // the model's words, with no control character a terminal would obey
+            } else if (reply.startsWith(printed[0]) && reply.length() > printed[0].length()) {
+                synchronized (System.out) { System.out.println(ChatIo.plain(ChatShown.forTerminal(reply.substring(printed[0].length()).strip(), ChatShown.address(store)))); }   // the picture, as it came
+            }
             for (String jobId : current[0].watched()) if (announced.add(jobId)) System.out.println("  " + Chrome.now().t("following {0}: this chat shows its stage and says when it is done. /runs shows it now", jobId));
         }
         lib = libH[0]; session = current[0];
@@ -2635,6 +2664,16 @@ public final class LibrarianCli {
         if (lib.waitingForAnswer()) { String left = lib.leaveUnanswered(); if (!left.isEmpty()) System.out.println(left); }
         System.out.println(Chrome.now().t("Session {0} is kept; researchzosho chat continues it.", session.id));
         return 0;
+    }
+
+    /**
+     * A reply as the terminal shows it: the library's own addresses in it as a terminal opens them, and what the library shows under the
+     * replies saved since {@code before}: the gallery and each picture by its full address.
+     */
+    static String forTerminal(LibraryStore store, Librarian.Session session, String reply, int before) {
+        String out = ChatShown.forTerminal(reply, ChatShown.address(store));
+        for (ObjectNode m : session.repliesSince(before)) { String under = ChatShown.text(m.path("shown"), ChatShown.address(store), Chrome.now(), ChatShown.galleryIn(m.path("content").asText(""), m.path("shown"))); if (!under.isEmpty()) out = out + "\n\n" + under; }
+        return out;
     }
 
     /**
@@ -3688,9 +3727,9 @@ public final class LibrarianCli {
         return done > 0 ? 0 : 1;
     }
 
-    /** researchzosho remove <id> [--report-only | --claims-only] [--yes]: a report or a claim out of the library for good, after showing the plan. */
+    /** researchzosho remove <id> [--report-only | --claims-only] [--yes]: a report, a claim or a kept picture out of the library for good, after showing the plan. */
     static int remove(LibraryStore store, String[] args) throws Exception {
-        if (args.length < 3) { System.err.println("usage: researchzosho remove <I-…|F-…> [--report-only | --claims-only] [--yes]"); return 2; }
+        if (args.length < 3) { System.err.println("usage: researchzosho remove <I-…|F-…|a kept picture's id or /images/ address|a collection's picture as /images/collections/<job>/<file>> [--report-only | --claims-only] [--yes]"); return 2; }
         var a = new ObjectMapper().createObjectNode();
         a.put("id", args[2]);
         boolean yes = false;
@@ -3707,18 +3746,47 @@ public final class LibrarianCli {
         ObjectNode plan;
         try { plan = p.remove(a.deepCopy().put("dry", true)); } catch (ProtocolError e) { System.err.println(e.getMessage()); return 1; }
         System.out.println(plan.path("plan").asText());
-        if (plan.path("claims_go").size() == 0 && !plan.path("report_goes").asBoolean()) { System.out.println("Nothing to delete."); return 0; }
+        boolean picture = plan.has("picture");   // a kept picture always goes: deleted, or replaced by the "Image removed" tile where something shows it
+        if (plan.path("claims_go").size() == 0 && !plan.path("report_goes").asBoolean() && !picture) { System.out.println("Nothing to delete."); return 0; }
         if (!yes) {
-            System.out.print("Delete these? This cannot be undone. [y/N] ");
+            // a picture is asked about as what will be done to it: replaced by the "Image removed" picture, or deleted
+            System.out.print(!picture ? "Delete these? This cannot be undone. [y/N] "
+                    : plan.path("replaced").asBoolean(false) ? "Replace this picture with an \"Image removed\" picture? This cannot be undone. [y/N] " : "Delete this picture? This cannot be undone. [y/N] ");
             String line = System.console() != null ? System.console().readLine() : new BufferedReader(new InputStreamReader(System.in)).readLine();
-            if (line == null || !line.strip().toLowerCase(Locale.ROOT).startsWith("y")) { System.out.println("Nothing was deleted."); return 0; }
+            if (line == null || !line.strip().toLowerCase(Locale.ROOT).startsWith("y")) { System.out.println(picture ? "Nothing was done." : "Nothing was deleted."); return 0; }
         }
         ObjectNode r;
         try { r = p.remove(a); } catch (ProtocolError e) { System.err.println(e.getMessage()); return 1; }
-        for (var x : r.path("removed")) System.out.println("  deleted " + x.asText());
+        boolean replaced = r.path("replaced").asBoolean(false);   // what was done, which the look again may have made a replacement
+        for (var x : r.path("removed")) System.out.println((replaced ? "  replaced " : "  deleted ") + x.asText());
         System.out.println(r.path("summary").asText());
-        return 0;
+        if (Removal.WORDS_BEING_REWRITTEN.equals(r.path("index_words").asText())) {
+            // this program wrote the record and runs the rewrite: it waits for it, and says so; Ctrl-C leaves the record for the service or the next removal
+            System.out.println("Waiting while its words are written out of the search index's files. Ctrl-C leaves that to the library's service or the next removal.");
+            String left = IndexRewrites.awaitIdle(store, AWAIT_REWRITE_MS);   // ten minutes at most; then it is left to the service, and this ends with 0
+            System.out.println(left.isEmpty() ? "Its words are out of the search index's files now."
+                    : "Its words are not out of the search index's files yet (" + left + "); the library's service does it when it next starts, or the next removal does.");
+        }
+        return r.path("finished").asBoolean(true) ? 0 : 1;   // a part not removed, or nothing deleted: the same command finishes it; a rewrite still owed is 0: the picture is removed
     }
+
+    /** The commands that only read the library: they finish no removal that was cut, and status says one is owed. */
+    static final Set<String> READS_ONLY = Set.of("status", "search", "get", "read", "probe", "changes", "help");
+
+    /**
+     * At the start of a command that may write the library (2026-12-07, the seventh review): the removals of kept pictures that were begun
+     * and not finished, their program gone, finished first as replacements, each said in a line on the error output (a command's own
+     * output stays its own). {@code mcp} begins it in the background, so the MCP server answers at once; {@code serve}'s start does it
+     * as the service does.
+     */
+    static void finishCuts(LibraryStore store, String verb) {
+        if (READS_ONLY.contains(verb) || verb.equals("serve") || !Files.isDirectory(store.root())) return;
+        if (verb.equals("mcp")) { IndexRewrites.resume(store); return; }
+        for (String said : IndexRewrites.finishCutsNow(store)) System.err.println(said);
+    }
+
+    /** How long the command line waits for a removed picture's words to be written out of the index's files: ten minutes. */
+    static volatile long AWAIT_REWRITE_MS = 10 * 60 * 1000L;
 
     /** researchzosho db …: the databases the owner gives the library read-only access to. */
     static int db(LibraryStore store, String[] args) throws Exception {

@@ -421,6 +421,38 @@ MCP and the API read no file: a value written as `--file …` is refused there. 
 with its last three characters when it is at least 12 characters long. The settings file the program makes is readable only by
 you; a settings file that was already there keeps its permissions.
 
+### An assistant signed in to an account service
+
+On a service with several accounts, an assistant's own app can sign in by itself ([ACCOUNTS.md](docs/ACCOUNTS.md), "Signing in from
+an assistant"). What its sign-in can and cannot do:
+
+- It opens one library, the one its person chose, and reads it or reads and writes it as they chose. It never does more than its
+  person may do at that moment: taken out of the library, their connection to it ends; their account suspended, it is refused.
+  It never lets anyone into the library or out of it, and never makes or revokes a key: those are the person's own, on their
+  account page. Changing the password ends every connection.
+- It works only at the address it was approved for, `/mcp` or `/rpc`. At a `/v1` route, on a page, at the other address, or at
+  another service, it opens nothing.
+- It cannot be used with no person's yes. The person approves it on the service's own page, in their own browser, after signing
+  in or showing it is them in the last five minutes. That page cannot be shown inside another site's page, and a form sent to it
+  from another site, a second time, or from a browser that is not signed in is refused.
+- The page names the site the app sends the person back to, which the app cannot choose for itself: it must be one the app gave
+  beforehand. A request that names any other address is answered with a page and never sent there.
+- The one-time code the app gets is good for a minute, once, for that app, that address and the secret the app began with. Used a
+  second time, what the first use made is ended. A renewal is good once: shown again, it ends the whole connection, since it was
+  copied.
+- A sign-in that is no good, has run out or was ended is answered 401 and never treated as a caller with no account.
+- The service keeps only hashes of what an app holds, and none of it reaches a log, the audit log, or a library: a library is
+  told who is asking in the service's own signed statement, as for a key.
+- To read an app's published description, the service checks every address the description's host name has, before it asks:
+  each must be on the open internet, never this machine, a private network or the cloud's metadata address. It asks over https, at
+  port 443 only, follows no redirect, reads at most 5 KB in 5 seconds, and the server must show a certificate for that very name.
+  What this leaves: the program's web client looks the name up again when it connects, and if the name's addresses change between
+  the check and the connection, the service may open a connection to the new address. It can never read an answer from there,
+  since no server there holds a certificate for that name. Each description the service has not got counts against the asking
+  address's limit on new apps.
+
+Not covered: what the assistant does with the library's answers once it has them, and the assistant's own security.
+
 ### The places your library avoids
 
 Unless you say otherwise: China with Hong Kong and Macau, Cuba, Iran, North Korea, Russia and Venezuela. These are the

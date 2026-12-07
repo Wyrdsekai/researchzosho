@@ -216,16 +216,17 @@ public final class Verify {
         for (Statement s : d.statements()) for (int n : s.sources()) for (Source src : d.sources()) if (src.n() == n && web(src.url())) pages.add(src.url());
         if (pages.size() > MOST_PAGES) throw ProtocolError.invalidArgs("A draft is checked against up to " + MOST_PAGES + " pages at a time; this one cites " + pages.size() + ". Send it in parts.");
         int asked = QuickAnswer.askedSeconds(args, "the check", "verify.seconds");
-        String named = args.path("model").asText("").strip();
-        ModelEntries.Entry entry = QuickAnswer.entryFor(store, named);
+        Vouching.Free free = Vouching.free();   // a caller with no account: the service's own model, and at most its own seconds (0.8.7)
+        ModelEntries.Entry entry = free != null ? QuickAnswer.freeEntry(args, free) : QuickAnswer.entryFor(store, args.path("model").asText("").strip());
         Limits configured = limitsFor.apply(entry);
-        Limits own = asked > 0 ? configured.withCeiling(asked * 1000L) : configured;   // the call's own seconds, else the library's
+        Limits own = asked > 0 && (free == null || asked * 1000L <= configured.ceilingMs()) ? configured.withCeiling(asked * 1000L) : configured;   // the call's own seconds, else the library's
         return Metered.run(store, patron, entry, SpendPurse.VERIFY, "checked", said -> refusedResult(d, said), mostMs -> {
-            Limits limits = own.within(mostMs);   // under an account service, never longer than one job may run there
+            Limits limits = own.within(mostMs);   // under an account service, never longer than the minutes the service gave its use (a plug-in's; the built-in caps give none)
             Parts parts = partsFor.of(entry, limits);
             long startedAt = parts.clock().getAsLong();
             CompletableFuture<Void> ceiling = parts.timer().after("ceiling", limits.ceilingMs());
             Run run = new Run(parts, limits);
+            Hangup.begun();   // nothing from here refuses the check with a status of its own: a program waiting over HTTP is written blanks, and its hanging up stops it (2026-12-05)
             try { return run.go(d, ceiling, startedAt); }
             finally { run.end(); }
         });
@@ -235,7 +236,10 @@ public final class Verify {
     static ObjectNode refusedResult(Draft d, String said) {
         List<ClaimCheck.Verdict> verdicts = new ArrayList<>();
         for (Statement s : d.statements()) verdicts.add(s.sources().isEmpty() ? ClaimCheck.Verdict.of(ClaimCheck.UNCITED, s.uncited()) : ClaimCheck.Verdict.of(ClaimCheck.NOT_CHECKED, "nothing was started"));
-        ObjectNode r = assemble(d, verdicts, Map.of(), Map.of());
+        // no page was fetched because nothing was started: said of every source, where "no statement cites it" was said of them all until 2026-12-05
+        Map<Integer, String> notRead = new LinkedHashMap<>();
+        for (Source src : d.sources()) notRead.put(src.n(), "nothing was started");
+        ObjectNode r = assemble(d, verdicts, Map.of(), notRead);
         ObjectNode spent = r.putObject("spent"); spent.put("usd", 0.0); spent.put("pages", 0); spent.put("model_calls", 0); spent.put("tokens_in", 0); spent.put("tokens_out", 0);
         ObjectNode took = r.putObject("took_ms"); for (String k : List.of("total", "read", "page_check", "check")) took.put(k, 0);
         r.put("said", said);
@@ -295,6 +299,7 @@ public final class Verify {
 
             // read: the pages cited, web addresses only, side by side; one address once, whatever numbers it has
             long r0 = now();
+            CallProgress.stage(0, 3, CallProgress.VERIFY[0]);   // a caller that asked to be told hears each stage as it begins (2026-12-05)
             Map<String, CompletableFuture<QuickAnswer.Page>> fetching = new LinkedHashMap<>();
             for (int n : cited) {
                 String u = url.get(n);
@@ -302,6 +307,7 @@ public final class Verify {
                 fetching.computeIfAbsent(u, k -> { fetches.incrementAndGet(); return async(() -> parts.reader().read(k)); });
             }
             waitFor(CompletableFuture.allOf(fetching.values().stream().map(QuickAnswer::quiet).toArray(CompletableFuture[]::new)), parts.timer().after("read", lim.readMs()));
+            stopHere();   // a stop of whoever waits on the check ends it after the stage it is in, with nothing more started (2026-12-04)
             Map<String, QuickAnswer.Page> pages = new LinkedHashMap<>();
             Map<String, String> why = new LinkedHashMap<>();
             for (Map.Entry<String, CompletableFuture<QuickAnswer.Page>> e : fetching.entrySet()) {
@@ -317,6 +323,7 @@ public final class Verify {
 
             // the page check: of each page, the passages that bear on the statements citing it, which are what those statements are read against
             long p0 = now();
+            CallProgress.stage(1, 3, CallProgress.VERIFY[1]);
             Map<String, CompletableFuture<String>> checking = new LinkedHashMap<>();
             Map<String, QuickAnswer.Page> kept = new LinkedHashMap<>();
             for (Map.Entry<String, QuickAnswer.Page> e : pages.entrySet()) {
@@ -329,6 +336,7 @@ public final class Verify {
                 checking.put(e.getKey(), async(() -> parts.check().leftOut(k)));
             }
             waitFor(CompletableFuture.allOf(checking.values().stream().map(QuickAnswer::quiet).toArray(CompletableFuture[]::new)), parts.timer().after("page_check", lim.pageCheckMs()));
+            stopHere();
             Map<String, QuickAnswer.Page> passed = new LinkedHashMap<>();
             for (Map.Entry<String, QuickAnswer.Page> e : kept.entrySet()) {
                 CompletableFuture<String> f = checking.get(e.getKey());
@@ -348,6 +356,7 @@ public final class Verify {
 
             // the check: each statement against the pages it cites that were read, side by side
             long c0 = now();
+            CallProgress.stage(2, 3, CallProgress.VERIFY[2]);
             List<CompletableFuture<ClaimCheck.Verdict>> fs = new ArrayList<>();
             for (Statement s : d.statements()) {
                 if (s.sources().isEmpty()) { fs.add(CompletableFuture.completedFuture(ClaimCheck.Verdict.of(ClaimCheck.UNCITED, s.uncited()))); continue; }
@@ -361,6 +370,7 @@ public final class Verify {
                 fs.add(async(() -> ClaimCheck.check(s.claim(), sources, drive, this::mayGoOn)));
             }
             waitFor(CompletableFuture.allOf(fs.stream().map(QuickAnswer::quiet).toArray(CompletableFuture[]::new)), null);
+            stopHere();
             // what is done at this moment is the result: a check that ends after it is not waited for
             List<ClaimCheck.Verdict> verdicts = new ArrayList<>();
             for (CompletableFuture<ClaimCheck.Verdict> f : fs) {

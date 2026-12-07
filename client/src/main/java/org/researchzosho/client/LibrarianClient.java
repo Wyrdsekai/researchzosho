@@ -15,6 +15,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 /**
@@ -26,6 +31,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   var lib = new LibrarianClient(URI.create("http://127.0.0.1:4649"), token);
  *   JsonNode pkg = lib.ask("How do subtitlers handle keigo?", 6);
  *   if (pkg.get("holds_nothing").asBoolean()) …
+ *
+ *   // a checked answer from the web in seconds, and a draft checked against the pages it cites
+ *   JsonNode q = lib.quick("When was the Brooklyn Bridge opened?");
+ *   System.out.println(q.get("answer").asText());
+ *   JsonNode v = lib.verify("The bridge opened in 1883 [1].", List.of("https://encyclopedia.example/brooklyn-bridge"));
+ *   for (JsonNode c : v.get("claims")) System.out.println(c.get("check").asText() + ": " + c.get("text").asText());
  * </pre>
  */
 public final class LibrarianClient {
@@ -276,6 +287,144 @@ public final class LibrarianClient {
         return post("translate", a);
     }
 
+    // ---- the two calls an agent waits on: a quick answer and a draft check (0.8.7) ----
+
+    /** The most seconds a quick answer or a draft check may ask for: the protocol takes 5 to 300. */
+    static final int MOST_SECONDS = 300;
+    /** How much longer than a quick answer's or a draft check's own seconds the client waits for its answer: a minute. */
+    static final Duration BEYOND = Duration.ofMinutes(1);
+    /** The same for this client; a test shortens it. */
+    volatile Duration beyond = BEYOND;
+
+    static final String STOPPED = "Stopped: the connection was closed, which stops the call at the library.";
+    static final String BROKE_OFF = "The library's answer broke off before it was complete: the call failed after it had begun. Ask again.";
+    static final String BLANK = "The library sent no answer, only blanks: the call failed after it had begun. Ask again.";
+
+    /** A quick answer with the library's own number of pages, ceiling and model: {@link #quick(String, int, int, String, List, String)}. */
+    public JsonNode quick(String question) { return quick(question, 0, 0, null, null, null); }
+
+    /** A quick answer reading {@code sources} pages (1 to 8; 0 for the library's own, 5) within {@code seconds} (5 to 300; 0 for the library's own). */
+    public JsonNode quick(String question, int sources, int seconds) { return quick(question, sources, seconds, null, null, null); }
+
+    /**
+     * A quick answer from the web, checked ({@code library_quick}): up to three searches, up to {@code sources} pages read, and a short answer
+     * whose every statement was read against the page it cites. Nothing is kept on the shelves. Returns the library's JSON, whose shape is
+     * published as a JSON Schema ({@code schemas/library_quick.json} beside {@code LIBRARY_PROTOCOL.md}): {@code answer} holds only the
+     * statements that stood, {@code claims} every statement with its {@code check}, {@code sources} the pages read, {@code deeper} the
+     * research run to file when the answer is thin, and {@code said}, when present, why nothing was answered.
+     *
+     * <p><b>Waiting.</b> The call answers within its own ceiling: {@code seconds} when given, else the library's (50 seconds on a hosted
+     * model and 90 on any other, unless the library's keeper set another). While it works the library writes a space every two seconds, so
+     * this client's own timeout (60 seconds unless given to the constructor) is not used for it. Instead the client waits at most the call's
+     * {@code seconds} and one minute more, or 300 seconds (the most a call may ask for) and one minute more when {@code seconds} is 0,
+     * counted from the moment it sends the call. When that time has passed it closes the connection, which stops the call at the library,
+     * and throws {@link LibraryException} with the code {@code unavailable}, status 0 and a sentence that says so.
+     *
+     * <p><b>Stopping.</b> Interrupt the thread that waits on the call ({@code Future.cancel(true)} of an executor's task does): the client
+     * closes the connection, which stops the call at the library within seconds (nothing more is searched, fetched or asked of the model, and
+     * what it had spent goes on the library's ledger as stopped), and throws {@link LibraryException} with the code {@code stopped} and status
+     * 0. The thread's interrupt stays set.
+     *
+     * <p><b>Errors.</b> A refusal is a {@link LibraryException} with the library's code, its HTTP status and its data in
+     * {@link LibraryException#error}, as for every call: {@code invalid_args} for an argument out of range (the client sends what it is
+     * given and the library refuses it); {@code forbidden}, with {@code sign_in} where a caller with no account signs in; {@code rate_limited}
+     * (429), with {@code retry_after}, the seconds to wait; {@code confirm} (422), with the help to show the person. An answer that breaks off
+     * after it has begun, or that holds nothing but blanks, is a call that failed in the library or on the way: {@code unavailable}, with the
+     * status that came (200) and a sentence that says so.
+     *
+     * @param question the question, as one would ask a search engine or a librarian
+     * @param sources  the pages to read, 1 to 8; 0 for the library's own (5)
+     * @param seconds  the most seconds the answer may take, 5 to 300; 0 for the library's own
+     * @param model    the name of one of the library's models, or "auto" for best judgement; null for the library's own
+     * @param allow    "self-harm" only when the person said yes after being shown the help the error {@code confirm} gave; null for none
+     * @param locale   a language tag such as "es-MX", for that help; null for none
+     */
+    public JsonNode quick(String question, int sources, int seconds, String model, List<String> allow, String locale) {
+        ObjectNode a = obj().put("question", question);
+        if (sources != 0) a.put("sources", sources);
+        if (seconds != 0) a.put("seconds", seconds);
+        if (model != null && !model.isBlank()) a.put("model", model.strip());
+        if (allow != null && !allow.isEmpty()) { ArrayNode al = a.putArray("allow"); for (String s : allow) al.add(s); }
+        if (locale != null && !locale.isBlank()) a.put("locale", locale.strip());
+        return waited("quick", a, seconds);
+    }
+
+    /** A draft checked against the pages it cites, its sources in a source list at its end: {@link #verify(String, List, int, String)}. */
+    public JsonNode verify(String text) { return verify(text, null, 0, null); }
+
+    /** A draft checked against the pages its {@code [n]} refer to: {@code sources} numbered from 1 in their order. */
+    public JsonNode verify(String text, List<?> sources) { return verify(text, sources, 0, null); }
+
+    /**
+     * A draft checked against the pages it cites ({@code library_verify}): each statement read against the text of the page it cites, by the
+     * same check as a quick answer's. Nothing is searched and nothing is kept on the shelves. Returns the library's JSON, whose shape is
+     * published as a JSON Schema ({@code schemas/library_verify.json} beside {@code LIBRARY_PROTOCOL.md}): {@code claims} every statement
+     * with its {@code check} and, for a supported one, {@code quote}, the passage of its page that shows it; {@code sources} each page with
+     * whether it was read and why not; {@code said}, when present, why nothing was checked.
+     *
+     * <p>Waiting, stopping and errors are as for {@link #quick(String, int, int, String, List, String)}: the client waits at most the call's
+     * {@code seconds} and one minute more (300 seconds and one minute more when {@code seconds} is 0), then closes the connection; an
+     * interrupt of the waiting thread closes it at once; either way the library stops the check.
+     *
+     * @param text    the draft, with its citations as written: [n] numbers, a source list at its end, an address in round brackets, a markdown link
+     * @param sources the addresses its [n] refer to, numbered from 1 in their order (strings), or objects {n, url} (maps); null for the draft's own list
+     * @param seconds the most seconds the check may take, 5 to 300; 0 for the library's own
+     * @param model   the name of one of the library's models, or "auto"; null for the library's own
+     */
+    public JsonNode verify(String text, List<?> sources, int seconds, String model) {
+        ObjectNode a = obj().put("text", text);
+        if (sources != null && !sources.isEmpty()) { ArrayNode s = a.putArray("sources"); for (Object src : sources) s.add(M.valueToTree(src)); }
+        if (seconds != 0) a.put("seconds", seconds);
+        if (model != null && !model.isBlank()) a.put("model", model.strip());
+        return waited("verify", a, seconds);
+    }
+
+    /**
+     * A call that answers within its own {@code seconds} (0: the most a call may ask for), after spaces the library writes while it works:
+     * waited for that long and {@link #beyond} more, from the moment it is sent, whatever this client's timeout. At that time, and when the
+     * waiting thread is interrupted, the exchange is cancelled, which closes its connection: the library stops the call at its next space.
+     */
+    private JsonNode waited(String route, ObjectNode args, int seconds) {
+        Duration within = Duration.ofSeconds(seconds > 0 ? seconds : MOST_SECONDS).plus(beyond);
+        args.putObject("patron").put("runtime", runtime);   // the did comes from the token, never asserted here
+        HttpRequest.Builder b;
+        try {
+            b = HttpRequest.newBuilder(URI.create(base + "/v1/" + route)).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(M.writeValueAsString(args)));
+        } catch (IOException e) {
+            throw new LibraryException("unavailable", 0, "The request could not be encoded: " + e.getMessage());
+        }
+        if (token != null && !token.isBlank()) b.header("Authorization", "Bearer " + token);
+        AtomicInteger head = new AtomicInteger();   // the status, once the head of the answer has come
+        CompletableFuture<HttpResponse<String>> f = http.sendAsync(b.build(), info -> { head.set(info.statusCode()); return HttpResponse.BodySubscribers.ofString(StandardCharsets.UTF_8); });
+        HttpResponse<String> res;
+        try {
+            res = f.get(within.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            f.cancel(true);   // closes the connection
+            throw new LibraryException("unavailable", 0, waitedSaid(seconds, beyond));
+        } catch (InterruptedException e) {
+            f.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new LibraryException("stopped", 0, STOPPED);
+        } catch (ExecutionException e) {
+            // the JDK's own words ("chunked transfer encoding, state: …") stay in the cause, for whoever reads a stack trace
+            Throwable c = e.getCause() == null ? e : e.getCause();
+            LibraryException failed = head.get() > 0 ? new LibraryException("unavailable", head.get(), BROKE_OFF)   // the answer had begun and did not end
+                    : new LibraryException("unavailable", 0, "The library at " + base + " did not answer: nothing answers there, or the connection closed before an answer came.");
+            failed.initCause(c);
+            throw failed;
+        }
+        return answer(res);
+    }
+
+    /** What is said when a call's time and {@code beyond} more have passed with no answer: how long that was, and what closing the connection does. */
+    static String waitedSaid(int seconds, Duration beyond) {
+        long within = (seconds > 0 ? seconds : MOST_SECONDS) + beyond.toSeconds();
+        return "No answer came within " + within + " seconds (" + (seconds > 0 ? "the call's " + seconds + " seconds" : "the " + MOST_SECONDS + " seconds a call may take at most")
+                + " and " + beyond.toSeconds() + " more), so the connection was closed, which stops the call at the library.";
+    }
+
     // ---- plumbing ----
 
     private static ObjectNode obj() { return M.createObjectNode(); }
@@ -308,6 +457,11 @@ public final class LibrarianClient {
             Thread.currentThread().interrupt();
             throw new LibraryException("unavailable", 0, "Interrupted while waiting for " + base);
         }
+        return answer(res);
+    }
+
+    /** The library's answer: its JSON; a refusal as its code, status and data; anything else as a {@link LibraryException} that says what came. */
+    private static JsonNode answer(HttpResponse<String> res) {
         JsonNode body;
         try { body = M.readTree(res.body()); }
         catch (IOException e) { throw new LibraryException("unavailable", res.statusCode(), "The Librarian answered with something that is not JSON."); }
@@ -316,6 +470,7 @@ public final class LibrarianClient {
             throw new LibraryException(err.path("code").asText("unavailable"), res.statusCode(),
                     err.path("message").asText("HTTP " + res.statusCode()), err);
         }
+        if (body == null || body.isMissingNode()) throw new LibraryException("unavailable", res.statusCode(), BLANK);   // nothing, or blanks alone: a call that failed after its head went out
         return body;
     }
 }

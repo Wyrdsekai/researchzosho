@@ -126,6 +126,7 @@ org.researchzosho.librarian.RecoverWaitTest
 org.researchzosho.librarian.RelaysPeerTest
 org.researchzosho.librarian.RemoteRequestTest
 org.researchzosho.librarian.RemovalTakesAllTest
+org.researchzosho.librarian.RemovePictureGatesTest
 org.researchzosho.librarian.ReportOptionsTest
 org.researchzosho.librarian.ReposTest
 org.researchzosho.librarian.ResearchSettingsTest

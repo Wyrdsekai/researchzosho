@@ -70,6 +70,8 @@ final class HelpersCli {
         if ("off".equals(Helpers.explicitBase())) b.append("\nNo machine is asked for its helpers (helpers off).");
         for (Helper h : Helper.values()) {
             if (h == Helper.COMIC) { b.append("\n  ").append(h.said).append(": ").append(ComicHelper.statusLine()); continue; }   // its own line: where it is served, else how it stands set up here
+            String guard = h == Helper.GUARD ? guardSaid(GuardFound.account()) : null;   // the library's guard, when it is not the helpers': where it is, or none and why
+            if (guard != null) { b.append("\n  ").append(h.said).append(": ").append(guard); continue; }
             String at = Helpers.address(h), line;
             boolean scorer = h == Helper.LABSE || h == Helper.METRICX;
             if (scorer ? TranslationScores.off(h) : Helpers.off(h)) line = "off (" + (scorer ? TranslationScores.offSaid(h) : h.setting + "=off") + ")";   // the scorers also by RESEARCHZOSHO_SCORERS=off
@@ -80,17 +82,46 @@ final class HelpersCli {
                 if (base != null && at.equals(base + "/" + h.path)) { var serves = Helpers.SERVES.apply(base); front = serves == null ? "" : serves.getOrDefault(h.path, ""); }
                 // not loaded there now, and why (a container stopped while unused, which the next request starts; a helper with no room
                 // on its card): said as the front says it, and the helper is not asked, which would start a stopped container
-                if (front.startsWith("not loaded")) line = "at " + at + ", which has it " + front;
+                // an embeddings server a model server starts on demand: what that server runs, asked without starting it; its own health
+                // page says only that the model server answers (2026-12-04)
+                String behind = h == Helper.EMBED && front.isEmpty() ? ProxyWake.said(ProxyWake.seen(at, Config.get("RESEARCHZOSHO_EMBED_MODEL", "embed"))) : null;
+                if (behind != null) line = "at " + at + ", " + behind;
+                else if (front.startsWith("not loaded")) line = "at " + at + ", which has it " + front;
                 else {
-                    String hl = Helpers.health(h, at);
+                    String hl = Helpers.health(h, at);   // a look: no use of it, and nothing started (Helpers.LOOK_MARK)
+                    // silent to the look though the front listed it served: stopped since that list was read, as the front says now
+                    String now = hl == null && !front.isEmpty() ? Helpers.frontSays(at) : null;
                     if (hl != null && !front.isBlank() && !front.equals("answering")) hl = front;
-                    line = hl == null ? "at " + at + ", which does not answer now" : "at " + at + " (" + (hl.isBlank() ? "answering" : hl) + ")";
+                    line = now != null && now.startsWith("not loaded") ? "at " + at + ", which has it " + now
+                            : hl == null ? "at " + at + ", which does not answer now" : "at " + at + " (" + (hl.isBlank() ? "answering" : hl) + ")";
                 }
             }
             else line = Helpers.localAllowed() ? "on this machine" : "not run here, and no address names it";
             b.append("\n  ").append(h.said).append(": ").append(line);
         }
         return b.toString();
+    }
+
+    /**
+     * The guard's line ({@link GuardFound#account}): where the library's guard is when the helpers machine does not serve it ("on this
+     * machine", "beside the model at …"), none and why as `status` says it; null when it is said as every helper is (off, named by its
+     * settings, served by the helpers machine, with what that machine says). Until 2026-12-04 it was said as every helper in every case:
+     * "not run here, and no address names it" of a library whose guard sat beside its model on another machine, and an address for a
+     * helpers machine that did not answer, while `status` said that machine served the guard.
+     */
+    static String guardSaid(GuardFound.Account a) {
+        return switch (a.state()) {
+            case GuardFound.FOUND -> a.where().equals(GuardFound.ON_HELPERS) ? null : a.thisMachines() ? "on this machine" : "beside the model at " + a.at();
+            case GuardFound.NONE -> switch (a.why()) {
+                case GuardFound.HALF -> "none: page_guard_drive names a server, but page_guard_model names no model on it";
+                case GuardFound.NO_ROOM -> "none: the card has no room for it beside the model";
+                case GuardFound.TAKEN_OUT -> "none: it was tried beside the model on " + a.tried() + " and taken out again (researchzosho model status says why)";
+                case GuardFound.LISTS_NONE -> "none: the model server at " + a.server() + " serves none";
+                case GuardFound.NOT_KNOWN -> "none in use now: " + a.silentSaid();
+                default -> "none";
+            };
+            default -> null;
+        };
     }
 
     /** The one line said where a helpers server on the model's machine needs this library's secret, with the line that sets it. */

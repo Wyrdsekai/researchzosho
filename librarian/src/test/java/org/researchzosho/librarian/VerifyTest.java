@@ -93,7 +93,9 @@ class VerifyTest {
         ObjectNode a = M.createObjectNode();
         a.put("text", text);
         if (sources.length > 0) { var s = a.putArray("sources"); for (String u : sources) s.add(u); }
-        return new LibraryProtocol(store).verify(a, new Patrons.Patron("did:key:zTester", "A tester", "test"), (e, l) -> parts);
+        JsonNode r = new LibraryProtocol(store).verify(a, new Patrons.Patron("did:key:zTester", "A tester", "test"), (e, l) -> parts);
+        ResultShapesTest.conforms(ResultShapesTest.VERIFY, r);   // every result of these scenes keeps to the published shape (2026-12-05)
+        return r;
     }
 
     static JsonNode claim(JsonNode r, String startsWith) {
@@ -258,7 +260,9 @@ class VerifyTest {
         ObjectNode a = M.createObjectNode();
         a.put("text", "The Brooklyn Bridge opened on May 24, 1883 [1].\n\n[1] " + BRIDGE);
         if (seconds != null) { if (seconds.matches("\\d+")) a.put("seconds", Integer.parseInt(seconds)); else a.put("seconds", seconds); }
-        return new LibraryProtocol(store).verify(a, new Patrons.Patron("did:key:zTester", "A tester", "test"), (e, l) -> { ceilings.add(l.ceilingMs()); return parts(pages); });
+        JsonNode r = new LibraryProtocol(store).verify(a, new Patrons.Patron("did:key:zTester", "A tester", "test"), (e, l) -> { ceilings.add(l.ceilingMs()); return parts(pages); });
+        ResultShapesTest.conforms(ResultShapesTest.VERIFY, r);
+        return r;
     }
 
     @Test
@@ -340,6 +344,7 @@ class VerifyTest {
                 + "It was painted green in 1900 [2].\n\n[1] " + BRIDGE + "\n[2] https://gone.example/page");
         a.put("model", "priced");
         JsonNode r = new LibraryProtocol(store).verify(a, new Patrons.Patron("did:key:zTester", "A tester", "test"), (e, l) -> parts(pages));
+        ResultShapesTest.conforms(ResultShapesTest.VERIFY, r);
         Map<String, String> after = QuickAnswerTest.files(store.root());
         Set<String> changed = new TreeSet<>();
         for (String k : after.keySet()) if (!after.get(k).equals(before.get(k))) changed.add(k);

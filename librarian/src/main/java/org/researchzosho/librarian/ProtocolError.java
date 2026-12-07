@@ -45,6 +45,10 @@ public final class ProtocolError extends RuntimeException {
     public static ProtocolError forbidden(String message) {
         return new ProtocolError("forbidden", -32003, message);
     }
+    /** The same with fields beside the message (where a caller with no account signs in, 0.8.7). */
+    public static ProtocolError forbidden(String message, ObjectNode extra) {
+        return new ProtocolError("forbidden", -32003, message, extra);
+    }
     public static ProtocolError noSources() {
         return new ProtocolError("no_sources", -32001,
                 "A claim needs at least one source. Add a source and submit it again.");

@@ -1,8 +1,12 @@
 package org.researchzosho.client;
 
-/** A protocol error: {@link #code} is stable (not_found, forbidden, no_sources, invalid_args, unavailable, declined, confirm). */
 import com.fasterxml.jackson.databind.JsonNode;
 
+/**
+ * A protocol error: {@link #code} is stable (not_found, forbidden, no_sources, invalid_args, unavailable, declined, confirm, rate_limited).
+ * One code is the client's own: {@code stopped}, a quick answer or a draft check whose waiting thread was interrupted, which closed its
+ * connection and so stopped the call at the library.
+ */
 public final class LibraryException extends RuntimeException {
     public final String code;
     public final int status;

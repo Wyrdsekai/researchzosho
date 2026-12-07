@@ -10,8 +10,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 VER="$(sed -n 's/^ *version = "\(.*\)"/\1/p' build.gradle.kts | head -1)"
 [[ -n "$VER" ]] || { echo "no version in build.gradle.kts" >&2; exit 1; }
 [[ "$VER" != *-SNAPSHOT ]] || { echo "version $VER is a snapshot; a release is not" >&2; exit 1; }
-# the launcher on npm, the registry entry and the compose file all name this version: they move together
-for f in npm/package.json server.json; do
+# the launcher on npm, the registry entry, the assistants' plugin and the compose file all name this version: they move together
+for f in npm/package.json server.json plugins/researchzosho/.claude-plugin/plugin.json; do
     V=$(python3 -c "import json,sys; print(json.load(open('$f'))['version'])")
     [[ "${V%%-*}" == "$VER" ]] || { echo "$f says $V, build.gradle.kts says $VER — bump them together" >&2; exit 1; }   # an npm-only suffix (0.1.6-1) is allowed
 done

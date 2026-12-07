@@ -50,8 +50,37 @@ plan = lib.translate("2026-11-13-volume.md", "English", from_="Korean")
 plan = lib.translate("2026-11-13-volume.md", "German", reads="right-to-left")
 ```
 
+## A quick answer, and a draft checked
+
+`quick` asks the web and answers in seconds, every statement read against the page it cites.
+`verify` checks a draft you wrote against the pages it cites. Nothing is kept on the shelves.
+The shape of each result is published as a JSON Schema: `schemas/library_quick.json` and
+`schemas/library_verify.json` beside `LIBRARY_PROTOCOL.md`.
+
+```python
+q = lib.quick("When was the Brooklyn Bridge opened?")
+print(q["answer"])                      # only the statements that stood, each with its [n]
+for c in q["claims"]:                   # every statement, with what the check found
+    print(c["check"], c["text"])
+if not q["answer"]:
+    job = lib.research(q["deeper"]["arguments"]["question"])   # the research run it offers instead
+
+v = lib.verify("The bridge opened in 1883 [1].", sources=["https://encyclopedia.example/brooklyn-bridge"])
+for c in v["claims"]:
+    print(c["check"], c["text"], c.get("quote", ""))
+```
+
+The call answers within its own `seconds` (5 to 300; left out, 50 on a hosted model and 90 on any
+other). The client waits that long and one minute more, or 300 seconds and one minute more when
+`seconds` is left out, then closes the connection and raises `LibraryError` (`unavailable`).
+Closing the connection stops the call at the library. To stop a call sooner, pass a
+`threading.Event` as `stop` and set it from another thread; the call raises `LibraryError`
+(`stopped`). Ctrl-C works when the call runs on the main thread. Cancelling a thread pool's
+future or an asyncio task that waits on the call does not stop it.
+
 Every result carries `library_id`, `library_name`, `contract`. Errors raise `LibraryError` with
-`.code` in `not_found | forbidden | no_sources | invalid_args | unavailable` and a message you
-can show to a person.
+`.code` in `not_found | forbidden | no_sources | invalid_args | unavailable | declined | confirm |
+rate_limited` (and `stopped`, for a call you stopped) and a message you can show to a person. A
+call that breaks off after the library began to answer raises `unavailable` too.
 
 `pip install researchzosho`. The CLI is `researchzosho` (`zosho` for short).

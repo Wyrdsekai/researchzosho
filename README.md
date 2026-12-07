@@ -256,14 +256,18 @@ on access control.
 ### From Claude Code, Codex or Gemini CLI
 
 ```
-claude mcp add --transport http librarian http://127.0.0.1:4649/rpc --header "Authorization: Bearer <token>"
+claude mcp add --transport http librarian http://127.0.0.1:4649/mcp --header "Authorization: Bearer <token>"
 codex mcp add librarian -- researchzosho mcp
 npx -y @wyrdsekai/researchzosho-mcp        # any client that runs npm packages; installs the release if needed
-gemini mcp add -t http librarian http://127.0.0.1:4649/rpc -H "Authorization: Bearer <token>"
+gemini mcp add -t http librarian http://127.0.0.1:4649/mcp -H "Authorization: Bearer <token>"
 ```
 
 `researchzosho reader token <did>` makes the token: programs sign in with tokens, people with a name and
-password. Every session can then use the library.
+password. Every session can then use the library. `/mcp` shows an assistant the seven tools made for it (a quick
+answer, a draft check, a research run, its result and its stop, a report, what the library holds); `/rpc` has every tool, as
+`researchzosho mcp` does. A skill tells an assistant when to use each of the seven: in Claude Code,
+`/plugin install researchzosho --marketplace Wyrdsekai/researchzosho`; for other assistants that read Agent Skills, copy
+`plugins/researchzosho/skills/researchzosho` into `.agents/skills/`.
 
 ## What to use it with
 

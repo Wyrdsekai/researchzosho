@@ -110,7 +110,8 @@ final class AccountPages {
                     AccountStore.Library joined = inv == null ? null : svc.store.library(inv.library());
                     if (joined != null && svc.store.level(joined, a.id()) != null) svc.store.sessionLibrary(secret, joined.id());   // and the library it let them into opens
                     AccountActs.audit(svc.store, AccountActs.By.person(a.id(), "provider", x), "signin", a.id(), "", null);
-                    Pages.redirect(x, a.active() ? "/" : "/account");
+                    String app = a.active() ? AppSignIn.backAfterSignIn(svc, x) : null;   // back to an app's authorization this browser began (2026-12-05)
+                    Pages.redirect(x, app != null ? app : a.active() ? "/" : "/account");
                 } catch (RateLimits.Refusal e) { RateLimits.retryAfter(x, e.refused); Pages.send(x, 429, loginPage(svc, e.getMessage())); }
                 catch (IOException e) { refused(svc, x, who, e.getMessage()); }   // on the sign-in page, so the code leaves the address bar
             }
@@ -176,6 +177,8 @@ final class AccountPages {
 
     /** Where a sign-in goes on to: the invitation this browser opened and signed in from, while it stands; else the library. */
     static String backToInvitation(AccountService svc, HttpExchange x) throws IOException {
+        String app = AppSignIn.backAfterSignIn(svc, x);   // an assistant's app asked this browser to approve it before it signed in (2026-12-05)
+        if (app != null) return app;
         String code = Pages.cookie(x, JOIN);
         return code != null && svc.store.invitation(code) != null ? "/join?code=" + URLEncoder.encode(code, StandardCharsets.UTF_8) : "/";
     }
@@ -204,6 +207,8 @@ final class AccountPages {
         long at = p.claims().path("auth_time").asLong(0) * 1000;
         if (at < began - 60_000) { refused(svc, x, who, t("The identity provider did not ask you to sign in again, so nothing is proved. Try again.")); return; }
         svc.store.sessionProven(who.session());
+        String app = AppSignIn.backAfterProof(svc, who);   // begun from an app's approval: back to it, now proved (2026-12-05)
+        if (app != null) { Pages.redirect(x, app); return; }
         Pages.redirect(x, svc.noted("/account", t("It is proved that it is you. Do it again now: for five minutes it is done without asking."), who.session()));
     }
 
@@ -375,6 +380,7 @@ final class AccountPages {
         if (svc.store.invited(code, true) == null) { Pages.redirect(x, "/join?code=" + URLEncoder.encode(code, StandardCharsets.UTF_8)); return; }
         svc.store.setPassword(a.id(), Passwords.hash(password));
         svc.store.endSessions(a.id());   // a new password from a join link signs out every browser of the account, as a change of password does (round F)
+        AppSignIn.endAll(svc.store, a.id(), AccountActs.By.person(a.id(), "join", x), "app_password_ended");   // and disconnects every app (2026-12-05)
         signedIn(svc, x, a, "password", "");
         AccountActs.audit(svc.store, AccountActs.By.person(a.id(), "join", x), "password_changed", a.id(), "", null);
         AccountActs.audit(svc.store, AccountActs.By.person(a.id(), "join", x), "signin", a.id(), "", null);
@@ -514,6 +520,11 @@ final class AccountPages {
         }
         makeLibrary(b, store, me);
         b.append("<h2>").append(t("For a program of yours")).append("</h2><p class=\"k\">").append(t("A program (an MCP host, a script, an agent) signs in with a key. A key is for one library, and reads it or reads and writes it. It is shown once when it is made; the service keeps only its hash. The program sends it as {0} to {1}.", "<code>Authorization: Bearer rz_…</code>", "<code>" + esc(svc.address()) + "</code>")).append("</p>");
+        // the address for an assistant, with the tools made for it, and the one with every tool (2026-12-05)
+        String base = svc.address().replaceAll("/+$", "");
+        b.append("<p class=\"k\">").append(t("An assistant (Claude, ChatGPT or another agent) connects at {0} with a key, and is shown the tools made for it: {1}. Every tool is at {2}.",
+                "<code>" + esc(base + AgentTools.PATH) + "</code>", esc(String.join(", ", AgentTools.tools())), "<code>" + esc(base + AgentTools.EVERY) + "</code>"))
+         .append("</p><pre>claude mcp add --transport http zosho ").append(esc(base + AgentTools.PATH)).append(" --header 'Authorization: Bearer rz_…'</pre>");
         List<AccountStore.Key> keys = store.keys(me.id());
         if (!keys.isEmpty()) {   // a table whose rows stack on a phone, each cell under its heading's word (the pages' own "stack"): nothing to scroll sideways
             b.append("<table class=\"stack\"><thead><tr><th>").append(t("key")).append("</th><th>").append(t("for")).append("</th><th>").append(t("library")).append("</th><th>").append(t("made")).append("</th><th>").append(t("last used")).append("</th><th></th></tr></thead><tbody>\n");
@@ -531,6 +542,7 @@ final class AccountPages {
             for (AccountStore.Library l : libs) b.append("<option value=\"").append(esc(l.id())).append("\">").append(esc(l.title())).append("</option>");
             b.append("</select></label><label>").append(t("The key")).append("<br><select name=\"level\"><option value=\"read\">").append(t("reads")).append("</option><option value=\"write\">").append(t("reads and writes")).append("</option></select></label><button>").append(t("Make a key")).append("</button></form>");
         }
+        AppSignIn.section(b, svc, me);   // the apps connected by signing in (2026-12-05)
         for (AccountStore.Library l : store.librariesKeptBy(me.id())) {
             b.append("<h2>").append(t("The people of {0}", esc(l.title()))).append("</h2>");
             List<AccountStore.Member> members = store.members(l.id());
@@ -797,7 +809,7 @@ final class AccountPages {
              .append("</td><td data-l=\"").append(esc(t("pages fetched"))).append("\">").append(fetches).append(plugin == null ? " / " + capSaid(Caps.FETCHES, cap.get(Caps.FETCHES)) : "")
              .append("</td><td data-l=\"").append(esc(t("stored"))).append("\"><span class=\"nw\">").append(Caps.size((store.storedBytes(a.id()) + 999_999) / 1_000_000)).append(plugin == null ? " / " + capSaid(Caps.STORAGE_MB, cap.get(Caps.STORAGE_MB)) : "").append("</span>")
              .append("</td><td data-l=\"").append(esc(t("on their own keys"))).append("\">").append(Caps.dollars(own)).append("</td></tr>\n")
-             .append("<tr class=\"acts\"><td colspan=\"6\">").append(OperatorPages.accountButtons(a, who)).append("</td></tr>\n");   // what may be done with it, on a line of its own under its month
+             .append("<tr class=\"acts\"><td colspan=\"6\">").append(OperatorPages.accountButtons(a, who, store.isGuest(a.id()))).append("</td></tr>\n");   // what may be done with it, on a line of its own under its month
         }
         b.append("</tbody></table>\n");
         OperatorPages.makeAccount(b);
@@ -890,6 +902,9 @@ final class AccountPages {
             case "join_link_made" -> t("a new join link made");
             case "account_removed" -> t("account removed");
             case "member_invited" -> t("someone invited into a library"); case "invitation_withdrawn" -> t("an invitation withdrawn");
+            case "app_connected" -> t("an app connected"); case "app_removed" -> t("an app disconnected");
+            case "app_reuse_ended" -> t("an app's connection ended, because a sign-in of it was used twice"); case "app_idle_ended" -> t("an app's connection ended, unused for too long");
+            case "app_password_ended" -> t("an app's connection ended, because the password was changed"); case "app_site_ended" -> t("an app's connection ended, because its site is no longer allowed here");
             default -> act;
         };
     }
@@ -926,6 +941,7 @@ final class AccountPages {
             said.add(machine.isEmpty() ? t("on another machine") : t("on {0}", machine));
         }
         if (d.has("label")) said.add(t("the link for {0}", d.path("label").asText()));
+        if (d.has("app")) said.add(d.path("app").asText().isEmpty() ? t("an app that gave no name") : t("the app {0}", d.path("app").asText()));
         if (d.has("archive_from")) said.add(d.path("archive_from").asText("").isEmpty() ? t("from its archive") : t("from its archive of {0}", d.path("archive_from").asText()));
         if (d.has("limit")) said.add(t("the limit on {0}", switch (d.path("limit").asText()) {
             case "signin" -> t("failed sign-ins"); case "signup" -> t("new accounts"); case "join" -> t("join links opened"); case "changes" -> t("changes to the password and keys");
@@ -1044,6 +1060,7 @@ final class AccountPages {
                     AccountActs.audit(store, by, "key_made", me.id(), l.id(), AccountActs.detail().put("level", m.key().level()));
                     return new Done(t("Your key is made."), "", "<div class=\"notice\"><p>" + t("Your new key for {0}, which {1}. It is shown this once; copy it now.", "<b>" + esc(m.key().label()) + "</b>", m.key().reads() ? t("reads") : t("reads and writes")) + "</p><pre>" + esc(m.secret()) + "</pre></div>");
                 }
+                case "app-remove" -> { return AppSignIn.remove(svc, who, x, form.getOrDefault("id", "")); }
                 case "key-revoke" -> {
                     if (!store.revokeKey(me.id(), form.getOrDefault("id", ""))) return Done.note(t("There is no such key of yours."));
                     AccountActs.audit(store, by, "key_revoked", me.id(), "", null);
@@ -1084,6 +1101,7 @@ final class AccountPages {
                     if (!pw.equals(form.getOrDefault("again", ""))) return Done.note(t("The two passwords differ. Type the same one twice."));
                     store.setPassword(me.id(), Passwords.hash(pw));
                     store.endSessionsBut(me.id(), who.session());   // every other browser signs in again, with the new password
+                    AppSignIn.endAll(store, me.id(), by, "app_password_ended");   // and every app connected, as a browser it is (2026-12-05)
                     AccountActs.audit(store, by, "password_changed", me.id(), "", null);
                     return Done.note(t("Your password is changed."));
                 }
@@ -1157,6 +1175,8 @@ final class AccountPages {
         AccountStore store = svc.store;
         String op = args.path("op").asText("list").strip().toLowerCase(Locale.ROOT).replace('-', '_');
         boolean keeper = level.equals(Statement.KEEPER), changes = !op.equals("list") && !op.equals("keys");
+        // an assistant's app connected to the library reads who opens it and the person's keys, and changes neither (2026-12-05)
+        if (changes && (via.equals(Statement.APP) || via.equals(Statement.APP_READ))) throw ProtocolError.forbidden(t("An app connected to a library cannot let anyone in, take anyone out, or make or revoke keys. Do that on your account page."));
         if (changes && via.equals(Statement.KEY_READ)) throw ProtocolError.forbidden("This key reads only. A key that writes is made on the account page.");
         ObjectNode r = Statement.M.createObjectNode();
         r.put("op", op);

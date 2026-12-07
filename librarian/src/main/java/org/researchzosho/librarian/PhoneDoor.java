@@ -40,7 +40,7 @@ import java.util.zip.GZIPOutputStream;
 /**
  * The phone door (2026-11-25): a listener on this machine's loopback that a relay points at (Tailscale Serve or Funnel, or a tunnel of the
  * person's own), which answers the phone page, the few calls it makes and its own two files, and nothing else of the library. It never
- * hands a request to the library's own routing ({@code LibrarianDaemon}'s pages, {@code /v1}, {@code /rpc}, A2A, the static files): its
+ * hands a request to the library's own routing ({@code LibrarianDaemon}'s pages, {@code /v1}, {@code /rpc}, {@code /mcp}, A2A, the static files): its
  * table below is exact paths, and everything else is a plain 404. A phone gets in by a pairing code shown on the library's machine
  * ({@link Phones}); what its chat may do is {@link PhoneRules}'.
  *
@@ -231,8 +231,9 @@ final class PhoneDoor implements Closeable {
             if (!permit()) { if (dropUpload(x)) { x.getResponseHeaders().set("Retry-After", "5"); plain(x, 503, "The door is busy. Try again in a few seconds."); } return; }
             Patrons.Patron patron = phone == null ? Patrons.Patron.ANONYMOUS : PhoneRules.patron(phone);
             Chrome.here(Chrome.choose(store, patron, null, Pages.cookie(x, Chrome.COOKIE), x.getRequestHeaders().getFirst("Accept-Language")));
+            Pages.STORE.set(store);   // a removed picture's words, said in the phone's language too
             try { PhonePage.serve(this, d, store, x, route, phone, patron, sender); }
-            finally { work.release(); Chrome.clear(); }
+            finally { work.release(); Pages.STORE.remove(); Chrome.clear(); }
         } catch (ProtocolError e) {
             try { json(x, LibrarianDaemon.status(e.code), M.createObjectNode().put("error", e.getMessage())); } catch (IOException ignored) { }
         } catch (Exception e) {

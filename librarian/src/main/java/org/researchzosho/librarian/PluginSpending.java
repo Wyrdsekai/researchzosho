@@ -105,9 +105,13 @@ final class PluginSpending implements Spending {
                 .put("dollars", t.micros() / 1_000_000.0).put("estimated", t.estimated());
     }
 
-    @Override public Answer mayStart(Use use) throws IOException {
+    @Override public Answer mayStart(Use use) throws IOException { return mayStart(use, null); }
+
+    /** The same; for a caller with no account the claims carry its address as the service counts it ({@code address}), which nothing writes down. */
+    @Override public Answer mayStart(Use use, FreeCalls.Asked free) throws IOException {
         ObjectNode c = claims("may_start", use.id());
         c.set("use", useJson(use));
+        if (free != null) c.put("address", free.address());
         c.put("lang", Chrome.now().code);
         c.put("month", AccountStore.month(System.currentTimeMillis()));
         totals(c.putArray("month_totals"), store.month(use.account(), AccountStore.month(System.currentTimeMillis())));

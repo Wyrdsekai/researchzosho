@@ -734,6 +734,7 @@ public final class DriveClient {
                     : body.putObject("chat_template_kwargs");
             kw.put("enable_thinking", false);
         }
+        offLevel(body);   // thinking off, to a template that takes that only with its level "off"
         // a hosted API refuses a tool named server.tool (another MCP server's): those names travel in a form it takes, and come back as they were
         ToolNames.Wire wire = ToolNames.of(bedrock != null || openai != null || anthropic != null || hostedApi() ? tools : null);
         ToolNames.apply(body, wire);
@@ -778,6 +779,7 @@ public final class DriveClient {
                 // A failed stream falls through to the plain request rather than failing the turn:
                 // streaming is presentation, and presentation must never cost an answer.
                 body.put("stream", false);
+                offLevel(body);   // the stream may have been refused for the level beside thinking off, and learnt it
                 payload = json.writeValueAsString(body);
             }
             // Log the REAL outgoing request shape so we never have to infer which knob applied (L11).
@@ -804,6 +806,13 @@ public final class DriveClient {
             // tool call must NOT abort the run — the loop also catches, as a backstop.)
             // A 429 is waited out for as long as retry-after says (a hosted API's rate limit), up to six times.
             HttpResponse<String> resp = sendBilled(req, sent, limit);   // each send held and settled on its own, the retries below too
+            if (learnOffLevel(body, resp.statusCode(), resp.body())) {
+                // the template refused thinking off beside a level other than its "off": sent again at once with it, never retried as it was
+                sent = routed(json.writeValueAsString(body));
+                req = rb.POST(HttpRequest.BodyPublishers.ofString(sent)).build();
+                t0 = System.nanoTime();
+                resp = sendBilled(req, sent, limit);
+            }
             for (int attempt = 2, waited = 0; (attempt <= 4 && resp.statusCode() >= 500) || (waited < 6 && limited(resp)); attempt++) {
                 String b = resp.body();
                 long ms = 300L;
@@ -1798,6 +1807,14 @@ public final class DriveClient {
                 .timeout(limit).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(sent)).build();
         HttpResponse<String> resp = sendWaitingWhileLoading(req, sent, limit);
+        if (learnOffLevel(body, resp.statusCode(), resp.body())) {
+            // the template refused thinking off beside a level other than its "off": asked again at once with it
+            sent = routed(json.writeValueAsString(body));
+            req = auth(Gated.request(Config.v1(baseUrl) + "/chat/completions"))
+                    .timeout(limit).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(sent)).build();
+            resp = sendWaitingWhileLoading(req, sent, limit);
+        }
         // what the decision cost, where every call's cost is counted (until 0.8.5 a typed decision's was counted nowhere)
         try { JsonNode u = resp.statusCode() == 200 ? json.readTree(resp.body()).path("usage") : null; if (u != null && u.isObject()) counted(u.path("prompt_tokens").asLong(0), u.path("prompt_tokens_details").path("cached_tokens").asLong(0), written(u, false)); }
         catch (IOException notJson) { /* an answer that is not JSON is refused below */ }
@@ -1988,6 +2005,11 @@ public final class DriveClient {
                 LAST_USAGE.set(cu.isObject() ? new long[]{cu.path("prompt_tokens").asLong(0), written(cu, bedrock != null)} : null); cachedNow(cu.isObject() ? cu : null);
                 if (cu.isObject() && resp.statusCode() == 200) counted(cu.path("prompt_tokens").asLong(0), cu.path("prompt_tokens_details").path("cached_tokens").asLong(0), written(cu, bedrock != null));
             } catch (Exception e) { LAST_USAGE.set(null); cachedNow(null); }
+            if (learnOffLevel(body, resp.statusCode(), resp.body())) {
+                // the template refused thinking off beside a level other than its "off": asked again at once with it, inside what is left of the one limit
+                Duration left = decisionLimit == null ? limit : decisionLimit.minus(Duration.ofNanos(DECISION_NANOS.getAsLong() - began));
+                if (left.toMillis() >= 50) { limit = left; attempt--; continue; }
+            }
             if (resp.statusCode() != 200) {
                 Gated.throwIfRefused(resp.statusCode(), resp.body()); notServed(resp.statusCode(), resp.body());   // a node's gate: a cap reached, said as it is, never tried again
                 Declined filtered = filteredRequest(resp.statusCode(), resp.body());
@@ -2045,7 +2067,12 @@ public final class DriveClient {
             throw stop;   // a person stopped the run: no empty answer, the run ends
         } catch (Exception e) {
             if (e instanceof Gated.Refused r) CLASSIFY_REFUSED.set(r);   // a cap or the provider's credit: "" as before, and the refusal kept for a caller that says it
-            unanswered("classify() failed against " + baseUrl + ": " + e, "The model server at " + baseUrl + " " + unreached(e));
+            // a check given up because the work it was for ended (a quick answer whose answer was ready or whose time was up while a late
+            // proposal was still out, a call its caller stopped, a service that stops) is no failure of the model server: it is not logged
+            // as one, and a person at a terminal is not told the server could not be reached, as both were until 2026-12-05 ("classify()
+            // failed … InterruptedException"). What the caller learns of the check is as it always was.
+            if (causedBy(e, InterruptedException.class)) log.debug("classify() at {} given up: the work it was for ended", baseUrl);
+            else unanswered("classify() failed against " + baseUrl + ": " + e, "The model server at " + baseUrl + " " + unreached(e));
             CLASSIFY_PROBLEM.set("the server could not be reached or did not answer in time (" + e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage()) + ")");
             if (e instanceof IOException io && !(e instanceof JsonProcessingException)) CLASSIFY_UNANSWERED.set(io);
             return "";
@@ -2162,8 +2189,59 @@ public final class DriveClient {
      */
     private static final Map<String, String> QUICK_EFFORT = new ConcurrentHashMap<>();
 
-    /** Tests: forget which drives were seen thinking on a quick check. */
-    public static void forgetQuickEffort() { QUICK_EFFORT.clear(); THINKS_AT_LOWEST.clear(); }
+    /** Tests: forget which drives were seen thinking on a quick check, and which take thinking off only with the level "off". */
+    public static void forgetQuickEffort() { QUICK_EFFORT.clear(); THINKS_AT_LOWEST.clear(); OFF_LEVEL.clear(); }
+
+    /**
+     * The drives (by {@link #decisionKey}) whose chat template takes thinking off only with its own level "off" beside {@code
+     * enable_thinking: false}, and raises on any other level there, the server's own included: a model released 2026-12-04 reads both and
+     * llama.cpp answers HTTP 500 "Conflicting thinking settings: enable_thinking=false with reasoning_effort=low" to every quick check (which
+     * asks "low" for gpt-oss's sake), and to every request that only switches thinking off when the server was started with a level, as
+     * this program's own install starts its models. Learnt from that refusal ({@link #learnOffLevel}), once for each drive in this process;
+     * from then on every request of the drive that switches thinking off says "off" ({@link #offLevel}). The template text in {@code /props}
+     * is not read for it: the server's own reading of the template ({@code chat_template_caps.reasoning_effort_levels}) does not list "off",
+     * and words that name "off" cannot tell a template that takes it from one that names it to refuse it.
+     */
+    private static final Set<String> OFF_LEVEL = ConcurrentHashMap.newKeySet();
+
+    /** Whether a model server's error is a chat template refusing thinking off beside a level other than "off" (llama.cpp's HTTP 500). */
+    static boolean refusesThinkingOffAtThatLevel(int status, String said) {
+        return status == 500 && said != null && said.contains("Conflicting thinking settings") && said.contains("enable_thinking=false");
+    }
+
+    /** Whether a request switches the thinking off: its template settings say {@code enable_thinking: false}. */
+    static boolean switchesThinkingOff(JsonNode body) {
+        JsonNode on = body.path("chat_template_kwargs").path("enable_thinking");
+        return on.isBoolean() && !on.asBoolean();
+    }
+
+    /**
+     * A request that switches thinking off, of a drive whose template takes that only with the level "off" ({@link #OFF_LEVEL}): it says
+     * "off", in place of any other level, a level set for the drive in RESEARCHZOSHO_DRIVE_TEMPLATE_KWARGS too (such a template refuses
+     * that level beside thinking off; the drive's turns that think keep it). True when the request says "off" now; any other request, of
+     * any other drive, is left as it is.
+     */
+    boolean offLevel(ObjectNode body) {
+        if (!OFF_LEVEL.contains(decisionKey()) || !switchesThinkingOff(body)) return false;
+        ((ObjectNode) body.get("chat_template_kwargs")).put("reasoning_effort", "off");
+        return true;
+    }
+
+    /**
+     * The model server refused a request that switches thinking off because the chat template takes that only with its level "off"
+     * ({@link #refusesThinkingOffAtThatLevel}): remembered for the drive, and the request made to say "off". True: send it again, once. A
+     * hosted API, Ollama, a request that said "off" already and any other error are left as they were.
+     */
+    boolean learnOffLevel(ObjectNode body, int status, String said) {
+        if (!refusesThinkingOffAtThatLevel(status, said) || !switchesThinkingOff(body)) return false;
+        if (bedrock != null || anthropic != null || openai != null || hostedApi() || serverStyle.equals("ollama")) return false;
+        String level = body.path("chat_template_kwargs").path("reasoning_effort").asText("");
+        if (level.equals("off")) return false;
+        if (OFF_LEVEL.add(decisionKey()))
+            log.info("decision: the model at {} ({}) refused thinking off beside {}: its chat template takes thinking off only with its level \"off\"; every request of it that switches thinking off says \"off\" from now on",
+                    baseUrl, model, level.isEmpty() ? "the server's own reasoning_effort" : "reasoning_effort \"" + level + "\"");
+        return offLevel(body);
+    }
 
     /**
      * The drives whose quick checks came back with thinking again after the lowest level was learnt (or when the server lists none): a
@@ -2197,6 +2275,12 @@ public final class DriveClient {
         if (!kw.path("enable_thinking").isBoolean() || kw.path("enable_thinking").asBoolean()) return;   // thinking was not asked off
         String key = decisionKey();
         if (QUICK_EFFORT.containsKey(key)) return;
+        if (OFF_LEVEL.contains(key)) {
+            // its checks say "off" already, the template's lowest level; the ones that still think are given room as at any lowest level
+            QUICK_EFFORT.put(key, "off");
+            log.info("decision: the model at {} ({}) thought on a quick check although its chat template was told \"off\", the lowest level it has", baseUrl, model);
+            return;
+        }
         String level = "";
         try {
             JsonNode props = pageOf("/props");
@@ -2215,12 +2299,15 @@ public final class DriveClient {
 
     /**
      * A quick check's template settings for this drive: the level learnt by {@link #learnThinksOnQuickChecks} in place of the "low" every
-     * quick check asks for, unless the drive's own template settings (RESEARCHZOSHO_DRIVE_TEMPLATE_KWARGS) name a level, which stands.
+     * quick check asks for, unless the drive's own template settings (RESEARCHZOSHO_DRIVE_TEMPLATE_KWARGS) name a level, which stands; and
+     * "off" in place of either for a drive whose template takes thinking off only with that level ({@link #offLevel}).
      */
     void quickEffort(ObjectNode body) {
-        String level = learntQuickEffort();
-        if (level.isEmpty() || !(body.path("chat_template_kwargs") instanceof ObjectNode kw)) return;
+        if (!(body.path("chat_template_kwargs") instanceof ObjectNode kw)) return;
         if (!kw.path("enable_thinking").isBoolean() || kw.path("enable_thinking").asBoolean()) return;
+        if (offLevel(body)) return;
+        String level = learntQuickEffort();
+        if (level.isEmpty()) return;
         String tk = Config.get("RESEARCHZOSHO_DRIVE_TEMPLATE_KWARGS");
         if (tk != null && !tk.isBlank()) {
             try { if (SETTINGS_JSON.readTree(tk).has("reasoning_effort")) return; } catch (Exception notJson) { /* the drive's own turns say so */ }
@@ -2491,6 +2578,8 @@ public final class DriveClient {
                     String body = new String(resp.body().readAllBytes(), StandardCharsets.UTF_8);
                     raw.append(body);
                     if (resp.statusCode() == 402 || resp.statusCode() == 403) Gated.throwIfRefused(resp.statusCode(), body);   // a node's gate
+                    // a template that takes thinking off only with its level "off": learnt here, and the plain request after this one says it
+                    if (refusesThinkingOffAtThatLevel(resp.statusCode(), body) && json.readTree(sent) instanceof ObjectNode asked) learnOffLevel(asked, resp.statusCode(), body);
                     return null;
                 }
                 // the answer arrives in pieces: the reading ends when the run is stopped or the call's limit has passed, whatever the server does

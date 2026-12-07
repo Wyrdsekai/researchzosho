@@ -360,13 +360,13 @@ public final class Embed {
         } catch (Exception e) { return "!" + e.getMessage(); }
     }
 
-    /** Whether an embeddings server at {@code base} answers the OpenAI-style call. */
+    /** Whether an embeddings server at {@code base} answers the OpenAI-style call: a look, which a helpers machine's front takes as no use and starts nothing for. */
     public static boolean answers(String base) {
         if (Helpers.away(base)) return false;   // it gave no connection a moment ago
         long t0 = System.currentTimeMillis();
         try {
             HttpClient http = PROBE_HTTP;
-            HttpResponse<String> r = http.send(Helpers.request(base.replaceAll("/+$", "") + "/v1/embeddings")
+            HttpResponse<String> r = http.send(Helpers.look(base.replaceAll("/+$", "") + "/v1/embeddings")
                     .timeout(Duration.ofSeconds(30)).header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString("{\"model\":\"embed\",\"input\":[\"ready\"]}")).build(), HttpResponse.BodyHandlers.ofString());
             return r.statusCode() == 200 && r.body().contains("\"embedding\"");

@@ -47,8 +47,9 @@ import java.util.function.Supplier;
  * A runner reads what it needs back by its key ({@link #get}); a runner whose work is a sequence of model calls hands its seats to
  * {@link #seat}, and the calls come back in order from the record until the record ends, then go to the model. Each call is kept
  * under its lane ({@link #lane}: the run's own thread, a worker's sub-question), with a fingerprint of its shape (the kind of call, the
- * tools offered, how many messages, the system prompt with its numbers left out): a call whose shape differs from the one kept is a
- * job that went another way, and from there that lane asks the model again. So a resumed job loses at most the call in flight.
+ * tools offered, how many messages, the system prompt with its numbers left out, and the ask it is when the place that makes it names
+ * one, {@link #asking}): a call whose shape differs from the one kept is a job that went another way, and from there that lane asks the
+ * model again. So a resumed job loses at most the call in flight.
  *
  * <p>A checkpoint in another {@link #FORMAT}, of another kind of job, or kept for other inputs ({@code basis}: a hash of what the job
  * works on) is not read: the folder is emptied, the job starts over, and {@link #startedOver} is the sentence that says so. A line cut
@@ -319,6 +320,25 @@ public final class Checkpoint implements AutoCloseable {
 
     static String laneNow() { return LANE.get(); }
 
+    // ---- asks: what a call is, by a short fixed name of the place that makes it ----
+
+    private static final ThreadLocal<String> ASK = new ThreadLocal<>();
+
+    /**
+     * Until the scope closes, a call on this thread is the ask named {@code name} (a short fixed name for the place that makes it:
+     * "plan", "critic", "picture-names"), and the name is part of what its kept answer is found by ({@link #fingerprint}): a kept answer
+     * is given back only to the ask it answered. One-message classify calls all have one shape, so without the name a run parked before an
+     * update that adds such a call gave the new call the answer kept for the call after it (2026-12-06). A call outside any such scope is
+     * found by its shape alone, as before.
+     */
+    public static Scope asking(String name) {
+        String outer = ASK.get();
+        ASK.set(name == null || name.isBlank() ? null : name.strip());
+        return () -> { if (outer == null) ASK.remove(); else ASK.set(outer); };
+    }
+
+    static String askNow() { return ASK.get(); }
+
     /** A lane's name for a piece of work named by words: short, and the same in every process. */
     public static String laneFor(String prefix, String words) { return prefix + sha(words == null ? "" : words).substring(0, 10); }
 
@@ -326,12 +346,19 @@ public final class Checkpoint implements AutoCloseable {
      * The fingerprint of a call: its kind, the tools offered and the choice, the number of messages, and the system prompt with its numbers
      * and the fence's nonce left out (a date, a count of minutes left, the process's nonce are not the call's shape).
      */
-    static String fingerprint(String kind, ArrayNode messages, ArrayNode tools, String choice) {
+    static String fingerprint(String kind, ArrayNode messages, ArrayNode tools, String choice) { return fingerprint(kind, messages, tools, choice, null); }
+
+    /**
+     * The same, and the ask the call is ({@link #asking}) when it is named: a record kept with no name, as every record was before names
+     * (2026-12-06), is not given to an ask that has one, and a lane that meets one goes on with the model from there.
+     */
+    static String fingerprint(String kind, ArrayNode messages, ArrayNode tools, String choice, String ask) {
         StringBuilder b = new StringBuilder(kind).append('|').append(messages == null ? 0 : messages.size()).append('|');
         if (tools != null) for (JsonNode t : tools) b.append(t.path("function").path("name").asText(t.path("name").asText(""))).append(',');
         b.append('|').append(choice == null ? "" : choice).append('|');
         String system = messages != null && !messages.isEmpty() && "system".equals(messages.get(0).path("role").asText()) ? messages.get(0).path("content").asText("") : "";
         b.append(sha(system.replace(Fence.nonce(), "").replaceAll("\\d+", "#")).substring(0, 12));
+        if (ask != null && !ask.isBlank()) b.append("|ask:").append(ask);
         return b.toString();
     }
 
@@ -355,7 +382,7 @@ public final class Checkpoint implements AutoCloseable {
         String lane = LANE.get();
         if (dir == null || lane == null) return live.call();
         int i = nextIndex(lane);
-        String fp = fingerprint(what, messages, tools, choice);
+        String ask = ASK.get(), fp = fingerprint(what, messages, tools, choice, ask);
         JsonNode e = recall(lane, i, fp);
         if (e != null) {
             advance(lane);
@@ -378,7 +405,7 @@ public final class Checkpoint implements AutoCloseable {
         advance(lane);
         made.incrementAndGet();
         ObjectNode v = M.createObjectNode();
-        v.put("fp", fp); v.put("kind", what);
+        v.put("fp", fp); v.put("kind", what); if (ask != null) v.put("ask", ask);
         if (answer instanceof JsonNode j) v.set("r", j.deepCopy()); else if (answer == null) v.putNull("r"); else v.put("r", answer.toString());
         long[] u = DriveClient.lastUsage();
         if (u != null && u.length >= 2) v.putArray("u").add(u[0]).add(u[1]);

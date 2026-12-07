@@ -2,6 +2,7 @@ package org.researchzosho.librarian;
 
 import org.researchzosho.tools.Outbound;
 import org.researchzosho.Config;
+import org.researchzosho.Stopping;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -13,6 +14,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -30,6 +32,10 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * The command line from elsewhere (0.6.1, docs/AFTER_0_6.md §5 item 4). {@code researchzosho connect <address> <token>} points this
@@ -63,7 +69,10 @@ public final class Remote {
 
     /** The wire: the library connected to, as the token's reader. */
     static final Caller WIRE = new Caller() {
-        @Override public JsonNode post(String route, ObjectNode body) throws IOException { return Remote.post(route, body); }
+        @Override public JsonNode post(String route, ObjectNode body) throws IOException {
+            // a quick answer or a draft check: Ctrl-C ends this process, and the connection it closes stops the call there (2026-12-05)
+            return route.equals("quick") || route.equals("verify") ? Interruptible.far(() -> Remote.post(route, body)) : Remote.post(route, body);
+        }
         @Override public JsonNode get(String routeAndQuery) throws IOException { return Remote.get(routeAndQuery); }
     };
 
@@ -81,7 +90,8 @@ public final class Remote {
                     return switch (route) {
                         case "ask" -> p.ask(as(body)); case "search" -> p.search(as(body)); case "reports" -> p.reports(as(body)); case "get" -> p.get(as(body)); case "read" -> p.read(as(body));
                         case "established" -> p.established(as(body)); case "changes" -> p.changes(as(body)); case "submit" -> p.submit(as(body)); case "help" -> p.help(as(body));
-                        case "research" -> p.research(as(body)); case "quick" -> p.quick(as(body)); case "verify" -> p.verify(as(body)); case "subjects" -> p.subjects(as(body)); case "frontier" -> p.frontier(as(body)); case "map" -> p.map(as(body));
+                        case "research" -> p.research(as(body)); case "quick" -> Interruptible.run(() -> p.quick(as(body))); case "verify" -> Interruptible.run(() -> p.verify(as(body)));
+                        case "subjects" -> p.subjects(as(body)); case "frontier" -> p.frontier(as(body)); case "map" -> p.map(as(body));
                         case "perspectives" -> p.perspectives(as(body)); case "inbox" -> p.inbox(as(body)); case "mcp" -> p.mcp(as(body));
                         default -> throw new Refused("not_found", "This command has no call named " + route + ".");
                     };
@@ -95,6 +105,81 @@ public final class Remote {
                 } catch (ProtocolError e) { throw new Refused(e.code, e.getMessage()); }
             }
         };
+    }
+
+    /**
+     * A quick answer or a draft check this process asks of the library on this computer, which a person stops with Ctrl-C (2026-12-04): it
+     * runs under a stop that the process's end sets, and the end waits for it, {@link #WAIT_MS} at most, so that what it spent is written
+     * and its use ended, then says in a sentence that it was stopped. The command says nothing more.
+     */
+    static final class Interruptible {
+        private Interruptible() { }
+
+        /** How long the process's end waits for the call to end. */
+        static final long WAIT_MS = 15_000;
+        /** What the person reads when the call was stopped. */
+        static final String STOPPED = "Stopped. Nothing more was searched, read or asked of the model.";
+        /** The code of the refusal the command is given for a stopped call: it says nothing of it, the process's end has. */
+        static final String CODE = "stopped";
+
+        /** Where the hook is put and taken away, and where it says its sentence; a test stands in for each. */
+        static volatile Consumer<Thread> ADD = Interruptible::addHook, REMOVE = Interruptible::removeHook;
+        static volatile PrintStream ERR = System.err;
+        /**
+         * The model client's notes turned down to warnings as the stop begins: its note that a request was given up because the run was
+         * stopped is for a service's log, and at a terminal it came out between the working line and the sentence. A test stands in for it.
+         */
+        static volatile Runnable QUIET = () -> Logs.warnOnly("org.researchzosho.drive.DriveClient");
+
+        static void addHook(Thread t) { Runtime.getRuntime().addShutdownHook(t); }
+        static void removeHook(Thread t) { try { Runtime.getRuntime().removeShutdownHook(t); } catch (IllegalStateException ending) { /* the process is ending: the hook runs */ } }
+
+        interface Work { JsonNode call() throws IOException; }
+
+        static JsonNode run(Work work) throws IOException {
+            AtomicBoolean stop = new AtomicBoolean();
+            CountDownLatch ended = new CountDownLatch(1);
+            Thread hook = new Thread(() -> {
+                if (ended.getCount() == 0) return;   // it had ended as the process ended: nothing to stop
+                QUIET.run();
+                stop.set(true);
+                try { ended.await(WAIT_MS, TimeUnit.MILLISECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                ERR.print("\r" + " ".repeat(80) + "\r");   // over the line that said it was working
+                ERR.println(STOPPED);
+                ERR.flush();
+            }, "quick-stop");
+            ADD.accept(hook);
+            try {
+                return Stopping.within(stop::get, () -> { try { return work.call(); } catch (IOException e) { throw new UncheckedIOException(e); } });
+            } catch (UncheckedIOException e) { throw e.getCause(); }
+            catch (Stopping.Requested e) { throw new Refused(CODE, STOPPED); }
+            finally { ended.countDown(); REMOVE.accept(hook); }
+        }
+
+        /**
+         * What the person reads when they stop a call to the library connected to: this process ends and its connection closes, and that
+         * library stops the call when its next blank cannot be written (2026-12-05), which is a few seconds at most, a little longer through
+         * an account service. Nothing on this computer can say what was spent there by then.
+         */
+        static final String STOPPED_FAR = "Stopped. The library you are connected to stops working on it within seconds.";
+
+        /**
+         * A quick answer or a draft check asked of the library connected to, which a person stops with Ctrl-C (2026-12-05): the process's end
+         * says so in a sentence at once, as there is nothing on this computer to wait for, and the connection it closes stops the call
+         * there. The command says nothing more.
+         */
+        static JsonNode far(Work work) throws IOException {
+            CountDownLatch ended = new CountDownLatch(1);
+            Thread hook = new Thread(() -> {
+                if (ended.getCount() == 0) return;   // it had ended as the process ended: nothing was stopped
+                ERR.print("\r" + " ".repeat(80) + "\r");   // over the line that said it was working
+                ERR.println(STOPPED_FAR);
+                ERR.flush();
+            }, "quick-stop");
+            ADD.accept(hook);
+            try { return work.call(); }
+            finally { ended.countDown(); REMOVE.accept(hook); }
+        }
     }
 
     /**
@@ -428,7 +513,7 @@ public final class Remote {
                 return 1;
             }
             if (c == WIRE) throw e;   // the library connected to says it, in its own words
-            err.println(e.getMessage());
+            if (!Interruptible.CODE.equals(e.code)) err.println(e.getMessage());   // a stop is said by the process's end
             return 1;
         }
         if (json) { out.println(M.writerWithDefaultPrettyPrinter().writeValueAsString(r)); return 0; }
@@ -480,7 +565,7 @@ public final class Remote {
         catch (Refused e) {
             if (!json) err.print("\r" + " ".repeat(80) + "\r");
             if (c == WIRE) throw e;   // the library connected to says it, in its own words
-            err.println(e.getMessage());
+            if (!Interruptible.CODE.equals(e.code)) err.println(e.getMessage());   // a stop is said by the process's end
             return 1;
         }
         if (json) { out.println(M.writerWithDefaultPrettyPrinter().writeValueAsString(r)); return 0; }
@@ -819,7 +904,7 @@ public final class Remote {
         if (status == 202 || body.isBlank()) return null;
         try {
             JsonNode j = M.readTree(body);
-            if (j.has("jsonrpc")) return body;
+            if (j.has("jsonrpc")) return body.stripLeading();   // the blanks a library writes while a quick answer works are not part of the line (2026-12-05)
             return envelope(id, status == 403 ? -32001 : -32000, j.path("error").path("message").asText("HTTP " + status));
         } catch (IOException e) { return envelope(id, -32000, "not JSON: HTTP " + status); }
     }

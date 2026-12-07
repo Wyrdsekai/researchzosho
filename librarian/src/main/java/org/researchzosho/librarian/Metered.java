@@ -1,6 +1,7 @@
 package org.researchzosho.librarian;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.researchzosho.Stopping;
 import org.researchzosho.drive.DriveClient;
 import org.researchzosho.drive.Gated;
 
@@ -22,8 +23,9 @@ final class Metered {
     record Done(ObjectNode result, Gated.Refused refused, long tookMs, int modelCalls) { }
 
     /**
-     * The work itself, run once the call may spend; {@code mostMs} is the most time it may take under an account service (one job's
-     * minutes there, the use's own), 0 for no such limit. Nothing else stops such a call at those minutes: the service's watch reads jobs.
+     * The work itself, run once the call may spend; {@code mostMs} is the most time it may take under an account service (the minutes a
+     * spending plug-in gave the use; the built-in caps give such a call none, as it is no job), 0 for no such limit. Nothing else stops
+     * such a call at those minutes: the service's watch reads jobs.
      */
     interface Work { Done run(long mostMs) throws IOException; }
 
@@ -35,16 +37,17 @@ final class Metered {
      */
     static ObjectNode run(LibraryStore store, Patrons.Patron patron, ModelEntries.Entry entry, String kind, String status, Function<String, ObjectNode> refused, Work work) throws IOException {
         String refusedBefore = refusedBefore(store, patron, entry);
-        if (refusedBefore != null) return refused.apply(refusedBefore);
-        // under an account service the call is a use of the account's, asked for first (a research run's, so its limits on reading apply),
-        // at the size of a chat turn, which is what such a call comes to; the service's own sentence when it says no
+        if (refusedBefore != null) return signIn(refused.apply(refusedBefore));
+        // under an account service the call is a use of the account's, asked for first under the call's own kind (answer, verify: no job,
+        // held to the month and the fetches as a research run is, 2026-12-04), at the size of a chat turn, which is what such a call comes
+        // to; the service's own sentence when it says no
         ServiceUses.Granted use;
         try {
             double[] est = Hosted.on(store) ? ServiceUses.estimate(store, entry.name(), SpendPurse.CHAT) : new double[]{0, 0};
-            use = ServiceUses.start(store, SpendPurse.RESEARCH, entry.name(), est[0], est[1], "");
+            use = ServiceUses.start(store, kind, entry.name(), est[0], est[1], "");
         } catch (ProtocolError e) {
             if (!"budget_exceeded".equals(e.code)) throw e;
-            return refused.apply(e.getMessage());
+            return signIn(refused.apply(e.getMessage()));
         }
         Tally tally = new Tally(use == null ? null : use.id());
         DriveClient.Purse was = DriveClient.useFor(tally);
@@ -54,11 +57,16 @@ final class Metered {
         long began = System.currentTimeMillis();
         String ended = "failed";
         Done d = null;
+        boolean stopped = false;
         try {
             d = work.run(use != null && use.ceilingMinutes() > 0 ? use.ceilingMinutes() * 60_000L : 0);
             ended = d.refused() != null ? "stopped" : "done";
         } catch (ProtocolError e) {
             ended = "stopped";
+            throw e;
+        } catch (Stopping.Requested e) {   // whoever waited on it stopped it (2026-12-04): its line and its use's end as for any other end, then the stop
+            ended = "stopped";
+            stopped = true;
             throw e;
         } finally {
             DriveClient.useFor(was);
@@ -78,18 +86,32 @@ final class Metered {
             }
             cost += entry.cost(own[0], own[1], own[2]);
             long ms = d != null ? d.tookMs() : System.currentTimeMillis() - began;
-            try { Spend.record(store, "", "", entry, new long[]{own[0], own[1], own[2]}, entry.cost(own[0], own[1], own[2]), Math.max(1, Math.round(ms / 1000.0)), d == null ? "not started" : d.refused() != null ? Jobs.CAPPED : status, kind); }
+            try { Spend.record(store, "", "", entry, new long[]{own[0], own[1], own[2]}, entry.cost(own[0], own[1], own[2]), Math.max(1, Math.round(ms / 1000.0)), d == null ? (stopped ? "stopped" : "not started") : d.refused() != null ? Jobs.CAPPED : status, kind); }
             catch (IOException e) { /* a record, never a reason to lose the answer */ }
+            // under an account service the use is ended now, and what the call cost is what the service counted for it (2026-12-04): a
+            // library there is given no prices, so its own sum is no figure; when the service does not say, nothing is said of it, never a 0
+            Double counted = use == null ? null : d == null ? endLater(use.id(), ended) : ServiceUses.endNow(use.id(), ended);
             if (d != null) {
                 ObjectNode spent = (ObjectNode) d.result().path("spent");
-                spent.put("usd", Math.round(cost * 10000) / 10000.0);
+                if (use == null) spent.put("usd", Math.round(cost * 10000) / 10000.0);
+                else if (counted != null) spent.put("usd", Math.round(counted * 10000) / 10000.0);
+                else spent.remove("usd");
                 spent.put("model_calls", Math.max(d.modelCalls(), tally.calls()));   // every call the drive client counted, the page checks among them
                 spent.put("tokens_in", u[0]); spent.put("tokens_out", u[2]);   // the tokens of every model call of the call, as its line holds them
             }
-            if (use != null) ServiceUses.end(use.id(), ended);
             if (wasPhone == null) Spend.PHONE.remove(); else Spend.PHONE.set(wasPhone);
         }
-        return d.result();
+        return d.refused() != null ? signIn(d.result()) : d.result();
+    }
+
+    /** A use ended whose figure nobody reads (the call ended in an error): told on the library's own thread, as every end is. */
+    private static Double endLater(String use, String state) { ServiceUses.end(use, state); return null; }
+
+    /** A result a refusal stopped, for a caller with no account: where it signs in, beside the sentence (0.8.7). Any other caller's as it is. */
+    static ObjectNode signIn(ObjectNode r) {
+        Vouching.Free free = Vouching.free();
+        if (free != null && r != null) r.put("sign_in", free.signIn());
+        return r;
     }
 
     /** Why the call may not spend on {@code e}, in the library's own sentence; null when it may. */

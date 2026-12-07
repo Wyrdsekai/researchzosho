@@ -19,6 +19,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -47,6 +48,13 @@ class CallWork {
     /** How fast the call's own model calls had their prompts read ({@link DriveClient.Reads}): the pace its next call can be planned by. */
     final DriveClient.Reads reads = new DriveClient.Reads();
     CompletableFuture<Void> ceiling;
+    /**
+     * The stop of whoever waits on the call (2026-12-04): the chat's stop on the web or the phone, Ctrl-C at the terminal; the one the thread
+     * that made the call was under, never asked for when it was under none. The call's threads carry it to every request they make.
+     */
+    final BooleanSupplier caller = Stopping.current();
+    /** How often a wait of the call looks whether it was stopped, as a request's wait does ({@link Stopping}). */
+    static final long LOOK_MS = 250;
 
     /** {@code drive} called no more than {@code slots} at once; {@code graceMs}: how long the end waits for the calls it stopped. */
     CallWork(String name, Researcher.Drive drive, Semaphore slots, LongSupplier clock, long graceMs) {
@@ -61,8 +69,20 @@ class CallWork {
 
     long now() { return clock.getAsLong(); }
 
-    /** Whether a model call may still start: the time is not up, and nothing refused the call. */
-    boolean mayGoOn() { return !over.get() && !ceiling.isDone() && refused.get() == null; }
+    /** Whether a model call may still start: the time is not up, nothing refused the call, and nobody stopped it. */
+    boolean mayGoOn() { return !over.get() && !ceiling.isDone() && refused.get() == null && !stopped(); }
+
+    /** Whether whoever waits on the call stopped it. */
+    boolean stopped() {
+        try { return caller.getAsBoolean(); } catch (RuntimeException e) { return false; }
+    }
+
+    /** Ends the call here when it was stopped: nothing more of it starts, and what it did by then is no result. */
+    void stopHere() {
+        if (!stopped()) return;
+        over.set(true);
+        throw new Stopping.Requested("stopped, because whoever waited on it stopped it");
+    }
 
     /** Ends what is still running (a late proposal, a page that never answers), and waits a moment for their calls to give back what they spent. */
     void end() {
@@ -83,6 +103,7 @@ class CallWork {
             if (ph != null) Spend.PHONE.set(ph);
             try {
                 return Stopping.within(stop, () -> {
+                    Stopping.check();   // the call ended, or whoever waits on it stopped it: nothing more of it starts
                     try { return work.call(); }
                     catch (RuntimeException e) { throw e; }
                     catch (Exception e) { throw new CompletionException(e); }
@@ -133,12 +154,17 @@ class CallWork {
         for (Throwable t = e; t != null; t = t.getCause()) if (t instanceof Gated.Refused r) { refused.compareAndSet(null, r); return; }
     }
 
-    /** Waits for {@code stage}, at most until {@code limit} (null for none) or the ceiling. */
+    /** Waits for {@code stage}, at most until {@code limit} (null for none) or the ceiling, or until whoever waits on the call stops it. */
     void waitFor(CompletableFuture<?> stage, CompletableFuture<?> limit) {
         List<CompletableFuture<?>> any = new ArrayList<>(List.of(stage, ceiling));
         if (limit != null) any.add(limit);
-        try { CompletableFuture.anyOf(any.toArray(CompletableFuture[]::new)).get(); }
-        catch (ExecutionException | CompletionException ignored) { /* the stage failed: what it gave is read below */ }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); over.set(true); }
+        CompletableFuture<Object> first = CompletableFuture.anyOf(any.toArray(CompletableFuture[]::new));
+        while (true) {
+            if (stopped()) { over.set(true); return; }   // looked at four times a second, as a request's wait looks
+            try { first.get(LOOK_MS, TimeUnit.MILLISECONDS); return; }
+            catch (TimeoutException notYet) { /* look again */ }
+            catch (ExecutionException | CompletionException ignored) { return; }   // the stage failed: what it gave is read below
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); over.set(true); return; }
+        }
     }
 }

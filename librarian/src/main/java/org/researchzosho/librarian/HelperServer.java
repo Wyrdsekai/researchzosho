@@ -136,7 +136,11 @@ final class HelperServer implements AutoCloseable {
             if (name.equals(Helper.COMIC.path) && comic != null) { comic.handle(x, rest); return; }   // served by this front itself: the requests carry their pictures
             Managed own = managed.get(name);
             String to = own != null ? own.forRequest() : backends.get(name), container = own != null ? null : containers.get(name);
-            if (container != null) ModelsAwake.usedContainer(container);   // a container of this machine's: its use written down for its idle rule (round C2)
+            // a look (marked with Helpers.LOOK_MARK: a library's status, a plan, its once-a-minute look) is no use, and starts no stopped container
+            // (2026-12-04: a library whose status was asked every minute kept the container from ever sleeping, and a look at a sleeping one
+            // started it); a request without the mark, a library's from before among them, is served as every request was
+            boolean look = "1".equals(x.getRequestHeaders().getFirst(Helpers.LOOK_MARK));
+            if (container != null && !look) ModelsAwake.usedContainer(container);   // a container of this machine's: its use written down for its idle rule (round C2)
             if (own != null && to == null) { reply(x, 503, M.createObjectNode().put("error", own.line()).toString()); return; }   // not loaded now: why, and a new try when it is due
             if (to == null && absent.containsKey(name)) { reply(x, 503, M.createObjectNode().put("error", absent.get(name)).toString()); return; }
             if (to == null) { reply(x, 404, "{\"error\":\"this machine does not serve " + name.replaceAll("[^a-z]", "") + "\"}"); return; }
@@ -153,6 +157,15 @@ final class HelperServer implements AutoCloseable {
                 try { r = http.send(req, HttpResponse.BodyHandlers.ofByteArray()); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); reply(x, 503, "{\"error\":\"interrupted\"}"); return; }
                 catch (IOException e) {
+                    if (look && container != null) {
+                        // a look that finds the container silent: said as the health says it (stopped, and started by the next request; starting
+                        // now), and nothing started; the health's lines are asked again at the next look at the list
+                        healthAt = 0;
+                        String resting = ModelsAwake.restingLine(container);
+                        if (resting != null) reply(x, 503, M.createObjectNode().put("error", resting).toString());
+                        else reply(x, 502, "{\"error\":\"" + name + " does not answer on this machine\"}");
+                        return;
+                    }
                     // a container stopped by the idle rule (or by hand): this request starts it, waits for it, and is sent again once
                     String woke = tries == 0 && container != null ? woken(container, to) : null;
                     if (woke == null) { reply(x, 502, "{\"error\":\"" + name + " does not answer on this machine\"}"); return; }

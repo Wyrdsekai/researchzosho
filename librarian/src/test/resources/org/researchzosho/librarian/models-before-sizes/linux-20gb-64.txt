@@ -7,7 +7,7 @@ SAID<<  Downloading the model Qwen3.6-35B-A3B-UD-Q4_K_M.gguf (about 22 GB) into 
   Asking the model for a first answer, to see that it works with no way out to the network. The model is loaded for this, which can take a few minutes with a large one.
   The model server has no way out to the network: its containers are on a Docker network with no route to anything but this machine. Tried just now: the model answered through it, and an outside address that another container reached could not be reached from inside.
   Done. The model starts by itself at http://127.0.0.1:8211 when the library needs it (it runs on CUDA in Docker), and stops again after 10 minutes with nothing to do, so it only uses the machine while it works. The library is set to use it.
-  the embeddings server (Qwen/Qwen3-Embedding-0.6B) comes up at the same address beside it and stays; search by meaning is on. `researchzosho rebuild` indexes what is already on the shelves with it.
+  The embeddings server (Qwen/Qwen3-Embedding-0.6B) comes up at the same address beside it and stays; search by meaning is on. `researchzosho rebuild` indexes what is already on the shelves with it.
 >>
 FILE config.yaml<<# ResearchZosho: the model server on demand. llama-swap listens on 8211; the server starts on the first request
 # and stops after ttl seconds idle. `researchzosho model status` reads it.

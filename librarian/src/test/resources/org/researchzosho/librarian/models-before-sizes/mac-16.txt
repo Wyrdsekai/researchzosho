@@ -3,10 +3,11 @@ SAID<<  Downloading the model Qwen3.5-9B-Q4_K_M.gguf (about 6 GB) into /home/use
   Downloading mmproj-qwen3.5-9b-F16.gguf (about 1 GB). With it the model can read pictures, such as scanned pages and photographs.
   Fetching llama-swap 255, the small program that starts the model when something needs it and stops it when nothing does.
   Fetching llama.cpp b10929, the program that runs the model, in its version for Metal.
-  downloading Qwen3-Embedding-0.6B-Q8_0.gguf (about 0.6 GB) into /home/user/models
+  Downloading Qwen3-Embedding-0.6B-Q8_0.gguf (about 0.6 GB) into /home/user/models.
   Downloading the guard model Qwen3Guard-Gen-0.6B.Q8_0.gguf (about 0.8 GB) into /home/user/models. It is checked when it is done.
+  Asking the model for a first answer, to see that it works. The model is loaded for this, which can take a few minutes with a large one.
   Done. The model starts by itself at http://127.0.0.1:8211 when the library needs it (it runs on Metal), and stops again after 10 minutes with nothing to do, so it only uses the machine while it works. The library is set to use it.
-  the embeddings server (Qwen/Qwen3-Embedding-0.6B) comes up at the same address beside it and stays; search by meaning is on. `researchzosho rebuild` indexes what is already on the shelves with it.
+  The embeddings server (Qwen/Qwen3-Embedding-0.6B) comes up at the same address beside it and stays; search by meaning is on. `researchzosho rebuild` indexes what is already on the shelves with it.
   A guard model now sits beside the model on the same card, at http://127.0.0.1:8211 (Qwen3Guard, about 0.8 GB to download and GUARD GB of the card). It reads each page a research run fetches first; when it says the page is safe, the model is not asked two of its three questions about the page, which saves time. The question about sexual content involving a child is always asked of the model. The library finds the guard by itself; researchzosho settings set page_guard_drive off turns it off.
   Tried just now: the guard model answered as it should, and the model answered with the guard loaded beside it.
 >>

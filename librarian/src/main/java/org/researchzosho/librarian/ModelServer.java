@@ -10,6 +10,8 @@ import java.nio.channels.FileChannel;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
@@ -44,6 +46,8 @@ import java.util.stream.Stream;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.function.IntPredicate;
+import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -556,11 +560,14 @@ public final class ModelServer {
     static String guardOn(Row row) { return guardOn(row, true); }
 
     /** The same, with the model's picture reader on the card or in RAM ({@code picturesOnCard}) as its install put it. */
-    static String guardOn(Row row, boolean picturesOnCard) {
+    static String guardOn(Row row, boolean picturesOnCard) { return guardOn(row, picturesOnCard, "all"); }
+
+    /** The same on the card `--gpu` names ({@code gpus}, {@link #card}). */
+    static String guardOn(Row row, boolean picturesOnCard, String gpus) {
         if (row == null) return null;
         if (budgetIsRamShare()) return guardFitsBefore(row, budgetGb()) ? "card" : null;
-        Fit f = fitAt(row, freeMiB(), embedTagFor(os) != null ? EMBED_GB * 1024 : 0, picturesOnCard);
-        if (f == null) return guardFits(row, budgetGb()) ? "card" : null;
+        Fit f = fitAt(row, freeMiB(gpus), embedTagFor(os) != null ? EMBED_GB * 1024 : 0, picturesOnCard);
+        if (f == null) return guardFits(row, budgetGb(gpus)) ? "card" : null;
         return guardFits(f) ? "card" : null;
     }
 
@@ -585,26 +592,43 @@ public final class ModelServer {
     }
 
     /**
+     * Where the kernel says which cores of a hybrid processor are which: {@code cpu_core/cpus} lists the logical CPUs of the performance
+     * cores ("0-5"), {@code cpu_atom/cpus} those of the efficiency cores ("6-13"; a processor with low-power cores as well lists them in
+     * {@code cpu_lowpower/cpus}). A processor of one kind has none of them. Read under the folder the test task names in
+     * {@code researchzosho.sys}, as {@link Gpu}'s readers are, so that no test reads the machine it runs on; a test points it at a stand-in.
+     */
+    static volatile Path SYS_CPU = Path.of(System.getProperty("researchzosho.sys", "/sys")).resolve("devices");
+
+    /**
+     * Where the kernel does not say which cores are which, a core counts as fast when its top frequency is at least this share of the
+     * fastest core's. Two hybrid processors were measured with the experts in RAM, and on both the slower cores held the writing back: an
+     * earlier laptop's efficiency cores at 79 % of the performance cores' top frequency halved it, and on 2026-12-04 a processor's at 86 %
+     * (4.4 GHz beside 5.1) made it 10 tokens a second where its six performance cores alone wrote 26. The share was 85 % until then, which
+     * took the second one's efficiency cores; at 90 % neither measured processor's slower cores count. The kernel's own list decides on
+     * both today; the share is for a processor the kernel lists no kinds for (one of a single kind, whose cores all count, or a hybrid
+     * processor of another maker, or an older kernel).
+     */
+    static final double FAST_SHARE = 0.90;
+
+    /**
      * The cores to run on, one logical CPU for each fast physical core. With experts in RAM the CPU does real work, and the wrong count
      * is expensive: sixteen threads on eight cores wrote 7 tokens a second where eight wrote 34, and a laptop's efficiency cores halved it.
-     * Linux reads the core map and each core's top frequency; macOS asks for its performance cores; elsewhere, the physical cores.
+     * Linux reads the core map (lscpu) and takes the cores of the kernel's list of performance cores ({@link #SYS_CPU}), or where the kernel
+     * lists no kinds, the cores whose top frequency is near the fastest's ({@link #FAST_SHARE}); macOS asks for its performance cores
+     * (hw.perflevel0); Windows counts the physical cores, of every kind: the count it asks for (Win32_Processor's NumberOfCores) does not tell
+     * the kinds apart. Empty when the core map cannot be read: llama.cpp then chooses its threads itself, as it always did then.
      */
     static List<Integer> fastCores() {
         try {
             if (os == Os.linux) {
-                Result r = runner.run(List.of("lscpu", "-p=CPU,CORE,MAXMHZ"));
-                Map<String, double[]> byCore = new LinkedHashMap<>();   // core → [first logical cpu, max MHz]
-                for (String line : r.out().split("\\R")) {
-                    if (line.startsWith("#") || line.isBlank()) continue;
-                    String[] f = line.split(",");
-                    if (f.length < 2) continue;
-                    double mhz = f.length > 2 && !f[2].isBlank() ? Double.parseDouble(f[2]) : 0;
-                    byCore.putIfAbsent(f[1], new double[]{Double.parseDouble(f[0]), mhz});
+                Map<String, double[]> byCore = coreMap();
+                Set<Integer> performance = cpuList(SYS_CPU.resolve("cpu_core").resolve("cpus"));
+                if (performance != null) {
+                    List<Integer> out = new ArrayList<>();
+                    for (double[] v : byCore.values()) if (performance.contains((int) v[0])) out.add((int) v[0]);
+                    if (!out.isEmpty()) return out;
                 }
-                double top = byCore.values().stream().mapToDouble(v -> v[1]).max().orElse(0);
-                List<Integer> out = new ArrayList<>();
-                for (double[] v : byCore.values()) if (top == 0 || v[1] >= top * 0.85) out.add((int) v[0]);
-                return out;
+                return byFrequency(byCore, FAST_SHARE);
             }
             Result r = os == Os.macos ? runner.run(List.of("sh", "-c", "sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || sysctl -n hw.physicalcpu"))
                     : runner.run(List.of("powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor | Measure-Object -Property NumberOfCores -Sum).Sum"));
@@ -613,6 +637,44 @@ public final class ModelServer {
             for (int i = 0; i < n; i++) out.add(i);
             return out;
         } catch (Exception e) { return List.of(); }
+    }
+
+    /** The machine's cores as lscpu maps them (Linux), in its order: each physical core → {its first logical CPU, its top frequency in MHz, 0 when not given}. */
+    static Map<String, double[]> coreMap() throws Exception {
+        Result r = runner.run(List.of("lscpu", "-p=CPU,CORE,MAXMHZ"));
+        Map<String, double[]> byCore = new LinkedHashMap<>();
+        for (String line : r.out().split("\\R")) {
+            if (line.startsWith("#") || line.isBlank()) continue;
+            String[] f = line.split(",");
+            if (f.length < 2) continue;
+            double mhz = f.length > 2 && !f[2].isBlank() ? Double.parseDouble(f[2]) : 0;
+            byCore.putIfAbsent(f[1], new double[]{Double.parseDouble(f[0]), mhz});
+        }
+        return byCore;
+    }
+
+    /** The first logical CPU of each core whose top frequency is at least {@code share} of the fastest's; every core when no frequency is given. */
+    static List<Integer> byFrequency(Map<String, double[]> byCore, double share) {
+        double top = byCore.values().stream().mapToDouble(v -> v[1]).max().orElse(0);
+        List<Integer> out = new ArrayList<>();
+        for (double[] v : byCore.values()) if (top == 0 || v[1] >= top * share) out.add((int) v[0]);
+        return out;
+    }
+
+    /** A list of logical CPUs as the kernel writes it ("0-5", "0,2,4-7") as numbers; null when the file is not there or not such a list. */
+    static Set<Integer> cpuList(Path file) {
+        try {
+            if (!Files.isRegularFile(file)) return null;
+            String t = Files.readString(file, StandardCharsets.US_ASCII).strip();
+            if (!t.matches("\\d+(-\\d+)?(,\\d+(-\\d+)?)*")) return null;
+            Set<Integer> out = new HashSet<>();
+            for (String part : t.split(",")) {
+                String[] ends = part.split("-");
+                int from = Integer.parseInt(ends[0]), to = Integer.parseInt(ends[ends.length - 1]);
+                for (int i = from; i <= to; i++) out.add(i);
+            }
+            return out;
+        } catch (IOException | RuntimeException e) { return null; }
     }
 
     /**
@@ -630,6 +692,12 @@ public final class ModelServer {
         return budgetGb();
     }
 
+    /** The same for the card `--gpu` names ({@code gpus}, {@link #card}); for none named, as above. */
+    static double gpuFreeGb(String gpus) {
+        Card named = card(gpus);
+        return named != null ? named.freeMiB() / 1024.0 : gpuFreeGb();
+    }
+
     /** The flags an experts-in-RAM row adds: where the experts go, and the threads. "" for a dense row, which runs as it always did. */
     static String moeAndThreads(Row row) { return moeAndThreads(row, null); }
 
@@ -637,7 +705,10 @@ public final class ModelServer {
      * The same, where the install chose the flags ({@code placement}, from {@link Fit#placement}: where the experts and the picture reader
      * go, for a dense row too); null works them out now from the card as it is, as every release did.
      */
-    static String moeAndThreads(Row row, String placement) {
+    static String moeAndThreads(Row row, String placement) { return moeAndThreads(row, placement, "all"); }
+
+    /** The same on the card `--gpu` names ({@code gpus}, {@link #card}), when the flags are worked out now. */
+    static String moeAndThreads(Row row, String placement, String gpus) {
         List<Integer> cores = row.moe() == null ? List.of() : fastCores();
         String threads = cores.isEmpty() ? "" : " -t " + cores.size() + " -tb " + cores.size();
         if (placement != null) return (placement.isEmpty() ? "" : " " + placement) + threads;
@@ -645,8 +716,8 @@ public final class ModelServer {
         if (budgetIsRamShare()) { String before = placementBefore(row); return (before.isEmpty() ? "" : " " + before) + threads; }
         Sizes s = SIZES.get(row.name());
         double picture = VISION.containsKey(row.name()) ? (s != null ? s.pictureMiB() / 1024.0 : VISION_GB) : 0;   // its picture file's measured share
-        double also = picture + (embedTagFor(os) != null && os == Os.linux ? EMBED_GB : 0) + (guardOn(row) != null ? GUARD_GB : 0);   // the guard beside it, when it has room
-        String moe = moeArgs(row, os == Os.macos ? 0 : freeMiB() / 1024, also);
+        double also = picture + (embedTagFor(os) != null && os == Os.linux ? EMBED_GB : 0) + (guardOn(row, true, gpus) != null ? GUARD_GB : 0);   // the guard beside it, when it has room
+        String moe = moeArgs(row, os == Os.macos ? 0 : freeMiB(gpus) / 1024, also);
         // a card too small for even one layer of experts is too small for the picture reader as well: it runs from RAM (slower pictures, 0.9 GB back)
         String pictures = moe.equals("--cpu-moe") && VISION.containsKey(row.name()) ? " --no-mmproj-offload" : "";
         return (moe.isEmpty() ? "" : " " + moe) + pictures + threads;
@@ -656,14 +727,23 @@ public final class ModelServer {
      * The card memory free for a choice now, in MiB: on an NVIDIA card what nvidia-smi says is free, with what this program's own model
      * server holds on it counted as free ({@link #ownHeldMiB}), so that `model install` given again does not choose smaller because its own
      * model is loaded; elsewhere, or when nothing can be read, the whole budget ({@link #budgetGb}), as {@link #gpuFreeGb} has it. The free
-     * memory is the first card's that nvidia-smi lists, whatever card `--gpu <index>` names (as it always was read).
+     * memory is the first card's that nvidia-smi lists (as it always was read); {@link #freeMiB(String)} reads the card `--gpu` names.
      */
-    static double freeMiB() {
+    static double freeMiB() { return freeMiB("all"); }
+
+    /**
+     * The same for the card `--gpu` names ({@code gpus}: its index or its identifier, {@link #card}), with what this program's own model server
+     * holds on that card counted as free. Until 2026-12-04 the first card's was read whatever card was named, and `model install --gpu 2` sized
+     * the model by card 0. For none named ("all"), or a name nvidia-smi does not list, as {@link #freeMiB()} reads it.
+     */
+    static double freeMiB(String gpus) {
         // Windows chose by the card's whole memory before the sizes were measured, and keeps it: what its own llama-server holds there
         // cannot be told apart (its proxy starts it as a plain program, and nvidia-smi gives no memory for a process under Windows' display
         // driver), so a model of its own that is loaded never makes an install given again choose smaller
         if (os == Os.windows) { double card = cardMiB(); return card > 0 ? card : budgetGb() * 1024; }
         if (gpu().kind() == Gpu.Kind.nvidia) {
+            Card named = card(gpus);
+            if (named != null) return named.freeMiB() + ownHeldMiB(named);
             try {
                 Result r = runner.run(List.of("nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"));
                 if (r.code() == 0) return Double.parseDouble(r.out().strip().split("\\R")[0].strip()) + ownHeldMiB();
@@ -677,7 +757,10 @@ public final class ModelServer {
      * (the model, the embeddings server, the guard), each the container's first process (docker inspect), as nvidia-smi lists them. 0 when
      * none runs or nothing can be read. Another program's model server is not counted: what it holds is not free.
      */
-    static double ownHeldMiB() {
+    static double ownHeldMiB() { return ownHeldMiB(null); }
+
+    /** The same on one card ({@code on}, by its identifier); on every card when it is null. */
+    static double ownHeldMiB(Card on) {
         if (os != Os.linux) return 0;
         try {
             Set<String> pids = new HashSet<>();
@@ -687,23 +770,83 @@ public final class ModelServer {
                 if (pid.matches("[1-9]\\d*")) pids.add(pid);
             }
             if (pids.isEmpty()) return 0;
-            Result apps = runner.run(List.of("nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"));
+            Result apps = runner.run(List.of("nvidia-smi", on == null ? "--query-compute-apps=pid,used_memory" : "--query-compute-apps=gpu_uuid,pid,used_memory", "--format=csv,noheader,nounits"));
             if (apps.code() != 0) return 0;
             double held = 0;
             for (String line : apps.out().split("\\R")) {
-                String[] f = line.split(",");
-                if (f.length == 2 && pids.contains(f[0].strip()) && f[1].strip().matches("\\d+")) held += Double.parseDouble(f[1].strip());
+                List<String> f = new ArrayList<>(List.of(line.split(",")));
+                if (on != null && (f.size() != 3 || !f.remove(0).strip().equalsIgnoreCase(on.uuid()))) continue;   // another card's process
+                if (f.size() == 2 && pids.contains(f.get(0).strip()) && f.get(1).strip().matches("\\d+")) held += Double.parseDouble(f.get(1).strip());
             }
             return held;
         } catch (Exception e) { return 0; }
     }
 
     /**
+     * One NVIDIA card as nvidia-smi lists it: its index and its identifier (either is what `--gpu` takes, as Docker's {@code --gpus device=}
+     * does), its name, its whole memory and what is free of it now, in MiB.
+     */
+    record Card(String index, String uuid, String name, double totalMiB, double freeMiB) {
+        /** Whether {@code named} (an index, or an identifier in any case) is this card. */
+        boolean is(String named) { String n = named.strip(); return n.equals(index) || n.equalsIgnoreCase(uuid); }
+    }
+
+    /** Every NVIDIA card nvidia-smi lists, in its order; empty when it lists none or cannot be asked (a line that is not a card is not one). */
+    static List<Card> cards() {
+        try {
+            Result r = runner.run(List.of("nvidia-smi", "--query-gpu=index,uuid,memory.total,memory.free,name", "--format=csv,noheader,nounits"));
+            if (r.code() != 0) return List.of();
+            List<Card> out = new ArrayList<>();
+            for (String line : r.out().split("\\R")) {
+                String[] f = line.split(",", 5);
+                if (f.length < 5 || !f[0].strip().matches("\\d+") || !f[2].strip().matches("\\d+") || !f[3].strip().matches("\\d+")) continue;
+                out.add(new Card(f[0].strip(), f[1].strip(), f[4].strip(), Double.parseDouble(f[2].strip()), Double.parseDouble(f[3].strip())));
+            }
+            return out;
+        } catch (Exception e) { return List.of(); }
+    }
+
+    /** Whether `--gpu` named one card ({@code gpus}); "all", the default, names none: the container sees every card. */
+    static boolean namesACard(String gpus) { return gpus != null && !gpus.isBlank() && !gpus.strip().equals("all"); }
+
+    /**
+     * The NVIDIA card `--gpu` names ({@code gpus}) on Linux, where the name goes to Docker's {@code --gpus device=}; null when none is named,
+     * on another system, and for a name nvidia-smi does not list (an install refuses that one before anything: {@link #cardMissing}).
+     */
+    static Card card(String gpus) {
+        if (os != Os.linux || !namesACard(gpus)) return null;
+        for (Card c : cards()) if (c.is(gpus)) return c;
+        return null;
+    }
+
+    /**
+     * What an install says when `--gpu` names a card nvidia-smi does not list, in words that follow "The model could not be set up: ";
+     * null when it names none, names cards nvidia-smi lists (a list of several, "0,1", which Docker takes too, is read as before: by the
+     * first card), or nvidia-smi lists none (an AMD or Intel GPU, which Docker is given by its number as before).
+     */
+    static String cardMissing(String gpus) {
+        if (os != Os.linux || !namesACard(gpus)) return null;
+        List<Card> listed = cards();
+        String missing = null;
+        for (String one : gpus.split(",")) if (missing == null && listed.stream().noneMatch(c -> c.is(one))) missing = one.strip();
+        if (listed.isEmpty() || missing == null) return null;
+        List<String> each = listed.stream().map(c -> "card " + c.index() + " (" + c.name() + ", " + gb(Math.round(c.totalMiB() / 1024.0)) + " GB)").toList();
+        String all = each.size() == 1 ? each.get(0) : String.join(", ", each.subList(0, each.size() - 1)) + " and " + each.get(each.size() - 1);
+        return "this machine has no graphics card " + missing + ", which --gpu names. Its cards, as nvidia-smi lists them: " + all
+                + ". Nothing was set up. To set the model up on one of them: researchzosho model install --gpu <its number>";
+    }
+
+    /**
      * The card's whole memory in MiB, as nvidia-smi gives it for the largest NVIDIA card (Linux, Windows); an AMD or Intel GPU's allotment;
      * -1 where there is no such limit to know (a Mac's one pool of memory).
      */
-    static double cardMiB() {
+    static double cardMiB() { return cardMiB("all"); }
+
+    /** The same for the card `--gpu` names ({@code gpus}, {@link #card}); for none named, as above. */
+    static double cardMiB(String gpus) {
         if (os == Os.macos) return -1;
+        Card named = card(gpus);
+        if (named != null) return named.totalMiB();
         try {
             Result r = runner.run(List.of("nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"));
             double best = -1;
@@ -883,11 +1026,31 @@ public final class ModelServer {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final HttpClient PROBE_HTTP = Outbound.client(HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(2)).build());
 
-    /** What the proxy at {@code base} has loaded now: llama-swap's /running, as it answers; "" when it does not. A seam: the test suite reads no proxy of the machine. */
-    public static Function<String, String> loaded = base -> {
-        try { return PROBE_HTTP.send(HttpRequest.newBuilder(URI.create(base + "/running")).timeout(Duration.ofSeconds(3)).GET().build(), HttpResponse.BodyHandlers.ofString()).body(); }
-        catch (Exception e) { return ""; }
-    };
+    /**
+     * What the proxy at {@code base} has loaded now: llama-swap's /running, as it answers (an answer with no body as its status, "HTTP
+     * 404", so that a server that answered is told from one that did not); "" when nothing answers. A seam: the test suite reads no proxy
+     * of the machine.
+     */
+    public static Function<String, String> loaded = ModelServer::runningAt;
+
+    /** The reading {@link #loaded} makes unless a test stands in for it: one GET of /running, which starts nothing. */
+    static String runningAt(String base) {
+        try {
+            HttpResponse<String> r = PROBE_HTTP.send(HttpRequest.newBuilder(URI.create(base + "/running")).timeout(Duration.ofSeconds(3)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            return r.body().isEmpty() && r.statusCode() != 200 ? "HTTP " + r.statusCode() : r.body();
+        } catch (Exception e) { return ""; }
+    }
+
+    /**
+     * The idle minutes this machine's own model server gives the embeddings server beside the model: the {@code ttl} of its entry
+     * {@value #EMBED_NAME} in the config `model install` wrote, in minutes; -1 when there is no such config or entry.
+     */
+    static int embedIdleOfInstall() {
+        try {
+            Matcher et = Pattern.compile("(?m)^  \"" + EMBED_NAME + "\":\\n(?:    .*\\n)*?    ttl: (\\d+)$").matcher(Files.readString(dir().resolve("config.yaml"), StandardCharsets.UTF_8));
+            return et.find() ? Integer.parseInt(et.group(1)) / 60 : -1;
+        } catch (IOException | RuntimeException e) { return -1; }
+    }
 
     /** Whether a proxy answers at {@code base}: llama-swap's /health says OK; any other server's model list will do. */
     public static Predicate<String> health = base -> {
@@ -995,6 +1158,12 @@ public final class ModelServer {
         };
     }
 
+    /** The same for the card `--gpu` names ({@code gpus}, {@link #card}): that card's whole memory, in whole GB; for none named, as above. */
+    static double budgetGb(String gpus) {
+        Card named = card(gpus);
+        return named != null ? Math.round(named.totalMiB() / 1024.0) : budgetGb();
+    }
+
     /** What the server runs on here, for the offer: "the Ada" is not known, the backend is. */
     static String backend() {
         return switch (os) {
@@ -1035,10 +1204,13 @@ public final class ModelServer {
      * RAM, and the embeddings server beside the model when one will be installed. Null when no measured model fits; {@code only}: the one
      * row to fit (a row the person named).
      */
-    static Fit suggested(Row only) {
+    static Fit suggested(Row only) { return suggested(only, "all"); }
+
+    /** The same for the card `--gpu` names ({@code gpus}, {@link #card}): its free memory. */
+    static Fit suggested(Row only, String gpus) {
         // A share of RAM is an estimate with its own margin, and nothing was measured on such a machine, so its choice stays the one of before; a measurement there would change that.
         if (budgetIsRamShare()) return asBefore(only);
-        return suggestedFor(freeMiB(), ramGb(), embedTagFor(os) != null, only);
+        return suggestedFor(freeMiB(gpus), ramGb(), embedTagFor(os) != null, only);
     }
 
     /**
@@ -1066,7 +1238,7 @@ public final class ModelServer {
     }
 
     /** The choice for {@code only} with the embeddings server beside it as this machine installs one, never without it: what an install of an earlier release is re-sized to. */
-    static Fit besideItsEmbed(Row only) { return choose(freeMiB(), ramGb(), embedTagFor(os) != null, only); }
+    static Fit besideItsEmbed(Row only, String gpus) { return choose(freeMiB(gpus), ramGb(), embedTagFor(os) != null, only); }
 
     /** Why there is no embeddings server beside a model that was given the card's memory, in words that follow "because". */
     static final String EMBED_GAVE_WAY = "the model was given the card's memory: the two do not fit on it together";
@@ -1082,8 +1254,11 @@ public final class ModelServer {
      * The sentence for a card no measured model fits (or not the row the person named), with the card's numbers: what it has, what is free,
      * and what the smallest needs free. Words that follow "The model could not be set up: ".
      */
-    static String noneFitsSaid(Row only) {
-        double free = freeMiB(), total = cardMiB(), ram = ramGb(), also = 0;   // reached when nothing fits even with the embeddings server given way
+    static String noneFitsSaid(Row only) { return noneFitsSaid(only, "all"); }
+
+    /** The same for the card `--gpu` names ({@code gpus}, {@link #card}): its numbers. */
+    static String noneFitsSaid(Row only, String gpus) {
+        double free = freeMiB(gpus), total = cardMiB(gpus), ram = ramGb(), also = 0;   // reached when nothing fits even with the embeddings server given way
         Row least = null; double need = 0;
         for (Row r : only == null ? ROWS : List.of(only)) {
             Sizes s = SIZES.get(r.name());
@@ -1104,12 +1279,15 @@ public final class ModelServer {
      * What an install says of the setting it chose, in a sentence or two for a person: when it is not the row's largest (fewer requests at
      * once, smaller pieces of a long page at a time), and when the picture reader is in RAM. "" when the model runs as it was measured to.
      */
-    static String fitSaid(Fit f) {
+    static String fitSaid(Fit f) { return fitSaid(f, "all"); }
+
+    /** The same, of the card `--gpu` names ({@code gpus}, {@link #card}). */
+    static String fitSaid(Fit f, String gpus) {
         if (f == null) return "";
         Held top = SIZES.get(f.row().name()).settings().get(0);
         List<String> said = new ArrayList<>();
         String card = os == Os.macos ? "The memory this Mac lets its graphics use is " + gb(budgetGb()) + " GB"
-                : "The graphics card has " + gb(Math.round(Math.max(cardMiB(), f.freeMiB()) / 1024.0)) + " GB, " + gb(Math.round(f.freeMiB() / 102.4) / 10.0) + " GB of it free";
+                : "The graphics card has " + gb(Math.round(Math.max(cardMiB(gpus), f.freeMiB()) / 1024.0)) + " GB, " + gb(Math.round(f.freeMiB() / 102.4) / 10.0) + " GB of it free";
         String model = "the model " + f.row().name();   // named here: this is said before the line that names the file being downloaded
         if (f.held().parallel() != top.parallel())
             said.add(card + ", so " + model + " is set up for " + requests(f.held().parallel()) + " instead of " + number(top.parallel())
@@ -1391,7 +1569,7 @@ public final class ModelServer {
                 + "exec docker run --rm --name " + CONTAINER + " " + devices
                 + (row.moe() == null || fastCores().isEmpty() ? "" : " --cpuset-cpus=" + String.join(",", fastCores().stream().map(String::valueOf).toList()))
                 + " -p 127.0.0.1:$1:8080 -v " + modelFile.getParent() + ":/m ghcr.io/ggml-org/llama.cpp:" + image + " \\\n"
-                + "  -m /m/" + modelFile.getFileName() + (Files.isRegularFile(visionFile(row, modelFile)) ? " --mmproj /m/" + visionFile(row, modelFile).getFileName() : "") + " --host 0.0.0.0 --port 8080 --jinja -c " + row.ctx() + " --parallel " + row.parallel() + " -ngl 99 --flash-attn on" + moeAndThreads(row, placement)
+                + "  -m /m/" + modelFile.getFileName() + (Files.isRegularFile(visionFile(row, modelFile)) ? " --mmproj /m/" + visionFile(row, modelFile).getFileName() : "") + " --host 0.0.0.0 --port 8080 --jinja -c " + row.ctx() + " --parallel " + row.parallel() + " -ngl 99 --flash-attn on" + moeAndThreads(row, placement, gpus)
                 + (row.extra().isEmpty() ? "" : " \\\n  " + row.extra()) + "\n";
         String listen = (share ? "0.0.0.0" : "127.0.0.1") + ":" + PORT;
         Path swap = dir.resolve(os == Os.windows ? "llama-swap.exe" : "llama-swap");
@@ -2041,7 +2219,7 @@ public final class ModelServer {
         writeFiles(dir, had);
         rewriteNet(dir, netProperties(m));
         restartProxy(dir, unitPath(os), new PrintStream(OutputStream.nullOutputStream()));
-        Why why = whyNotStarted(said, asked, dir.resolve(START_LOG));
+        Why why = whyNotStarted(said, asked, dir.resolve(START_LOG), m.getOrDefault("gpus", "all"));
         return "!it does not start, because " + why.because() + ". The model server stays set up as it was, and the library's settings are as they were. " + why.then();
     }
 
@@ -2178,33 +2356,43 @@ public final class ModelServer {
             if (off && on.code() == 0) {
                 Files.createDirectories(Config.home());
                 Files.writeString(lingerKept(), "# ResearchZosho: `researchzosho model install` turned login linger on for " + user + " on " + LocalDate.now()
-                        + "; it was off. `researchzosho model uninstall` turns it off again when no service of this program's is left.\n", StandardCharsets.UTF_8);
+                        + "; it was off. It is turned off again when the last service of this program's is uninstalled (model, service or helpers).\n", StandardCharsets.UTF_8);
             }
         } catch (Exception ignored) { }
     }
 
+    /** What every uninstall of this program's says when it turned login linger off again ({@link #lingerBack(Runner)}): the one sentence. */
+    static final String LINGER_OFF = "Login linger, which the model server's install turned on, is off again: no service of this program's is left that needs it.";
+
+    /** {@link #lingerBack(Runner)} for the model server's own uninstall (Linux), through this class's runner. */
+    static String lingerBack() { return os == Os.linux ? lingerBack(runner) : ""; }
+
     /**
-     * Login linger off again, when this program turned it on ({@link #lingerOn}) and no other service of this program's is set up for
-     * this person (the library's own, the helpers'), which runs with it as it is now; never when it was on before. The words that say it
-     * for uninstall ("" when nothing changed); when a service of this program's still runs with it, it stays, and so does the record.
+     * Login linger off again, when this program turned it on ({@link #lingerOn}: only the model server's install does; the library's own
+     * service's install and the helpers' print a hint and leave it as it is) and no service of this program's is set up for this person any
+     * more: the model server's, the library's own, the helpers', whichever of their uninstalls removed the last of them; never when it was on
+     * before. Each of the three uninstalls calls it on Linux once its own unit files are gone ({@code run}: how that uninstall runs a command),
+     * so the rule and its sentence are one. Until 2026-12-04 only `model uninstall` read the record, and linger stayed on when the library's
+     * service or the helpers went last. {@link #LINGER_OFF}, or "" when nothing changed; when a service of this program's still runs with
+     * linger as it is now, it stays, and so does the record.
      */
-    static String lingerBack() {
-        if (os != Os.linux || !Files.isRegularFile(lingerKept())) return "";
+    static String lingerBack(Runner run) {
+        if (!Files.isRegularFile(lingerKept())) return "";
         try {
-            if (!otherUnits().isEmpty()) return "";
-            Result r = runner.run(List.of("loginctl", "disable-linger", System.getProperty("user.name")));
+            if (!ownUnits().isEmpty()) return "";
+            Result r = run.run(List.of("loginctl", "disable-linger", System.getProperty("user.name")));
             if (r.code() != 0) return "";
             Files.deleteIfExists(lingerKept());
-            return "; login linger, which the install turned on, is off again";
+            return LINGER_OFF;
         } catch (Exception e) { return ""; }
     }
 
-    /** The services of this program's other than this model server that are set up for this person (Linux): their unit files' names. */
-    static List<String> otherUnits() throws IOException {
+    /** The services of this program's that are set up for this person (Linux): the names of their unit files in the person's systemd folder. */
+    static List<String> ownUnits() throws IOException {
         Path units = unitPath(Os.linux).getParent();
         if (units == null || !Files.isDirectory(units)) return List.of();
         try (Stream<Path> in = Files.list(units)) {
-            return in.map(u -> u.getFileName().toString()).filter(n -> n.endsWith(".service") && n.startsWith(Service.NAME) && !n.equals(UNIT + ".service")).sorted().toList();
+            return in.map(u -> u.getFileName().toString()).filter(n -> n.endsWith(".service") && n.startsWith(Service.NAME)).sorted().toList();
         }
     }
 
@@ -2272,6 +2460,7 @@ public final class ModelServer {
      * says is the reason ({@link #whyNotStarted}). The words for "The model could not be set up: …": the reason, what stays, what to do.
      */
     static String failed(Path dir, boolean made, String asked, String model, Path models) throws Exception {
+        String gpus = planGpus(dir);   // read before the plan goes: the card the reason's numbers are of
         String left = removeService();
         Result said = model == null ? null : startOnce(dir);
         if (os == Os.linux) {
@@ -2286,7 +2475,7 @@ public final class ModelServer {
         try (Stream<Path> in = Files.list(dir)) {
             for (Path f : in.toList()) { String n = f.getFileName().toString(); if (ownName(n) && !keptAfterFailure(n) && !Files.isDirectory(f, LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(f); }
         }
-        Why why = model == null ? new Why(asked, "To try again: researchzosho model install") : whyNotStarted(said, asked, dir.resolve(START_LOG));
+        Why why = model == null ? new Why(asked, "To try again: researchzosho model install") : whyNotStarted(said, asked, dir.resolve(START_LOG), gpus);
         String what = model == null ? "the model server" : "the model";
         Files.writeString(dir.resolve(LAST_TRY), "# ResearchZosho: the last `model install` on this machine did not work\nfailed=" + LocalDate.now() + "\nreason=" + (what + " did not start, because " + why.because()).replace("\n", " ") + "\n", StandardCharsets.UTF_8);
         return (left.isEmpty() ? "" : left + " ") + (model == null ? what : "it") + " did not start, because " + why.because() + ". Nothing of the model server is left running or set to start, and "
@@ -2309,15 +2498,114 @@ public final class ModelServer {
      * The model's program started once by its own start script, the proxy stopped, so that its own last words can be read: the proxy
      * keeps them from its log, and the container is started with --rm, so they go with it. Started with no port given ("": Docker picks
      * a free one of the loopback; a start script with no way out uses none). What it said is kept in {@link #START_LOG}. A model that
-     * does not stop by itself within the runner's time is stopped. Null where there is no start script (not Linux, a guard alone).
+     * does not stop by itself within the runner's time is stopped. On macOS and Windows, {@link #startServerOnce}. Null where there is no
+     * start script (a guard alone).
      */
     static Result startOnce(Path dir) throws Exception {
+        if (os != Os.linux) return startServerOnce(dir);
         Path run = dir.resolve("run.sh");
-        if (os != Os.linux || !Files.isRegularFile(run)) return null;
+        if (!Files.isRegularFile(run)) return null;
         Result r = runner.run(List.of(run.toString(), ""));
         runner.run(List.of("docker", "stop", CONTAINER));
         Files.writeString(dir.resolve(START_LOG), r.out() == null ? "" : r.out(), StandardCharsets.UTF_8);
         return r;
+    }
+
+    /**
+     * On macOS and Windows the model's server is a program the proxy starts by the command in its config (the model's entry, the first):
+     * that command run once by the installer, with the proxy's service taken out before ({@link #failed}), so that the program's own words
+     * can be read; they are kept in {@link #START_LOG}. A program still loading when the runner's time is up is stopped. Only an install
+     * whose model did not answer pays for it. Null when the config names no command, or the command could not be started at all (then
+     * what the proxy answered is the reason).
+     *
+     * <p>It listens on a port nothing holds ({@link #oncePort}), and is started once the servers the proxy had started have let go of
+     * theirs ({@link #lettingGo}). Seen on a Mac on 2026-12-05, with a model file that could not load: started on the port the proxy
+     * gives first, 32 ms after the proxy was taken out, it met "couldn't bind HTTP server socket", and the install said it did not
+     * recognise the reason, where the reason was the file. A server still letting go also still holds its memory, and a second load
+     * beside it could run out of it and be read as the reason.
+     */
+    static Result startServerOnce(Path dir) throws Exception {
+        Path cfg = dir.resolve("config.yaml");
+        if (!Files.isRegularFile(cfg)) return null;
+        String y = Files.readString(cfg, StandardCharsets.UTF_8);
+        Matcher cmd = Pattern.compile("(?m)^    cmd: (.+)$").matcher(y), port = Pattern.compile("(?m)^startPort: (\\d+)\\s*$").matcher(y);
+        if (!cmd.find()) return null;
+        int first = port.find() ? Integer.parseInt(port.group(1)) : PORT == 8211 ? 10001 : PORT + 1;
+        lettingGo(first);
+        boolean standIn = runner != REAL_RUNNER && oncePort == FREE_PORT;   // a test's machine has no ports: the proxy's first, as its config says
+        int free = standIn ? -1 : oncePort.getAsInt();
+        List<String> words = commandWords(cmd.group(1).strip().replace("${PORT}", String.valueOf(free > 0 ? free : first)), os);
+        Result r;
+        if (words.isEmpty()) return null;
+        try { r = runner.run(words); } catch (IOException | RuntimeException e) { return null; }   // a command the system would not start, or would not take as written
+        Files.writeString(dir.resolve(START_LOG), r.out() == null ? "" : r.out(), StandardCharsets.UTF_8);
+        return r;
+    }
+
+    /** A port of this machine's loopback that nothing listens on now; -1 when none can be had. */
+    static final IntSupplier FREE_PORT = () -> {
+        try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) { return s.getLocalPort(); } catch (IOException e) { return -1; }
+    };
+    /** The port the one start of the model's program listens on ({@link #startServerOnce}); a test hands in its own. */
+    static volatile IntSupplier oncePort = FREE_PORT;
+
+    /** Whether a port of this machine's loopback is held now: it cannot be taken. Nothing is connected to. */
+    static final IntPredicate LISTENS = p -> {
+        try (ServerSocket s = new ServerSocket(p, 1, InetAddress.getLoopbackAddress())) { return false; } catch (IOException e) { return true; }
+    };
+    /** How {@link #lettingGo} looks at a port; a test hands in its own. */
+    static volatile IntPredicate listens = LISTENS;
+    /** How many ports the proxy gives from its first: the model's, the embeddings server's and the guard's. */
+    static final int PROXY_PORTS = 3;
+    /** How many times {@link #lettingGo} looks, a quarter of a second apart at most: ten seconds. */
+    static final int LETTING_GO_LOOKS = 40;
+
+    /**
+     * Waits until the servers the proxy had started have gone: nothing holds the ports it gives them ({@code first} and the next
+     * ones), ten seconds at most. The proxy is taken out a moment before, and a server it had started may take that moment to stop.
+     */
+    static void lettingGo(int first) throws InterruptedException {
+        if (runner != REAL_RUNNER && listens == LISTENS) return;   // a test's machine has no ports
+        for (int look = 0; look < LETTING_GO_LOOKS; look++) {
+            boolean any = false;
+            for (int p = first; p < first + PROXY_PORTS && !any; p++) any = listens.test(p);
+            if (!any) return;
+            Thread.sleep(Math.min(SECOND_MS, 250));
+        }
+    }
+
+    /**
+     * A command as a config of this program's holds it, in its words: split at the spaces outside quotes. On macOS a word in single quotes
+     * ('{"k":"v"}', the form {@link #serverArgs} writes there) loses them, as a shell reading it would take them off; on Windows a word in
+     * double quotes ("{\"k\":\"v\"}", {@link #windowsQuoted}) is kept as written, quotes and all: the program reads its own command line
+     * there, and a word that is quoted already is passed on as it is.
+     */
+    static List<String> commandWords(String line, Os os) {
+        List<String> words = new ArrayList<>();
+        StringBuilder w = new StringBuilder();
+        boolean any = false;
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (ch == ' ' || ch == '\t') { if (any) { words.add(w.toString()); w.setLength(0); any = false; } continue; }
+            any = true;
+            if (ch == '\'' && os != Os.windows) {
+                int end = line.indexOf('\'', i + 1);
+                if (end < 0) end = line.length();
+                w.append(line, i + 1, end);
+                i = end;
+            } else if (ch == '"') {
+                int j = i + 1;
+                StringBuilder quoted = new StringBuilder();
+                while (j < line.length() && line.charAt(j) != '"') {
+                    if (line.charAt(j) == '\\' && j + 1 < line.length()) { quoted.append(line, j, j + 2); j += 2; }
+                    else quoted.append(line.charAt(j++));
+                }
+                w.append(os == Os.windows ? "\"" + quoted + "\"" : quoted.toString().replace("\\\"", "\"").replace("\\\\", "\\"));
+                i = j;
+            } else w.append(ch);
+        }
+        if (any) words.add(w.toString());
+        return words;
     }
 
     /** Why a model did not start, in words that follow "because", and what the person can do, in a sentence of its own. */
@@ -2336,17 +2624,25 @@ public final class ModelServer {
      * program does not know is said as unknown, with the last line quoted and where the rest is ({@code log}). {@code asked}: what the
      * proxy answered, said when the program could not be read or did not stop by itself.
      */
-    static Why whyNotStarted(Result said, String asked, Path log) {
+    static Why whyNotStarted(Result said, String asked, Path log) { return whyNotStarted(said, asked, log, "all"); }
+
+    /** The same, with the numbers of the card `--gpu` named ({@code gpus}, {@link #card}). */
+    static Why whyNotStarted(Result said, String asked, Path log, String gpus) {
         String again = "To try again: researchzosho model install", unanswered = "it did not answer when it was asked (" + asked + ")";
         if (said == null) return new Why(unanswered, again);
         if (said.code() < 0) return new Why(unanswered + ", and started once more by itself it was still loading after " + COMMAND_SECONDS + " seconds: it may only be slow to load", again);
         List<String> lines = said.out() == null ? List.of() : said.out().lines().map(String::strip).filter(l -> !l.isEmpty()).toList();
         String room = matching(lines, NO_ROOM), file = matching(lines, NO_FILE), card = matching(lines, NO_CARD);
         // a container that sees no card is the cause before anything else: its program goes on without one, and what fails after follows from it
-        if (card != null) return new Why("the model's program could not use the graphics card from inside its container (" + card + "), so Docker does not pass the card to it: the card's driver, or Docker's runtime for it, is not working",
+        if (card != null && os == Os.linux) return new Why("the model's program could not use the graphics card from inside its container (" + card + "), so Docker does not pass the card to it: the card's driver, or Docker's runtime for it, is not working",
                 "To try again once the card works in Docker: researchzosho model install");
+        // macOS and Windows run it as a plain program, with no container between it and the card
+        if (card != null) return new Why("the model's program found no graphics card it can use (" + card + "): the card's driver is not working", "To try again once the card works: researchzosho model install");
+        if (room != null && os == Os.macos)   // a Mac has no card of its own: its graphics use a share of its memory
+            return new Why("it does not fit in the memory this Mac lets its graphics use (about " + gb(budgetGb()) + " GB), and the model's program ran out of it while it started (" + room + ")",
+                    "To try again when more of the memory is free: researchzosho model install. To use a model that runs on another machine instead: researchzosho model use <its address>");
         if (room != null) {
-            double total = budgetGb(), free = gpuFreeGb();
+            double total = budgetGb(gpus), free = gpuFreeGb(gpus);
             String card2 = gpu().kind() == Gpu.Kind.nvidia ? "the card has " + gb(total) + " GB, " + gb(free) + " GB of it free now" : "the card has about " + gb(total) + " GB for it";
             return new Why("it does not fit in the graphics card's memory: " + card2 + ", and the model's program ran out of it while it started (" + room + ")",
                     "To try again when more of the card is free: researchzosho model install. To use a model that runs on another machine instead: researchzosho model use <its address>");
@@ -2358,9 +2654,12 @@ public final class ModelServer {
 
     /** The first line that says {@code p}, without llama.cpp's mark of its level and the name of the step that said it; null when none does. */
     static String matching(List<String> lines, Pattern p) {
-        for (String l : lines) if (p.matcher(l).find()) return firstLine(l.replaceFirst("^[EWID] ", "").replaceFirst("^[A-Za-z_][\\w.]*:\\s+", ""));
+        for (String l : lines) if (p.matcher(l).find()) return firstLine(unmarked(l).replaceFirst("^[A-Za-z_][\\w.]*:\\s+", ""));
         return null;
     }
+
+    /** A line of llama.cpp's without the time it puts first and the mark of its level ("0.00.068.467 E ", seen on a Mac on 2026-12-05; "E " alone before). */
+    static String unmarked(String line) { return line.replaceFirst("^(?:\\d+\\.\\d+\\.\\d+\\.\\d+\\s+)?[EWID]\\s+", ""); }
 
     static String gb(double v) { return v == Math.rint(v) ? String.valueOf((long) v) : String.format(Locale.ROOT, "%.1f", v); }
 
@@ -2392,9 +2691,10 @@ public final class ModelServer {
             // an install of an earlier release whose model never answered and fits this card at no setting: `model install` given again takes it
             // out and chooses afresh (an upgrade sets the same model up again at a setting the card holds, when there is one: resizeRule)
             Row stale = health.test(URL) && file == null && named == null ? neverAnswered(dir()) : null;
-            boolean afresh = stale != null && besideItsEmbed(baseRow(stale.name())) == null && suggested(null) != null;
+            String staleOn = stale == null ? "all" : planGpus(dir());   // the card the stale install is on
+            boolean afresh = stale != null && besideItsEmbed(baseRow(stale.name()), staleOn) == null && suggested(null, gpus) != null;
             if (afresh) {
-                out.println("  " + staleSaid(stale) + " It fits this card at no setting, so it is taken out, and the model this card holds is set up instead.");
+                out.println("  " + staleSaid(stale, staleOn) + " It fits this card at no setting, so it is taken out, and the model this card holds is set up instead.");
                 String gone = uninstall(true);
                 if (gone.startsWith("!")) return gone;
             }
@@ -2412,17 +2712,20 @@ public final class ModelServer {
             if (there != null) return useShared(there, out);
             String why = unsupported();
             if (why != null) return "!" + why;
-            // a measured model at the largest setting the card's free memory holds; a file the person names is started as before (its size is not known)
+            // the card `--gpu` names is one nvidia-smi lists, or nothing is set up
+            String noCard = cardMissing(gpus);
+            if (noCard != null) return "!" + noCard;
+            // a measured model at the largest setting the free memory of the card it is for holds; a file the person names is started as before (its size is not known)
             Fit fit = null;
             Row row;
             if (file != null) {
-                row = rowBefore(budgetGb(), ramGb());
-                if (row == null) return "!about " + (int) budgetGb() + " GB for the model; the smallest measured model wants 2 GB";
+                row = rowBefore(budgetGb(gpus), ramGb());
+                if (row == null) return "!about " + (int) budgetGb(gpus) + " GB for the model; the smallest measured model wants 2 GB";
             } else {
-                fit = suggested(named);
-                if (fit == null) return "!" + noneFitsSaid(named);   // a share of RAM too small for every row is refused by unsupported, as before
+                fit = suggested(named, gpus);
+                if (fit == null) return "!" + noneFitsSaid(named, gpus);   // a share of RAM too small for every row is refused by unsupported, as before
                 row = fit.row();
-                String said = fit.asBefore() ? "" : fitSaid(fit);
+                String said = fit.asBefore() ? "" : fitSaid(fit, gpus);
                 if (!said.isEmpty()) out.println("  " + said);
             }
             String chosen = file != null || named != null ? "yours" : "suggested";
@@ -2470,10 +2773,10 @@ public final class ModelServer {
                 Path ef = modelFile.getParent().resolve(EMBED_FILE);
                 String efInTheWay = notThePinned(ef);
                 if (efInTheWay != null) return "!" + efInTheWay;
-                if (!Files.isRegularFile(ef)) { out.println("  downloading " + EMBED_FILE + " (about 0.6 GB) into " + modelFile.getParent()); fetchChecked(EMBED_URL, ef, out); }
+                if (!Files.isRegularFile(ef)) { out.println("  Downloading " + EMBED_FILE + " (about 0.6 GB) into " + modelFile.getParent() + "."); fetchChecked(EMBED_URL, ef, out); }
             }
             // the guard beside the model, when the card has room for it (said either way) and page_guard_drive is not off
-            boolean fits = !PageGuard.off() && (fit != null ? guardFits(fit) : guardOn(row) != null), guard = fits;
+            boolean fits = !PageGuard.off() && (fit != null ? guardFits(fit) : guardOn(row, true, gpus) != null), guard = fits;
             if (!PageGuard.off() && !fits) out.println("  " + noRoomSaid());
             if (guard) { String g = fetchGuard(modelFile.toAbsolutePath().getParent(), out); if (!g.isEmpty()) { out.println("  " + g); guard = false; } }
             Chrome c = Chrome.now();
@@ -2581,6 +2884,11 @@ public final class ModelServer {
                 // the model answered neither way: the way out was not the cause, and nothing of this install stays set up
                 if (proof.nowhere() != null) return "!" + failed(dir, made, proof.nowhere(), row.name(), models);
                 rewriteNet(dir, proof.failed() == null ? shutProperties(shut, true, proof.names()) : openProperties("unproven", proof.failed()));
+            } else {
+                // macOS, Windows, a Linux install set up able to reach the network: nothing proves a way out, and the model is asked all the same
+                // (until 2026-12-04 nothing asked here, and "Done" was said of a model that could not load); one that does not answer is a failed install
+                String silent = firstAnswer(row.name(), out);
+                if (silent != null) return "!" + failed(dir, made, silent, row.name(), models);
             }
             Files.deleteIfExists(dir.resolve(LAST_TRY)); Files.deleteIfExists(dir.resolve(START_LOG));   // what an earlier try that failed left
             Config.set("RESEARCHZOSHO_DRIVE", URL);
@@ -2588,7 +2896,7 @@ public final class ModelServer {
             out.println("  Done. The model starts by itself at " + URL + " when the library needs it (it runs on " + backend() + "), and stops again after " + idleMinutes + " minutes with nothing to do, so it only uses the machine while it works. The library is set to use it.");
             if (p.embeds()) {
                 Config.set("RESEARCHZOSHO_EMBED", URL);
-                out.println("  the embeddings server (" + Embed.MODEL + ") comes up at the same address beside it and stays; search by meaning is on"
+                out.println("  The embeddings server (" + Embed.MODEL + ") comes up at the same address beside it and stays; search by meaning is on"
                         + (tei && folder == null ? " (the model downloads once, about 1.2 GB, on the first search)" : "") + ". `researchzosho rebuild` indexes what is already on the shelves with it.");
             } else if (!embedLater) {
                 out.println("  The embeddings server (which lets the library search by meaning) is not installed, because " + embedWhyNot(dir) + ". The library searches by words instead. If another machine runs one, point the setting RESEARCHZOSHO_EMBED at it.");
@@ -2599,6 +2907,20 @@ public final class ModelServer {
                 settleGuard(dir, row.name(), out);
             }
             return row.name();
+    }
+
+    /**
+     * The model asked for a first answer through the proxy, where no proof of the way out asks it ({@link #prove}): said first, since the
+     * first load of a large model takes minutes. When it answers, the card is let go again, as an install has always left it; that is all a
+     * working install pays: the one request. Null when it answered; else what the proxy answered, for the reason ({@link #failed}).
+     */
+    static String firstAnswer(String model, PrintStream out) {
+        if (runner != REAL_RUNNER && asker == REAL_ASKER) throw new IllegalStateException("a test that stands in for the machine has to stand in for the model's answers too (ModelServer.asker)");
+        out.println("  Asking the model for a first answer, to see that it works. The model is loaded for this, which can take a few minutes with a large one.");
+        String a = asker.complete(URL, model, PROOF_SECONDS);
+        if (a.startsWith("!")) return a.substring(1);
+        asker.rest(URL);
+        return null;
     }
 
     /** Point the library at another program's server that serves a measured model, and say what that means. */
@@ -2808,7 +3130,7 @@ public final class ModelServer {
             boolean ours = ROWS.stream().anyMatch(r -> r.name().equals(have));
             if (!m.getOrDefault("chosen", ours ? "suggested" : "yours").equals("suggested")) return "";
             if (unsupported() != null) return "";
-            Fit fit = suggested(null);
+            Fit fit = suggested(null, m.getOrDefault("gpus", "all"));
             Row now = fit == null ? null : fit.row();
             if (now == null || now.name().equals(have)) return "";
             return "This version suggests " + now.name() + " for this machine" + (now.moe() != null ? " (its experts run from RAM, so a small card is enough)" : "") + "; it runs " + have
@@ -2823,24 +3145,25 @@ public final class ModelServer {
             if (!Files.exists(dir.resolve("plan.properties"))) return "!no model of ours is installed here; `researchzosho model install`";
             if (setUpByAnother(dir)) return "!the model server here is another program's, and this program does not change its model";   // a switch is an uninstall and an install: neither is this program's to do there
             Map<String, String> m = readPlan(dir);
+            String gpus = m.getOrDefault("gpus", "all");   // the card stays as it was, and it is the one the new model is sized by
             Row to = null;
             if (name == null || name.isBlank()) {
                 if (unsupported() != null) return "!" + unsupported();
-                Fit f = suggested(null);
-                if (f == null) return "!" + noneFitsSaid(null);
+                Fit f = suggested(null, gpus);
+                if (f == null) return "!" + noneFitsSaid(null, gpus);
                 to = baseRow(f.row().name());
             }
             else for (Row r : ROWS) if (r.name().equalsIgnoreCase(name.strip())) to = r;
             if (to == null) return "!no model called " + name + "; the measured ones: " + String.join(", ", ROWS.stream().map(Row::name).toList());
             if (to.name().equals(m.get("name"))) return "!" + to.name() + " is the model already installed";
-            if (suggested(to) == null) return "!" + noneFitsSaid(to);   // before anything is downloaded or taken away
-            String gpus = m.getOrDefault("gpus", "all"); int idle = Integer.parseInt(m.getOrDefault("idle_minutes", String.valueOf(DEFAULT_IDLE_MINUTES))); boolean share = Boolean.parseBoolean(m.getOrDefault("share", "false"));
+            if (suggested(to, gpus) == null) return "!" + noneFitsSaid(to, gpus);   // before anything is downloaded or taken away
+            int idle = Integer.parseInt(m.getOrDefault("idle_minutes", String.valueOf(DEFAULT_IDLE_MINUTES))); boolean share = Boolean.parseBoolean(m.getOrDefault("share", "false"));
             // the download first: a failed one leaves the running model as it was
             Files.createDirectories(modelsDir());
             Path file = modelsDir().resolve(to.file());
             String inTheWay = notThePinned(file);
             if (inTheWay != null) return "!" + inTheWay;
-            if (!Files.isRegularFile(file)) { out.println("  downloading " + to.file() + sizeNote(to) + " into " + modelsDir()); fetchChecked(to.url(), file, out); }
+            if (!Files.isRegularFile(file)) { out.println("  Downloading " + to.file() + sizeNote(to) + " into " + modelsDir() + "."); fetchChecked(to.url(), file, out); }
             String gone = uninstall(true);
             if (gone.startsWith("!")) return gone;
             return install(null, name == null || name.isBlank() ? null : to, gpus, idle, share, out);
@@ -2988,6 +3311,11 @@ public final class ModelServer {
 
     static int parseInt(String s, int otherwise) { try { return s == null ? otherwise : Integer.parseInt(s.strip()); } catch (NumberFormatException e) { return otherwise; } }
 
+    /** The card an install in {@code dir} is on, as its plan says (`--gpu` as it was given): "all" when it names none, or nothing can be read. */
+    static String planGpus(Path dir) {
+        try { return readPlan(dir).getOrDefault("gpus", "all"); } catch (IOException | RuntimeException e) { return "all"; }
+    }
+
     /** An install of ours that predates the embeddings server: read its plan back, or reconstruct it from the files it wrote. */
     static Map<String, String> readPlan(Path dir) throws IOException {
         Map<String, String> m = new HashMap<>();
@@ -3055,16 +3383,17 @@ public final class ModelServer {
             if (!resized.isEmpty()) return resized;
             String y = Files.readString(cfg, StandardCharsets.UTF_8);
             boolean slot = slotRule(dir, out);   // the slot of an earlier release, in the start script and the config
+            boolean cores = coresRule(dir, out);   // the cores an earlier release chose for the model's experts, in the start script
             if (slot) y = Files.readString(cfg, StandardCharsets.UTF_8);
             if (y.contains("\"" + EMBED_NAME + "\":")) {
                 String idle = idleRule(dir, cfg, y, out);
-                if (slot && idle.isEmpty()) { restartProxy(dir, unitPath(os), out); return readPlan(dir).getOrDefault("name", ""); }   // the proxy starts the model with its new slot
+                if ((slot || cores) && idle.isEmpty()) { restartProxy(dir, unitPath(os), out); return readPlan(dir).getOrDefault("name", ""); }   // the proxy starts the model with its new slot, or on its new cores
                 return idle;
             }
             String embedTag = embedTagFor(os);
-            if (embedTag == null) return "";   // nothing to add on this machine
+            if (embedTag == null) return cores ? onNewCores(dir, out) : "";   // nothing to add on this machine
             Map<String, String> m = readPlan(dir);
-            if ("no-room".equals(m.get("embed"))) return "";   // it gave way to the model on this card when it was set up: it would not fit beside it
+            if ("no-room".equals(m.get("embed"))) return cores ? onNewCores(dir, out) : "";   // it gave way to the model on this card when it was set up: it would not fit beside it
             if (!m.containsKey("name") || !m.containsKey("file")) return "!the model config in " + dir + " could not be read back; `researchzosho model uninstall` and `model install` again";
             Path modelFile = Path.of(m.get("file"));
             Row known = null; for (Row r : ROWS) if (r.file().equals(modelFile.getFileName().toString())) known = r;
@@ -3074,7 +3403,7 @@ public final class ModelServer {
                 Path ef = modelFile.getParent().resolve(EMBED_FILE);
                 String efInTheWay = notThePinned(ef);
                 if (efInTheWay != null) return "!" + efInTheWay;
-                if (!Files.isRegularFile(ef)) { out.println("  downloading " + EMBED_FILE + " (about 0.6 GB) into " + modelFile.getParent()); fetchChecked(EMBED_URL, ef, out); }
+                if (!Files.isRegularFile(ef)) { out.println("  Downloading " + EMBED_FILE + " (about 0.6 GB) into " + modelFile.getParent() + "."); fetchChecked(EMBED_URL, ef, out); }
             }
             // the install stays set up the way it is (0.8.1): with no way out the embeddings server needs its model's folder, since it cannot fetch
             Shut shut = os == Os.linux ? shutOf(m) : null;
@@ -3115,7 +3444,7 @@ public final class ModelServer {
             Path prev = dir.resolve("previous");
             if (Files.exists(prev)) { String[] lines = Files.readString(prev, StandardCharsets.UTF_8).split("\n", -1); if (lines.length < 3 || lines[2].isBlank()) Files.writeString(prev, (lines.length > 0 ? lines[0] : "") + "\n" + (lines.length > 1 ? lines[1] : "") + "\n" + (beforeEmbed == null ? "" : beforeEmbed) + "\n", StandardCharsets.UTF_8); }
             Config.set("RESEARCHZOSHO_EMBED", URL);
-            out.println("  the model server of this machine now carries the embeddings server (" + Embed.MODEL + ") beside the model at " + URL + "; search by meaning is on. `researchzosho rebuild` indexes what is already on the shelves with it.");
+            out.println("  The model server of this machine now carries the embeddings server (" + Embed.MODEL + ") beside the model at " + URL + "; search by meaning is on. `researchzosho rebuild` indexes what is already on the shelves with it.");
             return row.name();
         } catch (Exception e) { return "!" + e.getMessage(); }
     }
@@ -3154,7 +3483,7 @@ public final class ModelServer {
             models = modelFile.toAbsolutePath().getParent();
             chat = m.get("name");
             row = installedRow(m);   // the model at the install's own setting, its picture reader where the install put it
-            if (guardOn(row, !m.getOrDefault("placement", "").contains("--no-mmproj-offload")) == null) {
+            if (guardOn(row, !m.getOrDefault("placement", "").contains("--no-mmproj-offload"), m.getOrDefault("gpus", "all")) == null) {
                 recordGuard(dir, "no-room", "");
                 out.println("  " + noRoomSaid());
                 return "";
@@ -3320,7 +3649,7 @@ public final class ModelServer {
         Files.writeString(cfg, now, StandardCharsets.UTF_8);
         if (beside) {
             restartProxy(dir, unitPath(os), out);
-            out.println("  the embeddings server beside the model now stops after " + (embed == 0 ? "no idle time (it stays loaded)" : embed + " idle minutes") + "; work that runs keeps it loaded.");
+            out.println("  The embeddings server beside the model now stops after " + (embed == 0 ? "no idle time (it stays loaded)" : embed + " idle minutes") + "; work that runs keeps it loaded.");
             return name;
         }
         Path props = dir.resolve("plan.properties");
@@ -3329,7 +3658,7 @@ public final class ModelServer {
             Files.writeString(props, pp + (pp.endsWith("\n") ? "" : "\n") + idleChosen(chat), StandardCharsets.UTF_8);
         }
         restartProxy(dir, unitPath(os), out);
-        out.println("  the model server of this machine now lets the model go after " + chat + " idle minutes and the embeddings model after " + (embed == 0 ? "none (it stays loaded)" : embed + "") + "; work that runs keeps them loaded.");
+        out.println("  The model server of this machine now lets the model go after " + chat + " idle minutes and the embeddings model after " + (embed == 0 ? "none (it stays loaded)" : embed + "") + "; work that runs keeps them loaded.");
         return name;
     }
 
@@ -3353,7 +3682,7 @@ public final class ModelServer {
             // the machine is asked only now, of an install whose own plan says its model was silent: one that works, or another program's, is told from its files alone
             if (budgetIsRamShare()) return null;
             Held h = heldOf(row);
-            double card = cardMiB();
+            double card = cardMiB(m.getOrDefault("gpus", "all"));
             if (h == null || card <= 0) return null;
             String run = Files.isRegularFile(dir.resolve("run.sh")) ? Files.readString(dir.resolve("run.sh"), StandardCharsets.UTF_8) : "";
             boolean picturesOnCard = VISION.containsKey(row.name()) && row.moe() == null && !run.contains("--no-mmproj-offload");
@@ -3383,11 +3712,12 @@ public final class ModelServer {
     static String resizeRule(Path dir, PrintStream out) throws Exception {
         Row row = neverAnswered(dir);
         if (row == null) return "";
-        Fit fit = besideItsEmbed(baseRow(row.name()));   // the same model, beside the embeddings server as the install has it or will have it
-        String before = staleSaid(row);
+        String gpus = planGpus(dir);   // the card it is on
+        Fit fit = besideItsEmbed(baseRow(row.name()), gpus);   // the same model, beside the embeddings server as the install has it or will have it
+        String before = staleSaid(row, gpus);
         if (fit == null) {
-            Fit other = suggested(null);
-            out.println("  " + before + (other == null ? " " + noneFitsSaid(null).replaceFirst("^no model", "No model")
+            Fit other = suggested(null, gpus);
+            out.println("  " + before + (other == null ? " " + noneFitsSaid(null, gpus).replaceFirst("^no model", "No model")
                     : " It fits this card at no setting; researchzosho model install sets up " + other.row().name() + " instead, which fits" + (other.row().bytes() > 0 ? " (a download of about " + Math.round(other.row().bytes() / 1e9) + " GB)" : "") + "."));
             return "";
         }
@@ -3407,11 +3737,11 @@ public final class ModelServer {
     }
 
     /** What is said of an install whose model never answered ({@link #neverAnswered}): what it was set up for, what that needs, what the card has. */
-    static String staleSaid(Row row) {
+    static String staleSaid(Row row, String gpus) {
         Held was = heldOf(row);
         int needs = was.withPicture() >= 0 && row.moe() == null ? was.withPicture() : was.withoutPicture();
         return "The model server of this machine was set up for more than its graphics card holds: " + row.name() + " for " + requests(row.parallel()) + " needs about "
-                + gb(Math.ceil(needs / 102.4) / 10) + " GB of the card, which has " + gb(Math.round(cardMiB() / 1024.0)) + " GB in all, so its model never answered.";
+                + gb(Math.ceil(needs / 102.4) / 10) + " GB of the card, which has " + gb(Math.round(cardMiB(gpus) / 1024.0)) + " GB in all, so its model never answered.";
     }
 
     /**
@@ -3460,8 +3790,50 @@ public final class ModelServer {
         if (!changed) return false;
         Path props = dir.resolve("plan.properties");
         if (Files.exists(props)) Files.writeString(props, Files.readString(props, StandardCharsets.UTF_8).replaceAll("(?m)^ctx=.*$", "ctx=" + row.ctx()).replaceAll("(?m)^parallel=.*$", "parallel=" + row.parallel()), StandardCharsets.UTF_8);
-        out.println("  the model server of this machine now gives " + row.name() + " " + row.ctx() / row.parallel() + " tokens for a conversation" + (row.parallel() == 1 ? ", one at a time" : "") + ", so the chat's tools and a page fit.");
+        out.println("  The model server of this machine now gives " + row.name() + " " + row.ctx() / row.parallel() + " tokens for a conversation" + (row.parallel() == 1 ? ", one at a time" : "") + ", so the chat's tools and a page fit.");
         return true;
+    }
+
+    /** A start script's cores, as this program writes them: the container's {@code --cpuset-cpus=} list, once. */
+    private static final Pattern CPUSET = Pattern.compile(" --cpuset-cpus=(\\d+(?:,\\d+)*) ");
+    /** And llama.cpp's threads, once: {@code -t N -tb N}, as many as the list has. */
+    private static final Pattern THREADS = Pattern.compile(" -t (\\d+) -tb (\\d+)(?![\\d])");
+
+    /**
+     * An install whose model runs its experts on the processor, on the cores an earlier release chose for it, moved to the cores this release
+     * chooses ({@link #fastCores}) when the two differ: in its start script (Linux), the cores its container may run on and llama.cpp's
+     * threads, and nothing else, said in a line; the caller starts the proxy again so that the model starts on them. Until 2026-12-04 the
+     * cores were chosen by their top frequency alone, which took a processor's efficiency cores where they ran at 86 % of the performance
+     * cores' speed. Left as it is when the start script is not of the shape this program writes (cores written by hand: a list that is not
+     * the program's form, or threads that are not as many as the cores), when it is another program's, and when no cores can be read now.
+     * True when it rewrote the script.
+     */
+    static boolean coresRule(Path dir, PrintStream out) throws IOException {
+        if (os != Os.linux || anotherPrograms(dir)) return false;
+        Path runPath = dir.resolve("run.sh");
+        if (!Files.isRegularFile(runPath)) return false;
+        String run = Files.readString(runPath, StandardCharsets.UTF_8);
+        Matcher set = CPUSET.matcher(run), threads = THREADS.matcher(run);
+        if (!set.find() || !threads.find()) return false;
+        String list = set.group(1);
+        int had = list.split(",").length;
+        if (CPUSET.matcher(run).results().count() != 1 || THREADS.matcher(run).results().count() != 1 || set.end(1) > threads.start()
+                || !threads.group(1).equals(String.valueOf(had)) || !threads.group(2).equals(String.valueOf(had))) return false;
+        List<Integer> cores = fastCores();
+        String now = String.join(",", cores.stream().map(String::valueOf).toList());
+        if (cores.isEmpty() || now.equals(list)) return false;
+        String moved = run.substring(0, set.start(1)) + now + run.substring(set.end(1), threads.start()) + " -t " + cores.size() + " -tb " + cores.size() + run.substring(threads.end());
+        Files.writeString(runPath, moved, StandardCharsets.UTF_8);
+        String name = readPlan(dir).getOrDefault("name", "the model");
+        out.println("  The model server of this machine now gives " + name + " the processor's " + cores.size() + " fast cores, where an earlier version gave it " + had
+                + ": on a processor with fast and slow cores, the slow ones hold back how fast the model writes.");
+        return true;
+    }
+
+    /** The proxy started again after {@link #coresRule} moved the model to its cores, so that a model loaded on the old ones is let go; the model's name. */
+    private static String onNewCores(Path dir, PrintStream out) throws Exception {
+        restartProxy(dir, unitPath(os), out);
+        return readPlan(dir).getOrDefault("name", "");
     }
 
     /** A config with the ttl of the model {@code name}'s block set to {@code seconds}. */
@@ -3573,22 +3945,55 @@ public final class ModelServer {
 
     /**
      * The guard on this machine's model server, in a sentence for `model status`: beside the model and since when it was proven; none,
-     * and why (page_guard_drive off, no room on the card, taken out again and why, an install from before the guard).
+     * and why (page_guard_drive off, no room on the card, taken out again and why, an install from before the guard). When the library's
+     * guard, or its having none, is not this server's ({@link GuardFound#account}): the line says it is this machine's model server, and the
+     * library's guard follows in a clause (until 2026-12-04 a laptop whose library used the guard beside its model on another machine was
+     * told "none: the card has no room …, so the model checks each page alone").
      */
     static String guardSaid() {
         try {
             if (PageGuard.off()) return "off (page_guard_drive off): the model checks each page alone";
             Path dir = dir();
             Map<String, String> m = readPlan(dir), g = guardState(dir);
-            if (guardInConfig()) return "Qwen3Guard " + ("true".equals(m.get("guard_only")) ? "alone on this machine's card" : "beside the model") + " at " + URL + ", model name \"" + GUARD_NAME + "\": it reads each page first, so the model is asked fewer questions"
-                    + ("proven".equals(g.get("guard")) ? " (tried on " + g.getOrDefault("guard_tried", "?") + ")" : "");
-            if (setUpByAnother(dir)) return "none of this program's: another program set the model server up, and this one adds nothing to it";
-            return switch (g.getOrDefault("guard", "")) {
-                case "no-room" -> "none: the card has no room beside the model for it (about " + String.format(Locale.ROOT, "%.1f", GUARD_GB) + " GB), so the model checks each page alone";
-                case "taken-out" -> "none: it was tried on " + g.getOrDefault("guard_tried", "?") + " and taken out again, because " + g.getOrDefault("guard_reason", "?") + "; researchzosho model install tries again";
-                default -> "none yet: the next start of the library's service adds it when the card has room (or now: researchzosho model install)";
-            };
+            String tried = g.getOrDefault("guard_tried", "?"), gb = String.format(Locale.ROOT, "%.1f", GUARD_GB);
+            GuardFound.Account a = GuardFound.account();
+            if (a.thisMachines()) {
+                if (guardInConfig()) return "Qwen3Guard " + ("true".equals(m.get("guard_only")) ? "alone on this machine's card" : "beside the model") + " at " + URL + ", model name \"" + GUARD_NAME + "\": it reads each page first, so the model is asked fewer questions"
+                        + ("proven".equals(g.get("guard")) ? " (tried on " + tried + ")" : "");
+                if (setUpByAnother(dir)) return "none of this program's: another program set the model server up, and this one adds nothing to it";
+                return switch (g.getOrDefault("guard", "")) {
+                    case "no-room" -> "none: the card has no room beside the model for it (about " + gb + " GB), so the model checks each page alone";
+                    case "taken-out" -> "none: it was tried on " + tried + " and taken out again, because " + g.getOrDefault("guard_reason", "?") + "; researchzosho model install tries again";
+                    default -> "none yet: the next start of the library's service adds it when the card has room (or now: researchzosho model install)";
+                };
+            }
+            String here = guardInConfig() ? "Qwen3Guard " + ("true".equals(m.get("guard_only")) ? "alone on this machine's card" : "beside the model") + " at " + URL + ", model name \"" + GUARD_NAME + "\"" + ("proven".equals(g.get("guard")) ? " (tried on " + tried + ")" : "")
+                    : setUpByAnother(dir) ? "none of this program's: another program set the model server up, and this one adds nothing to it"
+                    : switch (g.getOrDefault("guard", "")) {
+                        case "no-room" -> "none on this machine's model server: its card has no room beside its model for it (about " + gb + " GB)";
+                        case "taken-out" -> "none on this machine's model server: it was tried there on " + tried + " and taken out again, because " + g.getOrDefault("guard_reason", "?") + " (researchzosho model install tries again)";
+                        default -> "none yet on this machine's model server: the next start of the library's service adds it when its card has room (or now: researchzosho model install)";
+                    };
+            return here + "; " + libraryGuardSaid(a);
         } catch (Exception e) { return "could not be read (" + e.getMessage() + ")"; }
+    }
+
+    /** The library's guard, in the clause `model status` adds when it is not this machine's model server's. */
+    static String libraryGuardSaid(GuardFound.Account a) {
+        return switch (a.state()) {
+            case GuardFound.SET -> "the library's pages are screened by the guard model " + a.model() + " at " + a.at() + ", which page_guard_drive and page_guard_model name";
+            case GuardFound.FOUND -> switch (a.where()) {
+                case GuardFound.ON_HELPERS -> "the library's pages are screened by the guard the helpers machine serves, at " + a.at();
+                case GuardFound.ON_THIS_MACHINE -> "the library's pages are screened by the guard on this machine's card, at " + a.at();
+                default -> "the library's pages are screened by the guard beside its model at " + a.at();
+            };
+            default -> switch (a.why()) {
+                case GuardFound.HALF -> "the library uses none: page_guard_drive names a server, but page_guard_model names no model on it, so its model checks each page alone";
+                case GuardFound.LISTS_NONE -> "the library's model server at " + a.server() + " serves none, so its model checks each page alone";
+                case GuardFound.NOT_KNOWN -> "the library uses no guard model now: " + a.silentSaid();
+                default -> "the library uses no guard model, so its model checks each page alone";
+            };
+        };
     }
 
     /**
@@ -3716,11 +4121,11 @@ public final class ModelServer {
             if (shut) removeNetwork();   // the network with no way out goes with the install that made it
             String restored = settingsBack(d);
             foldersBack(d);   // read before the folder's own files go
-            String linger = lingerBack();
+            String linger = lingerBack();   // this model server's unit is gone (removeService): when no service of this program's is left, linger goes back
             String what = had ? (only ? "removed the guard model's service and proxy; its file in " + modelsDir() + " stays" : "removed the service and the proxy; the model files in " + modelsDir() + " stay")
                     : Files.isDirectory(d) ? "no model server of this program's is set up here; what an install or an uninstall before this one left in " + d + " is removed, and the model files in " + modelsDir() + " stay"
                     : "no model server of this program's is set up here, so there was nothing to remove";
-            return said + what + restored + linger + removeOwn(d);
+            return said + what + restored + removeOwn(d) + (linger.isEmpty() ? "" : ". " + linger);
         } catch (Exception e) { return "!" + e.getMessage(); }
     }
 

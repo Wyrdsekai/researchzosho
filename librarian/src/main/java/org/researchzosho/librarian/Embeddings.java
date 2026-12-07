@@ -237,18 +237,35 @@ public final class Embeddings {
      * this machine under the idle rule, each call writes its use down, so a server somebody keeps searching with is not stopped, and a
      * call that finds it stopped has it started in the background and goes on by words that once ({@link ModelsAwake#startForCall}).
      */
-    static Embedder http(String endpoint, String model, boolean work) {
+    static Embedder http(String endpoint, String model, boolean work) { return http(endpoint, model, work, false); }
+
+    /**
+     * The same; {@code look}: the call is a look at whether the server answers (the library's once-a-minute look), and goes with the mark of
+     * one ({@link Helpers#LOOK_MARK}), so that the helpers machine's front, when it serves the embeddings server, takes it as no use and starts
+     * nothing for it.
+     */
+    static Embedder http(String endpoint, String model, boolean work, boolean look) {
         return new Embedder() {
             /** What the server said when it refused the last call; "" after an answer or no answer. */
             private volatile String refused = "";
             @Override public String refused() { return refused; }
             @Override public void keepAwake() { ModelsAwake.used(endpoint); }
-            @Override public boolean starting() { return work && ModelsAwake.starting(endpoint); }
+            @Override public boolean starting() { return work && (ModelsAwake.starting(endpoint) || ProxyWake.waking(endpoint, model)); }
+
+            /**
+             * Whether the call asks nothing of the server because the model proxy that serves it has it asleep, or is starting it
+             * ({@link ProxyWake}, 2026-12-04): a call that wakes the server through the proxy and gives up before it is up has it stopped
+             * the moment it comes up. A look's call then goes without a vector. A call of the library's own work has the server woken by
+             * one request that waits for it: in a process that keeps running it goes by words meanwhile; in a command run once it waits
+             * for that request, as its own request waited before, and then asks.
+             */
+            private boolean restingBehindProxy() { return work ? ProxyWake.byWords(endpoint, model) : ProxyWake.resting(endpoint, model); }
 
             @Override public List<float[]> embedAll(List<String> texts) {
                 // Batched, BATCH at a time: a chunked rebuild embeds thousands of chunks — one
                 // request each ran past ten minutes (2026-09-03); batched it is a minute.
                 List<float[]> out = new ArrayList<>();
+                if (!texts.isEmpty() && restingBehindProxy()) { refused = ""; for (int i = 0; i < texts.size(); i++) out.add(null); return out; }
                 for (int from = 0; from < texts.size(); from += BATCH) {
                     var slice = texts.subList(from, Math.min(texts.size(), from + BATCH));
                     List<float[]> got = null;
@@ -297,6 +314,7 @@ public final class Embeddings {
             @Override public float[] embed(String text) {
                 if (text == null || text.isBlank()) return null;
                 if (Helpers.away(endpoint)) { refused = ""; if (work) askForTheContainer(endpoint); return null; }   // no connection a moment ago: by words with no wait, and a stopped container of this machine's is started all the same
+                if (restingBehindProxy()) { refused = ""; return null; }   // asleep behind its model server: by words, the wake its own request
                 String t = text.length() > MAX_CHARS ? text.substring(0, MAX_CHARS) : text;
                 long t0 = System.currentTimeMillis();
                 if (work) ModelsAwake.used(endpoint);   // a search's question is a use too: a server somebody keeps searching with is not stopped
@@ -306,7 +324,7 @@ public final class Embeddings {
                     body.put("input", t);
                     // a search of the shelves inside a research run: the wait ends at the run's stop; a look waits within its own bounds
                     Duration answer = work ? Duration.ofSeconds(60) : SearchByMeaning.LOOK_ANSWER;
-                    HttpResponse<String> resp = Stopping.send(work ? HTTP : LOOK_HTTP, Helpers.request(endpoint + "/v1/embeddings")   // with the helpers' secret when a helpers machine serves it
+                    HttpResponse<String> resp = Stopping.send(work ? HTTP : LOOK_HTTP, (look ? Helpers.look(endpoint + "/v1/embeddings") : Helpers.request(endpoint + "/v1/embeddings"))   // with the helpers' secret when a helpers machine serves it
                             .timeout(answer)
                             .header("Content-Type", "application/json")
                             .POST(HttpRequest.BodyPublishers.ofString(M.writeValueAsString(body), StandardCharsets.UTF_8))
@@ -330,6 +348,7 @@ public final class Embeddings {
             }
             @Override public float[] embedQuery(String query) {
                 if (query == null || query.isBlank()) return null;
+                if (restingBehindProxy()) { refused = ""; return null; }   // before the model's name is asked: asking it through the proxy's way to the model starts the server too
                 return embed(queryForm(servedModel(endpoint, model)) + query);
             }
             @Override public boolean instructsQueries() { return !queryForm(servedModel(endpoint, model)).isEmpty(); }

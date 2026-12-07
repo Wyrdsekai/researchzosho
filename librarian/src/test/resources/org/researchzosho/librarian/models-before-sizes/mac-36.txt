@@ -3,10 +3,11 @@ SAID<<  Downloading the model Qwen3.8-27B-UD-Q4_K_M.gguf (about 16 GB) into /hom
   Downloading mmproj-qwen3.8-27b-F16.gguf (about 1 GB). With it the model can read pictures, such as scanned pages and photographs.
   Fetching llama-swap 255, the small program that starts the model when something needs it and stops it when nothing does.
   Fetching llama.cpp b10929, the program that runs the model, in its version for Metal.
-  downloading Qwen3-Embedding-0.6B-Q8_0.gguf (about 0.6 GB) into /home/user/models
+  Downloading Qwen3-Embedding-0.6B-Q8_0.gguf (about 0.6 GB) into /home/user/models.
   There is no room on the card beside the model for the guard model (it needs about GUARD GB), so it is not added. Without it the model checks each page a research run fetches alone, as before.
+  Asking the model for a first answer, to see that it works. The model is loaded for this, which can take a few minutes with a large one.
   Done. The model starts by itself at http://127.0.0.1:8211 when the library needs it (it runs on Metal), and stops again after 10 minutes with nothing to do, so it only uses the machine while it works. The library is set to use it.
-  the embeddings server (Qwen/Qwen3-Embedding-0.6B) comes up at the same address beside it and stays; search by meaning is on. `researchzosho rebuild` indexes what is already on the shelves with it.
+  The embeddings server (Qwen/Qwen3-Embedding-0.6B) comes up at the same address beside it and stays; search by meaning is on. `researchzosho rebuild` indexes what is already on the shelves with it.
 >>
 FILE config.yaml<<# ResearchZosho: the model server on demand. llama-swap listens on 8211; the server starts on the first request
 # and stops after ttl seconds idle. `researchzosho model status` reads it.

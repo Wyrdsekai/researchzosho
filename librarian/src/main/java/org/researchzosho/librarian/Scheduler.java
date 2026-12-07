@@ -77,6 +77,7 @@ public final class Scheduler {
     /** The same, for whoever holds the library: a node does not put it to sleep minutes before its night. */
     static long nextNight(AccountStore store, String libraryId, ZonedDateTime now) {
         if (!nightsOn()) return 0;
+        try { if (store.isGuestLibrary(libraryId)) return 0; } catch (IOException e) { /* a night is looked for as any library's */ }   // the callers with no account's library has no nights (0.8.7)
         ZonedDateTime at = now.toLocalDate().atStartOfDay(now.getZone()).plusMinutes(minuteOf(libraryId));
         try {
             AccountStore.Placement p = store.placement(libraryId);
@@ -126,6 +127,7 @@ public final class Scheduler {
                 AccountStore.Library lib = store.library(p.id());
                 if (lib == null || !lib.active()) continue;
                 if (!AccountActs.keeperOpen(store, lib)) continue;   // its keeper suspended or being deleted: no night (stage 4)
+                if (store.isGuestLibrary(lib.id())) continue;   // the callers with no account's library keeps nothing and has no nights (0.8.7)
                 try {
                     node.night(lib);
                     store.nightStarted(p.id(), today);

@@ -154,7 +154,7 @@ final class ExportDoc {
             if (img.matches()) {   // a picture on a line of its own: the library's copy when it holds one, else its caption
                 flush(out, para, c); indents.clear(); lastItem = -1;
                 Image i = pictures == null ? null : pictures.apply(img.group(2));
-                out.add(i == null ? new Image(img.group(1), img.group(2), null, null) : new Image(img.group(1).isBlank() ? i.alt() : img.group(1), img.group(2), i.bytes(), i.page()));
+                out.add(i == null ? new Image(img.group(1), img.group(2), null, null) : new Image(img.group(1).isBlank() || RemovedTile.is(i.bytes()) ? i.alt() : img.group(1), img.group(2), i.bytes(), i.page()));
                 continue;
             }
             Matcher src = SOURCE.matcher(t);

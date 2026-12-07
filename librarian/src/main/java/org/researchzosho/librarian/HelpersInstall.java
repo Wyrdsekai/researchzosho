@@ -490,6 +490,9 @@ final class HelpersInstall {
             out.println("Removed the set on " + x.on() + " (port " + x.port() + ", " + x.unit() + "): its helpers are no longer served from this machine.");
         }
         Service.exec(List.of("systemctl", "--user", "daemon-reload"), quiet);
+        // login linger that the model server's install turned on goes back when these were the last services of this program's
+        String linger = ModelServer.lingerBack(cmd -> new ModelServer.Result(Service.exec(cmd, quiet), ""));
+        if (!linger.isEmpty()) out.println(linger);
         out.println(stays.strip());
         return 0;
     }

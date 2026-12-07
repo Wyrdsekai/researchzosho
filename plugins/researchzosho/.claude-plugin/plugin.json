@@ -1,0 +1,18 @@
+{
+  "name": "researchzosho",
+  "description": "Research with every sentence checked against its source: quick cited answers, draft checks and deep research runs, from a ResearchZosho library.",
+  "version": "0.8.7",
+  "author": {
+    "name": "Wyrdsekai"
+  },
+  "homepage": "https://researchzosho.org",
+  "repository": "https://github.com/Wyrdsekai/researchzosho",
+  "license": "Apache-2.0",
+  "network": {
+    "hosts": [
+      "registry.npmjs.org",
+      "github.com",
+      "researchzosho.org"
+    ]
+  }
+}

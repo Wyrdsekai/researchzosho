@@ -60,7 +60,10 @@ someone new from an allowed domain becomes a reader the keeper may raise; anyone
 
 **Programs.** A signed-in person makes a key on the Keep page, on their account page or with
 `researchzosho keys new "<label>" --read|--write`, sees it once, and gives it to the program, which sends
-`Authorization: Bearer rz_…` to the library's address or its MCP route (`/rpc`). A read key never writes.
+`Authorization: Bearer rz_…` to the library's address or its MCP routes (`/mcp` for an assistant, with the seven tools made for
+it; `/rpc` with every tool). A read key never writes. An assistant that signs in by itself, with no key, does so to a service
+with several accounts at an https address ([ACCOUNTS.md](ACCOUNTS.md), "Signing in from an assistant"), not to a library in a
+container of its own.
 
 **The proxy.** `RESEARCHZOSHO_TRUSTED_PROXY` names the router's network; the compose sets it to the private
 networks Docker uses. Behind another proxy or a cloud load balancer, set it to that proxy's address or

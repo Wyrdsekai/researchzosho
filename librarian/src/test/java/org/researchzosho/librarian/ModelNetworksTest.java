@@ -96,7 +96,8 @@ class ModelNetworksTest {
     static final List<String[]> DOORS = List.of(
             new String[]{"GET", "/healthz", null}, new String[]{"GET", "/", null}, new String[]{"GET", "/search?q=test", null}, new String[]{"GET", "/v1/status", null},
             new String[]{"POST", "/v1/search", "{\"query\":\"test\"}"}, new String[]{"POST", "/v1/questions", "{\"text\":\"Is this filed?\"}"},
-            new String[]{"POST", "/rpc", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"});
+            new String[]{"POST", "/rpc", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"},
+            new String[]{"POST", AgentTools.PATH, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"});
 
     @Test
     void aRequestFromARecordedNetworkIsRefusedAtEveryDoorWhateverTheReaderListSaysAndWrittenDownOnce(@TempDir Path tmp) throws Exception {

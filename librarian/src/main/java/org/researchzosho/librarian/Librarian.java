@@ -30,10 +30,16 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.ConcurrentHashMap;
+import java.nio.channels.FileLock;
+import java.nio.channels.FileChannel;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.text.Normalizer;
 import org.researchzosho.Config;
+import org.researchzosho.Stopping;
 import org.researchzosho.mcp.McpServer;
 import org.researchzosho.drive.Declined;
 /**
@@ -1018,18 +1024,45 @@ public class Librarian {
         // a tool that did its own part and whose model declined the rest: the library's statement under the reply, in its own words, whatever
         // else of the turn was declined
         if (!partlyDeclined.isEmpty()) reply = reply + "\n\n" + String.join("\n\n", partlyDeclined);
-        // a picture under the reply when the words ask about a thing a picture can show (0.7.0): one, the shelves first, judged in the words'
-        // connection. It is chosen from the person's words, which the declined part answered: under a decline none is fetched, since a
-        // picture of what the model declined would get around it (the owner's rule, 2026-09-23). A tool that declined only its own part
-        // (partlyDeclined) leaves the reply its picture
-        if (declinedThisTurn == null && !ownReply && store != null) { String under = ChatPicture.under(store, words, reply, toolsCalled, offeredThisTurn.isEmpty()); if (!under.isEmpty()) reply = reply + "\n\n" + under; }
         ObjectNode a = M.createObjectNode(); a.put("role", "assistant"); a.put("content", reply); a.put("at", System.currentTimeMillis());
         if (ownReply) a.put("by", "library");   // the library's own sentence, marked as its other lines are
         shown(a);   // the library's own pictures the reply names, and their gallery: shown under it by the library, on the record beside the words
+        // the reply, with every line of the library's own (the crisis help, the admissions, a declined part's statement), is on the record and
+        // in the person's hands before a picture is asked for: a stop, a failure or a lost connection during that ask leaves it whole (2026-12-06)
         session.append(a);
         Pages.modelAnswered(store);   // a model has answered this library: the chat is the home from now on
+        Consumer<String> show = whenSaved;
+        if (show != null) { try { show.accept(reply); } catch (RuntimeException ignored) { } }
+        // a picture under the reply (0.7.0): one, the shelves first, judged in the words' connection; whether one is wanted is the chat's model's
+        // to say, in one short call on the person's words (2026-12-06; word lists read them before). It is chosen from the person's words, which
+        // the declined part answered: under a decline none is fetched, since a picture of what the model declined would get around it (the
+        // owner's rule, 2026-09-23). A tool that declined only its own part (partlyDeclined) leaves the reply its picture
+        if (declinedThisTurn == null && !ownReply && store != null) { String under = pictureUnder(a, words, reply, toolsCalled, offeredThisTurn.isEmpty()); if (!under.isEmpty()) reply = reply + "\n\n" + under; }
         record(words, toolsCalled, unbacked.size(), System.currentTimeMillis() - t0, declinedThisTurn != null || !partlyDeclined.isEmpty());
         return reply;
+    }
+
+    /** A surface that hands the reply over the moment it is saved, before a picture is asked for: the terminal prints it, the page's live view shows it. */
+    private volatile Consumer<String> whenSaved = null;
+
+    /** Given the reply as it was saved, with every line of the library's own, before the picture under it is asked for; null for none. */
+    public Librarian whenSaved(Consumer<String> show) { this.whenSaved = show; return this; }
+
+    /**
+     * The picture under a saved reply ({@link ChatPicture}): asked for after the reply is saved, and added to the saved reply when one is
+     * placed. A stop or a failure during the ask places none and leaves the reply as it was saved; the turn's line says how the ask ended.
+     */
+    private String pictureUnder(ObjectNode saved, String words, String reply, List<String> toolsCalled, boolean noOffer) {
+        String under;
+        try { under = ChatPicture.under(store, drive, words, reply, toolsCalled, noOffer, o -> pictureThisTurn = o); }
+        catch (Stopping.Requested stop) { pictureThisTurn = ChatPicture.ended("stopped"); return ""; }   // the person's stop: the reply stands as saved
+        catch (RuntimeException e) { pictureThisTurn = ChatPicture.ended("failed"); return ""; }
+        if (under.isEmpty()) return "";
+        String was = saved.toString();
+        saved.put("content", reply + "\n\n" + under);
+        shown(saved);   // the picture's own line now shown under it too
+        try { session.amend(was, saved); } catch (IOException e) { return ""; }   // not written: the reply stands as saved, and no picture is said
+        return under;
     }
 
     /** The brain's words on the instruments: what each answers and costs, and which one a kind of ask is. */
@@ -2147,6 +2180,8 @@ public class Librarian {
     private final List<ObjectNode> unsureThisTurn = new ArrayList<>();
     /** The form of the table this turn sent (0.8.1): written on the turn's line; null for a turn no model was asked in. */
     private ChatTable.Form formThisTurn = null;
+    /** What the ask for a picture under this turn's reply decided, when it was made ({@link ChatPicture}): written on the turn's line. */
+    private ObjectNode pictureThisTurn = null;
 
     /** On a turn's line: the requests the guard refused during its tool calls, each {tool, host, rule}. */
     static final String REFUSED = "requests_refused";
@@ -2256,6 +2291,7 @@ public class Librarian {
             if (!doneUnaskedCalls.isEmpty()) { ArrayNode u = o.putArray("done_unasked"); doneUnaskedCalls.forEach(u::add); }
             if (!unsureThisTurn.isEmpty()) { ArrayNode u = o.putArray("decline_unsure"); unsureThisTurn.forEach(u::add); }   // replies the judge was not sure were declines
             if (formThisTurn != null) { o.put("table", formThisTurn.said); formThisTurn = null; }   // which form of the table the model was sent (0.8.1)
+            if (pictureThisTurn != null) { o.set("picture", pictureThisTurn); pictureThisTurn = null; }   // how the ask for a picture under the reply ended: no words of the person's
             if (!refusedThisTurn.isEmpty()) { ArrayNode u = o.putArray(REFUSED); for (Outbound.Refusal r : refusedThisTurn) u.addObject().put("tool", r.tool()).put("host", r.host()).put("rule", r.rule()); refusedThisTurn.clear(); }   // requests the guard did not send
             if (session.gone()) return;   // the conversation was deleted while it was held: no words of it are kept
             store.locked("chat-turns", () -> { Files.writeString(f, o.toString() + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND); return null; });   // under the lock a deletion takes the words out under
@@ -2505,7 +2541,11 @@ public class Librarian {
             }
         }
 
-        /** The chat's turn log keeps the first words of each turn: a deleted conversation's lines keep their counts and times, and lose the words. {@code did}: only that person's lines; null for any. */
+        /**
+         * The chat's turn log keeps a line for each turn ({@link #record}). A deleted conversation's lines keep only fixed words, counts, the
+         * library's own ids and times, and lose every word the person typed and every word the model wrote about them ({@link #forgotten}).
+         * {@code did}: only that person's lines; null for any.
+         */
         static void forgetWords(LibraryStore store, String id, String did) throws IOException {
             Path f = turnsFile(store);
             if (!Files.exists(f)) return;
@@ -2516,7 +2556,7 @@ public class Librarian {
                     if (line.contains("\"" + id + "\"")) {
                         try {
                             JsonNode j = M.readTree(line);
-                            if (j instanceof ObjectNode o && id.equals(o.path("session").asText()) && (did == null || did.equals(o.path("patron").asText())) && (o.has("words") || o.has("decline_unsure"))) { o.remove("words"); o.remove("decline_unsure"); out.add(o.toString()); changed = true; continue; }
+                            if (j instanceof ObjectNode o && id.equals(o.path("session").asText()) && (did == null || did.equals(o.path("patron").asText())) && forgotten(o)) { out.add(o.toString()); changed = true; continue; }
                         } catch (IOException ignored) { }
                     }
                     out.add(line);
@@ -2524,6 +2564,26 @@ public class Librarian {
                 if (changed) AtomicWrite.lines(f, out);
                 return null;
             });
+        }
+
+        /**
+         * A turn's line with every word of the person's taken off, true when anything was. Off: the words; what the decline judge was unsure
+         * of (the step and the reply, both in the person's words); how a picture's ask ended; of the calls a go-ahead carried out, their
+         * arguments (a research question, a collection's words, a setting's value), the tools' names staying; of the requests the guard
+         * refused, the host, which can be from an address the person typed, the tool and the rule's name staying. What stays is fixed words,
+         * counts, the library's own ids and times: when, the conversation, whose, the tools called, the unbacked numbers, the time it took,
+         * whether a part was declined, how a go-ahead was said, the table's form.
+         */
+        static boolean forgotten(ObjectNode o) {
+            boolean changed = false;
+            for (String k : List.of("words", "decline_unsure", "picture")) if (o.remove(k) != null) changed = true;
+            if (o.get("done_unasked") instanceof ArrayNode done) {
+                ArrayNode names = M.createArrayNode();
+                for (JsonNode d : done) { String said = d.asText(""), name = said.contains(" ") ? said.substring(0, said.indexOf(' ')) : said; names.add(name); if (!name.equals(said)) changed = true; }
+                o.set("done_unasked", names);
+            }
+            if (o.get(REFUSED) instanceof ArrayNode refused) for (JsonNode r : refused) if (r instanceof ObjectNode ro && ro.remove("host") != null) changed = true;
+            return changed;
         }
 
         // ---- a turn being answered: marked beside the conversation for its length, so that another program sees it ----
@@ -2698,11 +2758,58 @@ public class Librarian {
         /** The line this conversation was opened with ("This is a new conversation; the earlier one … is on the list"), "" for none. */
         public String openingNote() { try { return Files.isRegularFile(openingFile()) ? Files.readString(openingFile(), StandardCharsets.UTF_8).strip() : ""; } catch (IOException e) { return ""; } }
 
+        /**
+         * A message added at the end of the conversation's file. Two guards: a conversation deleted while it was held is not written again
+         * ({@link #gone}), and the line is written under the conversations' lock ({@link #writing}), so that it is never lost to a message
+         * written again at the same moment ({@link #amend}).
+         */
         void append(ObjectNode m) throws IOException {
             messages.add(m);
-            if (gone()) return;   // deleted while held: the turn that is ending keeps it in memory, and nothing is written
-            Files.writeString(file, m.toString() + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            kept = true;
+            writing(() -> {
+                if (gone()) return null;   // deleted while held: the turn that is ending keeps it in memory, and nothing is written
+                Files.writeString(file, m.toString() + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                kept = true;
+                return null;
+            });
+        }
+
+        /**
+         * A message saved already, written again as it is now ({@code m}, the same object the conversation holds): its line, which read
+         * {@code was}, is replaced, the last such line in the file; the rest of the file as it is. Under the same guards as {@link #append}:
+         * the file is read and written again inside the conversations' lock, so a message another turn appends at that moment is kept.
+         * Nothing is written when the conversation was deleted or the line is not there.
+         */
+        void amend(String was, ObjectNode m) throws IOException {
+            writing(() -> {
+                if (gone() || !Files.exists(file)) return null;
+                List<String> lines = new ArrayList<>(Files.readAllLines(file, StandardCharsets.UTF_8));
+                Runnable between = BETWEEN_READ_AND_WRITE; if (between != null) between.run();
+                for (int i = lines.size() - 1; i >= 0; i--) if (lines.get(i).equals(was)) { lines.set(i, m.toString()); AtomicWrite.lines(file, lines); return null; }
+                return null;
+            });
+        }
+
+        /** A test seam: run inside {@link #amend} between reading the file and writing it again. */
+        static volatile Runnable BETWEEN_READ_AND_WRITE = null;
+
+        /** This program's half of the conversations' lock, by the folder's lock file. */
+        private static final ConcurrentHashMap<Path, ReentrantLock> WRITING = new ConcurrentHashMap<>();
+
+        /**
+         * {@code work} under the lock a conversation's file is written under, which another program on the same library (the service and the
+         * terminal) honours too: a lock on the conversations' folder's {@code .lock-conversations} file, inside a lock of this program's of
+         * the same file (a file lock is held per program, and two threads of one would otherwise both pass it), as {@link
+         * LibraryStore#locked} does for the library's own files.
+         */
+        private void writing(LibraryStore.Locked<Void> work) throws IOException {
+            Path lockFile = file.toAbsolutePath().normalize().resolveSibling(".lock-conversations");
+            ReentrantLock here = WRITING.computeIfAbsent(lockFile, k -> new ReentrantLock());
+            here.lock();
+            try {
+                if (here.getHoldCount() > 1) { work.run(); return; }   // re-entrant: the file lock is this thread's already
+                Files.createDirectories(lockFile.getParent());
+                try (FileChannel ch = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE); FileLock held = ch.lock()) { work.run(); }
+            } finally { here.unlock(); }
         }
 
         public List<ObjectNode> messages() { return List.copyOf(messages); }

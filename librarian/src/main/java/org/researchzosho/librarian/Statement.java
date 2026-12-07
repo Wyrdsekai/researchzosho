@@ -17,7 +17,9 @@ import java.security.Signature;
 import java.security.interfaces.ECPublicKey;
 import java.security.spec.ECGenParameterSpec;
 import java.security.spec.PKCS8EncodedKeySpec;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 
 /**
  * The statement the account service makes for one request (0.8.0): who is asking, which library, at what level, for a minute. A compact
@@ -35,11 +37,29 @@ public final class Statement {
     public static final long LIFE_S = 60, SKEW_S = 10;
     /** The three levels a statement can give, and the three ways the caller proved who they are. */
     public static final String READ = "read", WRITE = "write", KEEPER = "keeper", SESSION = "session", KEY = "key", KEY_READ = "key-read";
+    /**
+     * How an assistant's app came (2026-12-05, {@link AppSignIn}): by a connection its person approved, which reads and writes or reads. A
+     * library takes it as {@link #KEY} and {@link #KEY_READ} in everything but the library's people and keys, which it never changes.
+     */
+    public static final String APP = "app", APP_READ = "app-read";
     /** How the service itself signs in to a library it runs: for the calls that are its own (is it still held, its night), never a person's. */
     public static final String SERVICE = "service";
+    /**
+     * How a caller with no account comes (0.8.7): the service's free calls. Such a statement reads at {@link #READ}, names the guest account and
+     * its library, and carries the tools a caller with no account may use, the caller's address as the service counts it, and where to sign in.
+     */
+    public static final String FREE = "free";
 
-    /** What a statement says: the service that made it, the library it is for, the account, its name, the level, how the caller signed in, and its minute. */
-    public record Claims(String iss, String aud, String sub, String name, String lvl, String via, long iat, long exp, long epo) {
+    /**
+     * What a statement says: the service that made it, the library it is for, the account, its name, the level, how the caller signed in, and
+     * its minute. A caller with no account's says besides its tools, its address and where to sign in, and {@code all}: that apps sign in at
+     * the service, so its list of tools is every tool of the address it asks at (2026-12-05).
+     */
+    public record Claims(String iss, String aud, String sub, String name, String lvl, String via, long iat, long exp, long epo, List<String> tools, String addr, String signin, boolean all) {
+        public Claims { tools = tools == null ? List.of() : List.copyOf(tools); addr = addr == null ? "" : addr; signin = signin == null ? "" : signin; }
+        public Claims(String iss, String aud, String sub, String name, String lvl, String via, long iat, long exp, long epo, List<String> tools, String addr, String signin) { this(iss, aud, sub, name, lvl, via, iat, exp, epo, tools, addr, signin, false); }
+        /** A statement of a caller with an account (or of the service), its epoch said. */
+        public Claims(String iss, String aud, String sub, String name, String lvl, String via, long iat, long exp, long epo) { this(iss, aud, sub, name, lvl, via, iat, exp, epo, List.of(), "", ""); }
         /** A statement that says no epoch. */
         public Claims(String iss, String aud, String sub, String name, String lvl, String via, long iat, long exp) { this(iss, aud, sub, name, lvl, via, iat, exp, 0); }
         /** A statement for now, standing {@link #LIFE_S} seconds. */
@@ -48,7 +68,13 @@ public final class Statement {
             return new Claims(iss, aud, sub, name, lvl, via, t, t + LIFE_S, 0);
         }
         /** The same statement for one start of the library: its epoch, the count the registry keeps of its starts (0: none said). */
-        public Claims epoch(long n) { return new Claims(iss, aud, sub, name, lvl, via, iat, exp, n); }
+        public Claims epoch(long n) { return new Claims(iss, aud, sub, name, lvl, via, iat, exp, n, tools, addr, signin, all); }
+        /** The same statement as a caller with no account's: the tools it may use, its address as counted, and where to sign in. */
+        public Claims free(List<String> freeTools, String address, String signIn) { return new Claims(iss, aud, sub, name, READ, FREE, iat, exp, epo, freeTools, address, signIn, all); }
+        /** The same, saying whether apps sign in at the service: then a caller with no account is listed every tool of its address. */
+        public Claims listsAll(boolean yes) { return new Claims(iss, aud, sub, name, lvl, via, iat, exp, epo, tools, addr, signin, yes); }
+        /** Whether this statement is a caller with no account's. */
+        public boolean free() { return FREE.equals(via); }
     }
 
     /** Where a library finds the service's public key by its id; null when the service has no such key. */
@@ -72,6 +98,7 @@ public final class Statement {
             ObjectNode p = M.createObjectNode();
             p.put("iss", c.iss()); p.put("aud", c.aud()); p.put("sub", c.sub()); p.put("name", c.name()); p.put("lvl", c.lvl()); p.put("via", c.via()); p.put("iat", c.iat()); p.put("exp", c.exp());
             if (c.epo() > 0) p.put("epo", c.epo());
+            if (c.free()) { var t = p.putArray("tools"); c.tools().forEach(t::add); p.put("addr", c.addr()); p.put("signin", c.signin()); if (c.all()) p.put("all", true); }
             String signed = Oidc.b64url(M.writeValueAsBytes(h)) + "." + Oidc.b64url(M.writeValueAsBytes(p));
             Signature s = Signature.getInstance("SHA256withECDSAinP1363Format");
             s.initSign(key); s.update(signed.getBytes(StandardCharsets.US_ASCII));
@@ -127,8 +154,11 @@ public final class Statement {
             s.initVerify(key); s.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII));
             if (!s.verify(sig)) throw new IOException("The statement's signature does not check against the account service's key.");
         } catch (GeneralSecurityException e) { throw new IOException("The statement's signature does not check against the account service's key."); }
+        List<String> tools = new ArrayList<>();
+        for (JsonNode t : claims.path("tools")) tools.add(t.asText(""));
         Claims c = new Claims(claims.path("iss").asText(""), claims.path("aud").asText(""), claims.path("sub").asText(""), claims.path("name").asText(""), claims.path("lvl").asText(""), claims.path("via").asText(""),
-                claims.path("iat").asLong(0), claims.path("exp").asLong(0), claims.path("epo").asLong(0));
+                claims.path("iat").asLong(0), claims.path("exp").asLong(0), claims.path("epo").asLong(0), tools, claims.path("addr").asText(""), claims.path("signin").asText(""),
+                FREE.equals(claims.path("via").asText("")) && claims.path("all").asBoolean(false));   // said of a caller with no account alone
         if (!c.iss().equals(iss)) throw new IOException("The statement was made by another account service.");
         if (aud != null && !c.aud().equals(aud)) throw new IOException("The statement was made for another library.");
         long now = System.currentTimeMillis() / 1000;
@@ -136,6 +166,8 @@ public final class Statement {
         if (c.iat() - SKEW_S > now) throw new IOException("The statement is from the future; check the clocks.");
         if (c.sub().isBlank()) throw new IOException("The statement names no account.");
         if (!c.lvl().equals(READ) && !c.lvl().equals(WRITE) && !c.lvl().equals(KEEPER)) throw new IOException("The statement gives no level.");
+        // a caller with no account reads, and names at least one tool it may use: anything else is no statement of the service's
+        if (c.free() && (!c.lvl().equals(READ) || c.tools().isEmpty() || c.tools().stream().anyMatch(String::isBlank))) throw new IOException("The statement of a caller with no account is not one the account service makes.");
         return c;
     }
 

@@ -103,6 +103,12 @@ public final class Helpers {
     }
 
     /**
+     * Whether a helpers server's health line for a helper says it serves it: listed, and not as one that is not set up there
+     * ({@code helpers serve --only guard} on a machine with no guard lists it so). What finds the guard there ({@link GuardFound}) goes by it.
+     */
+    static boolean serving(String line) { return line != null && !line.isBlank() && !line.equals(HelperServer.NOT_SET_UP); }
+
+    /**
      * The helpers address, or null: the one {@code helpers} names; else, when {@code helpers} is not set at all, the helpers server
      * found on the machine that serves the main model ({@link #found}), when it was found and may be used. {@code helpers off}: none.
      */
@@ -319,6 +325,56 @@ public final class Helpers {
         return b;
     }
 
+    /**
+     * The mark of a look at a helper (2026-12-04): what a status, a plan or the library's once-a-minute look asks of a helper to see how it
+     * stands, never work. The helpers machine's front writes no use down for it and starts no stopped container for it: a container it
+     * finds stopped is answered 503 with the front's line for it ("not loaded now: stopped after 5 minutes without use; the next request
+     * starts it again"). Before, every request was a use and started a stopped container, so a library whose status was asked every minute
+     * kept the container from ever sleeping, and a look at a sleeping one started it. A front from before takes a marked look as it took
+     * every request; a request without the mark (work, and a library's from before) is served as before.
+     */
+    public static final String LOOK_MARK = "X-RZ-Look";
+
+    /** A look at a helper: {@link #request}, with the mark of a look when the address is one this program serves. */
+    static HttpRequest.Builder look(String url) {
+        HttpRequest.Builder b = request(url);
+        if (ours(url)) b.header(LOOK_MARK, "1");
+        return b;
+    }
+
+    /**
+     * The helpers machine's front an address is a helper of ({@code http://homebox:8217} for {@code http://homebox:8217/embed}), when the
+     * address is one this program serves; null for any other address.
+     */
+    static String frontOf(String address) {
+        if (address == null) return null;
+        String a = address.strip().replaceAll("/+$", "");
+        int slash = a.lastIndexOf('/');
+        if (slash < 0 || Helper.of(a.substring(slash + 1)) == null || !ours(a)) return null;
+        String front = a.substring(0, slash);
+        return front.matches("(?i)https?://[^/]+") ? front : null;   // the front serves each helper under its own path at its root
+    }
+
+    /**
+     * What the front of the helpers machine says now of the helper at {@code address}: its line in the front's own list, which asks nothing
+     * of the helper ("not loaded now: stopped after 5 minutes without use; the next request starts it again" for a container stopped there,
+     * its health line for one that runs). Null when the address is no helper of a front or the front does not answer. The list read is
+     * kept as {@link #SERVES} keeps one.
+     */
+    static String frontSays(String address) {
+        String front = frontOf(address);
+        if (front == null || away(front)) return null;
+        long t0 = NOW.getAsLong();
+        try {
+            HttpResponse<String> r = HTTP.send(request(front + "/health").timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            Map<String, String> m = r.statusCode() == 200 ? helpersIn(r.body()) : null;
+            if (m == null) return null;
+            synchronized (CACHE) { CACHE.put(front, new Object[]{System.currentTimeMillis(), m}); }
+            String a = address.strip().replaceAll("/+$", "");
+            return m.get(a.substring(a.lastIndexOf('/') + 1));
+        } catch (Exception e) { failed(front, e, t0); return null; }
+    }
+
     private static final HttpClient HTTP = Outbound.client(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build());
 
     // ---- a machine that is away ----
@@ -399,7 +455,7 @@ public final class Helpers {
     static boolean refusesSecret(String address) {
         if (away(address)) return false;
         long t0 = NOW.getAsLong();
-        try { return HTTP.send(request(address + "/health").timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode() == 401; }
+        try { return HTTP.send(look(address + "/health").timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode() == 401; }
         catch (Exception e) { failed(address, e, t0); return false; }
     }
 
@@ -408,7 +464,7 @@ public final class Helpers {
         if (away(address)) return null;
         long t0 = NOW.getAsLong();
         try {
-            HttpResponse<String> r = HTTP.send(request(address + "/health").timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> r = HTTP.send(look(address + "/health").timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.ofString());   // a look: no use of it, and nothing started
             if (r.statusCode() != 200) return null;
             if (r.body() == null || r.body().isBlank()) return "";   // a server whose health says nothing more than that it answers (TEI's)
             JsonNode j;
@@ -434,7 +490,7 @@ public final class Helpers {
         if (away(address)) return null;
         long t0 = NOW.getAsLong();
         try {
-            HttpResponse<String> r = HTTP.send(request(address + "/health").timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> r = HTTP.send(look(address + "/health").timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.ofString());   // a look: no use of it, and nothing started
             if (r.statusCode() != 503) return null;
             String why = M.readTree(r.body() == null || r.body().isBlank() ? "{}" : r.body()).path("error").asText("");
             return why.isBlank() ? null : why;

@@ -53,6 +53,8 @@ public final class AccountsCli {
                    researchzosho accounts restore "<library>" [<root>|<machine>]   brought back from its copy (onto another machine: its root, or its id)
                    researchzosho accounts usage ["<name>"]                       this month's use: every account's, or one account's with its caps
                    researchzosho accounts caps ["<name>"] [<cap> <value>|default]   the service's caps, or one account's; a value sets one
+                   researchzosho accounts usage --free                           this month of the callers with no account (accounts_free)
+                   researchzosho accounts caps --free [<cap> <value>|default]    the free calls' caps, day_dollars among them
                    researchzosho accounts setup public --domain <name> [--nodes 2 …]   a public service's folder for Docker Compose: Caddy, PostgreSQL, the service
                    researchzosho accounts update <version>                       the service moved to another version, in that folder
             Several accounts are served when the setting accounts is on: researchzosho settings set accounts on, then researchzosho serve.
@@ -72,12 +74,13 @@ public final class AccountsCli {
     public static int run(String[] args, PrintStream out, PrintStream err) {
         String op = args.length > 2 ? args[2] : "list";
         List<String> words = new ArrayList<>();
-        String mail = "", library = "", level = "read", forName = ""; boolean admin = false, now = false, grace = false; int days = 30;
+        String mail = "", library = "", level = "read", forName = ""; boolean admin = false, now = false, grace = false, free = false; int days = 30;
         for (int i = 3; i < args.length; i++) {
             switch (args[i]) {
                 case "--mail" -> { if (i + 1 < args.length) mail = args[++i]; }
                 case "--library" -> { if (i + 1 < args.length) library = args[++i]; }
                 case "--admin" -> admin = true;
+                case "--free" -> free = true;
                 case "--now" -> now = true;
                 case "--grace" -> grace = true;
                 case "--for" -> { if (i + 1 < args.length) forName = args[++i]; }
@@ -104,9 +107,11 @@ public final class AccountsCli {
                     }
                     if (all.isEmpty()) { out.println("No account yet. Make the first one with: researchzosho accounts add \"<your name>\" --admin"); return 0; }
                     for (AccountStore.Account a : all) {
-                        out.println(a.name() + (a.mail().isEmpty() ? "" : " <" + a.mail() + ">") + (a.admin() ? "  (runs the service)" : "") + (a.hasPassword() ? "" : store.identityIssuer(a.id()) != null ? "  (signs in through " + providerName(store.identityIssuer(a.id())) + ")" : "  (has not chosen a password yet)")
+                        boolean guest = store.isGuest(a.id());   // the callers with no account (0.8.7): nobody signs in as it
+                        out.println(a.name() + (a.mail().isEmpty() ? "" : " <" + a.mail() + ">") + (a.admin() ? "  (runs the service)" : "") + (guest ? "  (every call with no account; nobody signs in as it: researchzosho accounts usage --free)" : a.hasPassword() ? "" : store.identityIssuer(a.id()) != null ? "  (signs in through " + providerName(store.identityIssuer(a.id())) + ")" : "  (has not chosen a password yet)")
                                 + (a.state().equals("suspended") ? "  (suspended)" : a.state().equals("deleting") ? "  (to be removed on " + day(store.removeAt(a.id())) + ")" : ""));
                         for (AccountStore.Library l : store.librariesOf(a.id())) out.println("    " + l.name() + "  \"" + l.title() + "\"  " + copyNote(l) + switch (store.level(l, a.id())) { case Statement.KEEPER -> "keeps it"; case Statement.WRITE -> "reads and writes"; default -> "reads"; });
+                        for (String app : AppSignIn.lines(store, a.id())) out.println("    " + app);   // the apps connected by signing in (2026-12-05)
                     }
                     return 0;
                 }
@@ -219,8 +224,8 @@ public final class AccountsCli {
                     if (back != null) { out.println(back); return 0; }
                     return take(store, Path.of(words.get(0)), a, out);
                 }
-                case "usage" -> { return usage(store, words, out, err); }
-                case "caps" -> { return caps(store, words, out, err); }
+                case "usage" -> { return free ? freeUsage(store, out) : usage(store, words, out, err); }
+                case "caps" -> { return caps(store, words, free, out, err); }
                 default -> { err.print(USAGE); return 2; }
             }
         } catch (IOException e) { err.println(e.getMessage()); return 1; }
@@ -454,7 +459,8 @@ public final class AccountsCli {
         Settings.set(s, value);
         String kept = Config.stored(s.key());
         out.println((value.isBlank() ? s.shortName() + " is unset." : s.shortName() + " is set." + (kept == null || kept.isBlank() ? "" : " (" + Settings.shown(s, kept) + ")"))
-                + (given.file().isEmpty() ? "" : " The value was read from " + given.file() + "."));
+                + (given.file().isEmpty() ? "" : " The value was read from " + given.file() + ".")
+                + (s.key().equals(AgentTools.SETTING) && !value.isBlank() && !AgentTools.saidOf(s.shortName(), value).isEmpty() ? " " + AgentTools.saidOf(s.shortName(), value) : ""));   // a name that is no tool, said (2026-12-05)
         return 0;
     }
 
@@ -478,6 +484,23 @@ public final class AccountsCli {
     private static String name(AccountStore store, Map<String, String> names, String id) {
         if (id == null || id.isEmpty() || id.equals("*")) return id == null || id.isEmpty() ? "" : "the service's caps";
         return names.computeIfAbsent(id, k -> { try { AccountStore.Account a = store.account(k); return a == null ? k : a.name(); } catch (IOException e) { return k; } });
+    }
+
+    /** Whether a library is the callers with no account's, which the counts of people's libraries leave out. */
+    private static boolean isGuestLibrary(AccountStore store, AccountStore.Library l) { try { return store.isGuestLibrary(l.id()); } catch (IOException e) { return false; } }
+
+    /** {@code accounts usage --free}: this month of the callers with no account, today's dollars of the free pool, and the latest calls. */
+    static int freeUsage(AccountStore store, PrintStream out) throws IOException {
+        AccountStore.Guest g = store.guestNow();
+        AccountStore.Account a = g == null ? null : store.account(g.account());
+        if (a == null) { out.println("No caller with no account has asked yet. The account they all run as is made at the first, once accounts_free is on."); return 0; }
+        String month = AccountStore.month(System.currentTimeMillis());
+        out.println(a.name() + ", " + month + ":");
+        for (String line : monthSaid(store, a.id(), month)) out.println("    " + line);
+        List<AccountStore.Use> uses = store.uses(a.id(), firstOfMonth());
+        if (!uses.isEmpty()) out.println("  Calls this month, the latest first:");
+        for (AccountStore.Use u : uses.subList(0, Math.min(15, uses.size()))) out.println("    " + useSaid(u));
+        return 0;
     }
 
     /** {@code accounts usage}: this month, every account with anything spent, or one account in full with its caps. */
@@ -518,6 +541,10 @@ public final class AccountsCli {
         int going = (int) store.openUses(account).stream().filter(u -> CapsSpending.JOBS.contains(u.kind())).count();
         List<String> out = new ArrayList<>();
         out.add(Caps.dollars(operator) + " of " + Caps.said(Caps.MONTH_DOLLARS, caps.get(Caps.MONTH_DOLLARS)) + " on the service's model and searches" + (own > 0 ? ", and " + Caps.dollars(own) + " on the account's own keys" : ""));
+        if (caps.containsKey(Caps.DAY_DOLLARS)) {   // the free pool's day (0.8.7)
+            long now = System.currentTimeMillis();
+            out.add(Caps.dollars(store.daySpent(account, AccountStore.dayStart(now))) + " of " + Caps.said(Caps.DAY_DOLLARS, caps.get(Caps.DAY_DOLLARS)) + " today, by the UTC day");
+        }
         out.add(searches + " searches of " + Caps.said(Caps.SEARCHES, caps.get(Caps.SEARCHES)));
         out.add(fetches + " pages fetched of " + Caps.said(Caps.FETCHES, caps.get(Caps.FETCHES)));
         out.add(Caps.size((store.storedBytes(account) + 999_999) / 1_000_000) + " stored of " + (caps.get(Caps.STORAGE_MB) < 0 ? "no cap" : Caps.size(caps.get(Caps.STORAGE_MB))));
@@ -530,34 +557,57 @@ public final class AccountsCli {
         String when = Instant.ofEpochMilli(u.openedAt()).atZone(ZoneId.systemDefault()).toLocalDateTime().withNano(0).toString().replace('T', ' ');
         String what = u.state().equals("refused") ? "refused: " + u.said() : u.state().equals("open") ? "going" + (u.estimateMicros() > 0 ? ", estimated " + Caps.dollars(u.estimateMicros()) : "")
                 : u.state() + ", " + Caps.dollars(u.actualMicros()) + (u.estimateMicros() > 0 ? " (estimated " + Caps.dollars(u.estimateMicros()) + ")" : "");
-        return when + "  " + u.kind() + (u.entry().isEmpty() ? "" : " on " + u.entry()) + "  " + what;
+        return when + "  " + kindSaid(u.kind()) + (u.entry().isEmpty() ? "" : " on " + u.entry()) + "  " + what;
+    }
+
+    /** A use's kind as a person reads it: the two calls an agent waits on by what they are (their kinds are the tools' short words), the rest as they are named. */
+    static String kindSaid(String kind) {
+        return switch (kind) {
+            case SpendPurse.ANSWER -> "quick answer";
+            case SpendPurse.VERIFY -> "draft check";
+            default -> kind;
+        };
     }
 
     private static long firstOfMonth() { return LocalDate.now(ZoneId.systemDefault()).withDayOfMonth(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli(); }
 
     /** {@code accounts caps}: the service's caps, or an account's; with a cap and a value, that cap set (or put back to the service's with "default"). */
-    static int caps(AccountStore store, List<String> words, PrintStream out, PrintStream err) throws IOException {
+    static int caps(AccountStore store, List<String> words, PrintStream out, PrintStream err) throws IOException { return caps(store, words, false, out, err); }
+
+    /** What is said when the free pool's cap is named for anyone but the callers with no account. */
+    static final String DAY_DOLLARS_FREE_ONLY = "day_dollars is the free pool's cap: the dollars a day that callers with no account may spend, by the UTC day. No person's account has one. Set it with: researchzosho accounts caps --free day_dollars 2.00";
+
+    /** The same; {@code free}: the caps of the callers with no account (0.8.7), the guest's, with the free pool's day_dollars among them. */
+    static int caps(AccountStore store, List<String> words, boolean free, PrintStream out, PrintStream err) throws IOException {
         List<String> w = new ArrayList<>(words);
         AccountStore.Account a = null;
+        if (!free && w.contains(Caps.DAY_DOLLARS)) { err.println(DAY_DOLLARS_FREE_ONLY); return 2; }
+        if (free) {   // made now when no caller with no account came yet: its caps can be set before the first
+            AccountStore.Guest g = store.guestNow();
+            if (g == null) g = store.makeGuest(FreeCalls.GUEST_NAME);
+            a = store.account(g.account());
+            if (a == null) { err.println("The account of the callers with no account could not be read."); return 1; }
+        }
         int capAt = -1;
-        for (int i = 0; i < w.size(); i++) if (Caps.known(w.get(i))) { capAt = i; break; }
-        if ((capAt < 0 && !w.isEmpty()) || capAt > 0) { a = need(store, capAt < 0 ? w : w.subList(0, capAt), err); if (a == null) return 1; }
+        for (int i = 0; i < w.size(); i++) if (Caps.known(w.get(i)) || free && w.get(i).equals(Caps.DAY_DOLLARS)) { capAt = i; break; }
+        if (free && (capAt > 0 || capAt < 0 && !w.isEmpty())) { err.println("With --free, name a cap and its value, or nothing: " + String.join(", ", Caps.of(store, a.id()).keySet()) + "."); return 2; }
+        if (!free && ((capAt < 0 && !w.isEmpty()) || capAt > 0)) { a = need(store, capAt < 0 ? w : w.subList(0, capAt), err); if (a == null) return 1; }
         String scope = a == null ? "*" : a.id();
         if (capAt >= 0) {
-            if (capAt + 2 != w.size()) { err.println("Name one cap and its value: " + String.join(", ", Caps.DEFAULTS.keySet()) + "; a value is a number, dollars as 5.00, off for no cap, or default."); return 2; }
+            if (capAt + 2 != w.size()) { err.println("Name one cap and its value: " + String.join(", ", free ? Caps.of(store, a.id()).keySet() : Caps.DEFAULTS.keySet()) + "; a value is a number, dollars as 5.00, off for no cap, or default."); return 2; }
             String name = w.get(capAt), value = w.get(capAt + 1);
-            if (value.equalsIgnoreCase("default")) { store.unsetCap(scope, name); AccountActs.audit(store, AccountActs.By.cli(), "cap_changed", scope, "", AccountActs.detail().put("name", name).put("value", "default")); out.println((a == null ? "The service's " + name + " is the default again: " + Caps.said(name, Caps.DEFAULTS.get(name)) : a.name() + "'s " + name + " is the service's again") + "."); return 0; }
+            if (value.equalsIgnoreCase("default")) { store.unsetCap(scope, name); AccountActs.audit(store, AccountActs.By.cli(), "cap_changed", scope, "", AccountActs.detail().put("name", name).put("value", "default")); out.println((a == null ? "The service's " + name + " is the default again: " + Caps.said(name, Caps.DEFAULTS.get(name)) : free ? "The free calls' " + name + " is the default again: " + Caps.said(name, Caps.of(store, a.id()).get(name)) : a.name() + "'s " + name + " is the service's again") + "."); return 0; }
             long v;
             try { v = Caps.parse(name, value); } catch (NumberFormatException e) { err.println(value + " is not a value for " + name + ": a number, dollars as 5.00, or off."); return 2; }
             store.setCap(scope, name, v);
             AccountActs.audit(store, AccountActs.By.cli(), "cap_changed", scope, "", AccountActs.detail().put("name", name).put("value", v));
-            out.println((a == null ? "The service's " : a.name() + "'s ") + name + " is now " + Caps.said(name, v) + ".");
+            out.println((a == null ? "The service's " : free ? "The free calls' " : a.name() + "'s ") + name + " is now " + Caps.said(name, v) + ".");
             return 0;
         }
-        out.println(a == null ? "The service's caps (each account has these unless it has its own):" : a.name() + "'s caps:");
+        out.println(a == null ? "The service's caps (each account has these unless it has its own):" : free ? "The free calls' caps (every call with no account counts against these):" : a.name() + "'s caps:");
         Map<String, Long> now = Caps.of(store, a == null ? null : a.id());
         for (Map.Entry<String, Long> e : now.entrySet()) {
-            String from = a != null && store.cap(a.id(), e.getKey()) != null ? "its own" : store.cap("*", e.getKey()) != null ? "the service's" : "the default";
+            String from = a != null && store.cap(a.id(), e.getKey()) != null ? "its own" : free && Caps.GUEST.containsKey(e.getKey()) ? "the default for callers with no account" : store.cap("*", e.getKey()) != null ? "the service's" : "the default";
             out.println("    " + e.getKey() + "  " + Caps.said(e.getKey(), e.getValue()) + "  (" + from + ")");
         }
         return 0;
@@ -675,7 +725,7 @@ public final class AccountsCli {
     /** What serve says when the account service has started, a sentence a line. */
     static List<String> started(AccountService svc, String drive) throws IOException {
         List<String> out = new ArrayList<>();
-        int accounts = svc.store.accounts().size(), libraries = (int) svc.store.libraries().stream().filter(AccountStore.Library::active).count();
+        int accounts = svc.store.people().size(), libraries = (int) svc.store.libraries().stream().filter(l -> l.active() && !isGuestLibrary(svc.store, l)).count();
         out.add("The account service is at " + svc.address() + ". People sign in there, and each account has a library of its own.");
         out.add("  " + (accounts == 0 ? "No account yet. Make the first one with: researchzosho accounts add \"<your name>\" --admin" : accounts + (accounts == 1 ? " account, " : " accounts, ") + libraries + (libraries == 1 ? " library" : " libraries") + ", kept under " + AccountService.root() + "."));
         String signup = AccountService.signup();
@@ -692,6 +742,8 @@ public final class AccountsCli {
         if (!Crews.driveAnswers(drive)) out.add("  missing: No model answers at " + drive + ". Every library here uses the model this service is set to: researchzosho models add <name> <host> <model id>, or RESEARCHZOSHO_DRIVE set to a server that answers.");
         String half = Oidc.halfConfigured();
         if (half != null) out.add("  missing: " + half);
+        String apps = AppSignIn.statusLine();   // whether an assistant's own app signs in here, and where (2026-12-05)
+        if (!apps.isEmpty()) out.add("  " + apps);
         String set = Config.get(AccountService.ADDRESS);
         if ((set == null || set.isBlank()) && !svc.reachedOnlyHere) out.add("  missing: The address people reach this service at is not set, so the join links are written with " + svc.url() + ". Name it: researchzosho settings set accounts_address https://<your address>");
         return out;

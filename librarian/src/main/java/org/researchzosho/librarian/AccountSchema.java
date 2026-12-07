@@ -141,7 +141,35 @@ final class AccountSchema {
                     // reservation is never freed by its age (0.8.5); a library of one's own counts in a store of its own (CapsStore)
                     "ALTER TABLE reserved ADD COLUMN holder TEXT NOT NULL DEFAULT ''",
                     "ALTER TABLE reserved ADD COLUMN until BIGINT NOT NULL DEFAULT 0",
-                    "CREATE INDEX reserved_use ON reserved (use_id)")));
+                    "CREATE INDEX reserved_use ON reserved (use_id)")),
+            // 0.8.7, callers with no account: which account is the guest that every call with no key runs as, and its one library (a row,
+            // one = 1, so two processes making it at once make one); and a day's dollars of an account, read by the moment of each row
+            new Step(16, List.of(
+                    "CREATE TABLE guest (one INTEGER PRIMARY KEY, account_id TEXT NOT NULL, library_id TEXT NOT NULL DEFAULT '', made_at BIGINT NOT NULL)",
+                    "CREATE INDEX usage_account_at ON usage (account_id, at)")),
+            // 2026-12-05, sign-in from an assistant's own app (AppSignIn): the apps that registered by request (a client metadata document is
+            // fetched, never kept here); an authorization request a person is looking at, bound to their browser; the one-time codes; the
+            // connections a person approved (one library, a level, the address it is for); and the tokens of each, by their hashes alone
+            new Step(17, List.of(
+                    "CREATE TABLE app_clients (id TEXT PRIMARY KEY, name TEXT NOT NULL, redirect_uris TEXT NOT NULL, kind TEXT NOT NULL, made_at BIGINT NOT NULL, used_at BIGINT NOT NULL DEFAULT 0)",
+                    "CREATE INDEX app_clients_used ON app_clients (used_at, made_at)",
+                    "CREATE TABLE app_requests (hash TEXT PRIMARY KEY, session_hash TEXT NOT NULL, body TEXT NOT NULL, made_at BIGINT NOT NULL)",
+                    "CREATE TABLE app_codes (hash TEXT PRIMARY KEY, body TEXT NOT NULL, made_at BIGINT NOT NULL, used_at BIGINT NOT NULL DEFAULT 0, connection_id TEXT NOT NULL DEFAULT '')",
+                    "CREATE TABLE app_connections (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, library_id TEXT NOT NULL, level TEXT NOT NULL, client_id TEXT NOT NULL, client_name TEXT NOT NULL, "
+                            + "site TEXT NOT NULL, resource TEXT NOT NULL, made_at BIGINT NOT NULL, used_at BIGINT NOT NULL)",
+                    "CREATE INDEX app_connections_account ON app_connections (account_id)",
+                    "CREATE TABLE app_tokens (hash TEXT PRIMARY KEY, connection_id TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, expires_at BIGINT NOT NULL, made_at BIGINT NOT NULL)",
+                    "CREATE INDEX app_tokens_connection ON app_tokens (connection_id)")),
+            // 2026-12-05, the review of sign-in from an app: the rows every new one prunes by age, by an index (a sign-in begun is removed
+            // after ten minutes on every one that begins); and of each registration by request, the mark of the address it came from (its
+            // own are capped apart) and when an accepted authorization first named it (from then on the cap never takes it)
+            new Step(18, List.of(
+                    "CREATE INDEX pending_signins_made ON pending_signins (made_at)",
+                    "CREATE INDEX app_requests_made ON app_requests (made_at)",
+                    "CREATE INDEX app_codes_made ON app_codes (made_at)",
+                    "ALTER TABLE app_clients ADD COLUMN address TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE app_clients ADD COLUMN asked_at BIGINT NOT NULL DEFAULT 0",
+                    "CREATE INDEX app_clients_address ON app_clients (address, used_at, asked_at)")));
 
     /** Applies every step not yet applied; how many it applied. */
     static int apply(Connection c) throws SQLException {

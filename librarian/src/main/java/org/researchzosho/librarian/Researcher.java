@@ -983,7 +983,7 @@ public final class Researcher {
                 + "Answer with JSON only: {\"pursue\": true, \"why\": \"<one sentence>\"} or {\"pursue\": false, \"why\": \"<one sentence>\"}.");
         String raw;
         try {
-            try (var step = Declines.step("decide whether a side matter a step met is pursued now or filed for later, as JSON: " + Acquisitions.compress(q, 300))) { raw = decide(judge, msgs, 300); }
+            try (var step = Declines.step("decide whether a side matter a step met is pursued now or filed for later, as JSON: " + Acquisitions.compress(q, 300))) { raw = decide(judge, msgs, 300, "side-matter"); }
         } catch (Declined d) {
             declined(d.at("to weigh whether a side matter is pursued now"));
             brain.note("file", Brain.Weight.HEAVY, List.of(q), "the judge model declined to weigh it");
@@ -1159,6 +1159,7 @@ public final class Researcher {
         Result r;
         try { r = Stopping.within(stop, () -> running(ask, known)); }
         catch (Stopping.Requested req) { throw stopped(req); }
+        finally { RunPictures p = pictures; if (p != null) p.release(); }   // the run ended: the pictures it held are its report's now, or nobody's
         if (stop.getAsBoolean()) throw stopped(new Stopping.Requested());   // stopped while a step swallowed the stop: nothing of it is filed
         return r;
     }
@@ -1169,6 +1170,27 @@ public final class Researcher {
         currentBudget = budget;
         writeUpFactor = WriteUpTimes.correction(store);   // what this library's earlier runs say of the estimate (0.7.0)
         pictures = new RunPictures(store, log, this::event);
+        if (trace == null && store != null) pictures.holdIn(PictureStamps.hold(store));   // a run that is no job names its pictures in a hold, which a removal reads
+        // what an initialism the picture steps search stands for in this question: one classify call of the judgment seat a run and an
+        // initialism, made only when one is searched (2026-12-06: "in connection with Which MCP" kept a finger joint's diagram). A decline
+        // of it is no declined part of the run: the picture steps take it as "unknown" and say so (RunPictures.meaningOf)
+        pictures.meaningsBy(ask.question(), msgs -> {
+            if (judge == null) return "";
+            try (var step = Declines.step("say what a short name in a research question stands for: " + Acquisitions.compress(ask.question(), 300))) { return decide(judge, msgs, RunPictures.MEANING_TOKENS, "picture-meaning"); }
+        });
+        // which of the names the picture steps found are things a picture can show: one classify call of the judgment seat a step, when the
+        // step has names to search, and one more when its answer cannot be read (2026-12-06: "Consider", "ONE", "Clients SHOULD" were searched
+        // and judged); a decline is no declined part
+        pictures.namesBy(msgs -> {
+            if (judge == null) return "";
+            try (var step = Declines.step("choose which names found for a research question a picture can show: " + Acquisitions.compress(ask.question(), 300))) { return decide(judge, msgs, RunPictures.NAMES_TOKENS, "picture-names"); }
+        });
+        // what picture, if any, each planned part of the report needs: one classify call of the judgment seat a run, at the plan, and one more
+        // when its answer cannot be read (2026-12-06: word lists made "a photograph of SSE"); a decline is no declined part, and no part gets a picture
+        pictures.sectionsBy(msgs -> {
+            if (judge == null) return "";
+            try (var step = Declines.step("say what picture, if any, each part of a research report needs: " + Acquisitions.compress(ask.question(), 300))) { return decide(judge, msgs, RunPictures.SECTIONS_TOKENS, "picture-sections"); }
+        });
         runPolicy = ContentPolicy.run(ask.allow(), contentJudge, store).log(line -> { log.accept(line); ObjectNode o = J.createObjectNode(); o.put("line", line); event("left_out", o); });
         if (runPolicy.lets(ContentPolicy.EXPLICIT) || runPolicy.lets(ContentPolicy.HOWTO))
             log.accept("this run lets in what the library leaves out by default, because the person asked for it: " + String.join(", ", runPolicy.allow().stream().filter(a -> !a.equals(ContentPolicy.SELF_HARM)).toList()));
@@ -1213,7 +1235,10 @@ public final class Researcher {
         // and the sections' pictures, decided by the library at the plan (0.7.0): each sub-question whose words name a thing a picture can show gets
         // one ask after the workers, on a held turn, and the writer is handed the kept lines with their sections — the 27B never called
         // picture_for on its own (J-0011, J-0012)
-        { int forEntities = pictures.turnsToReserve(ask, budget, Fields.forRun(store, ask)); pictures.planSections(open, ask); int forSections = pictures.sectionTurnsToReserve(budget);
+        // the question's names a picture is looked for are chosen first, so the sections' ask after it, the turns held and the line about them
+        // go by the names chosen: asked the other way round, a portrait the sections wanted was left to a name the choice then dropped (2026-12-06)
+        { pictures.labels(perspectiveNames, planGiven); pictures.questionNames(open, ask, budget, Fields.forRun(store, ask).stream().map(Profile::name).toList());
+          int forEntities = pictures.turnsToReserve(ask, budget, Fields.forRun(store, ask)); pictures.planSections(open, ask, budget); int forSections = pictures.sectionTurnsToReserve(budget);
           budget.hold(forEntities + forSections); if (forEntities + forSections > 0) log.accept(pictures.reservedLine(ask, forEntities, forSections)); }
 
         // 2/3. Rounds of workers, the critic between them
@@ -1672,7 +1697,7 @@ public final class Researcher {
         heldFor.clear();
         // a write-up that was set aside left the workers' findings under the library's own heading: there is no writer's text to check or revise
         boolean aside = syn.setAside();
-        String text = RunPictures.shown(store, syn.text(), log, pictures.forSections);   // a picture line stays only for a kept picture, the first few, the sections' own first
+        String written = RunPictures.shown(store, syn.text(), log, pictures.forSections);   // a picture line stays only for a kept picture, the first few, the sections' own first
         String languages = languagesSection(evidence);
         String web = webSearchSection(ask);
         if (!web.isEmpty()) { languages = languages.isEmpty() ? web : web + "\n\n" + languages; notes.add("web search: no backend answered"); log.accept(notes.get(notes.size() - 1)); }
@@ -1681,9 +1706,9 @@ public final class Researcher {
         if (!languages.isEmpty()) { notes.add("languages: " + Lanes.describe(Lanes.languagesRead(evidence))); log.accept(notes.get(notes.size() - 1)); }
         String searched = searchedSection();
         if (!searched.isEmpty()) { languages = languages.isEmpty() ? searched : searched + "\n\n" + languages; notes.add("record searches with no result: " + nothingFound.size()); log.accept(notes.get(notes.size() - 1)); }
-        if (store == null) return withStanding(languages.isEmpty() ? text : text + "\n\n" + languages, standing(syn, null, 0, 0));
-        Map<String, List<String>> byWork = works(evidence, text);
-        if (byWork.isEmpty()) return withStanding(searched.isEmpty() ? text : text + "\n\n" + searched, standing(syn, null, 0, 0));   // nothing read at all: what was searched is then the whole record of the work
+        if (store == null) return withStanding(languages.isEmpty() ? written : written + "\n\n" + languages, standing(syn, null, 0, 0));
+        Map<String, List<String>> byWork = works(evidence, written);
+        if (byWork.isEmpty()) return withStanding(searched.isEmpty() ? written : written + "\n\n" + searched, standing(syn, null, 0, 0));   // nothing read at all: what was searched is then the whole record of the work
         List<String> primary = new ArrayList<>();
         for (List<String> group : byWork.values()) primary.add(primaryOf(group));
         Set<String> noted = new HashSet<>(notedSources(evidence));
@@ -1717,6 +1742,18 @@ public final class Researcher {
         List<String> readPrimary = new ArrayList<>();
         for (int i = 0; i < primary.size(); i++) if (!unread.contains(i + 1)) readPrimary.add(primary.get(i));
         int independent = Independence.independent(store, readPrimary);
+        // the writer's own list of sources, read against the references before anything reads the citations — the references' notes, the
+        // cite-check, the links the basis puts on the lines: a list that called [3] the page that is reference [6] had a picture's address
+        // put on three lines that cited [3] (2026-12-06). The list's addresses are in the references already (works() reads every address
+        // of the write-up), each under the number of the work it is; a reference that is the same text as another counts as that one.
+        Map<String, Integer> numberOfAddress = new HashMap<>(); Map<Integer, Integer> sameAs = new HashMap<>();
+        { int k = 0; Map<Integer, Integer> headOf = new HashMap<>();
+          for (List<String> group : byWork.values()) { k++; for (String l : group) numberOfAddress.putIfAbsent(l, k);
+            Integer head = headOf.putIfAbsent(clusters.getOrDefault(primary.get(k - 1), k), k); if (head != null) sameAs.put(k, head); } }
+        ReportBasis.Renumbered ownList = aside ? ReportBasis.Renumbered.none(written) : ReportBasis.ownList(written, numberOfAddress, sameAs, unread);
+        String text = ownList.text();
+        for (String l : ownList.lines()) { notes.add(l); log.accept(l); }
+        runStats.put("citations_renumbered", ownList.moved().size());
         for (List<String> group : byWork.values()) {
             n++;
             String loc = primary.get(n - 1);
@@ -1836,9 +1873,10 @@ public final class Researcher {
         for (String l : titlesOff) checks.add("title " + l);
         List<String> retracted = retractedAmong(refs);
         for (String l : retracted) checks.add("retracted " + l);
+        checks.addAll(ownList.lines());   // the writer's own list that disagreed with the references, and what was renumbered
         runStats.put("numbers_unbacked", numbersOff.size()); runStats.put("numbers_unsettled", numbersUnsettled.size()); runStats.put("names_unbacked", namesOff.size()); runStats.put("quotes_unbacked", quotesOff.size()); runStats.put("retracted_cited", retracted.size());
         runStats.put("titles_unbacked", titlesOff.size());
-        if (!checks.isEmpty()) { notes.add("checks: " + checks.size() + " line(s) — " + numbersOff.size() + " number(s), " + namesOff.size() + " name(s), " + quotesOff.size() + " quotation(s) unbacked, " + retracted.size() + " retracted source(s) cited"); log.accept(notes.get(notes.size() - 1)); }
+        if (!checks.isEmpty()) { notes.add("checks: " + checks.size() + " line(s) — " + numbersOff.size() + " number(s), " + namesOff.size() + " name(s), " + quotesOff.size() + " quotation(s) unbacked, " + retracted.size() + " retracted source(s) cited" + (ownList.lines().isEmpty() ? "" : ", " + ownList.lines().size() + " citation number(s) renumbered by the writer's own list")); log.accept(notes.get(notes.size() - 1)); }
         String checked = aside ? "cite-check: not run, since the write-up was set aside and this report is the workers' findings; " + byWork.size() + " reference(s)"
                 : "cite-check: " + cc.checked() + " cited sentence(s) read against their source — " + cc.supported() + " supported, "
                 + cc.unsupported() + " not supported (marked), " + (cc.checked() - cc.supported() - cc.unsupported()) + " undecidable from the excerpt; "
@@ -2269,10 +2307,16 @@ public final class Researcher {
         return open;
     }
 
+    /** The names of the perspectives this run's plan was made from, as they stand in brackets at the ends of its sub-questions; empty for a plan made otherwise. */
+    private volatile List<String> perspectiveNames = List.of();
+    /** Whether this run's plan is the sub-questions given with the ask, from outside: they may carry labels whose names the run does not know. */
+    private volatile boolean planGiven = false;
+
     List<String> planCore(Ask ask, String known, Budget budget) {
+        perspectiveNames = List.of(); planGiven = false;
         List<String> open = new ArrayList<>();
         for (String s : ask.subQuestions()) if (s != null && !s.isBlank() && open.size() < MAX_SUB) open.add(s.strip());
-        if (!open.isEmpty()) return open;
+        if (!open.isEmpty()) { planGiven = true; return open; }   // library_perspectives hands its sub-questions over with their labels on
         // STORM's move first: who studies this, and what would each of them insist on asking
         String planRules = fieldRules(Profile::planRules);
         // a field with its own way of splitting the work is split that way; "who studies this" is for a question with no such field
@@ -2280,6 +2324,7 @@ public final class Researcher {
             List<Perspectives.Perspective> ps = Perspectives.discover(ask.question(), judge, tools, 5);
             if (!ps.isEmpty()) {
                 open.addAll(Perspectives.questions(ps, MAX_SUB));
+                perspectiveNames = Perspectives.names(ps);   // the picture steps read the sub-questions without these labels
                 log.accept("plan: " + ps.size() + " perspective(s): " + String.join(" · ", ps.stream().map(Perspectives.Perspective::name).toList()));
                 return open;
             }
@@ -2297,7 +2342,7 @@ public final class Researcher {
                         + "say so in the sub-question. Skip anything the library block above already settles. " + planRules + runGoals(ask, null) + recordsForThePlan(ask) + codeForThePlan(ask)
                         + "Answer with a JSON array of strings and nothing else.\n\nQUESTION:\n" + ask.question());
                 String raw;
-                try (var step = Declines.step("break a research question into sub-questions, as a JSON list: " + Acquisitions.compress(ask.question(), 300))) { raw = decide(judge, msgs, 1200); }
+                try (var step = Declines.step("break a research question into sub-questions, as a JSON list: " + Acquisitions.compress(ask.question(), 300))) { raw = decide(judge, msgs, 1200, "plan"); }
                 int a = raw.indexOf('['), b = raw.lastIndexOf(']');
                 if (a >= 0 && b > a) {
                     for (JsonNode q : J.readTree(raw.substring(a, b + 1)))
@@ -3164,7 +3209,7 @@ public final class Researcher {
                     + "(a table, a list, a language, a length, an order, a comparison). Copy the format words as written; say none when the request names none.\n\nREQUEST:\n"
                     + ask.question() + "\n\nAnswer with JSON only: {\"task\": \"…\", \"format\": \"…|none\"}");
             String raw;
-            try (var step = Declines.step("say what format a research request asks its answer to take, as JSON: " + Acquisitions.compress(ask.question(), 300))) { raw = decide(judge, msgs, 300); }
+            try (var step = Declines.step("say what format a research request asks its answer to take, as JSON: " + Acquisitions.compress(ask.question(), 300))) { raw = decide(judge, msgs, 300, "format"); }
             int a = raw.indexOf('{'), b = raw.lastIndexOf('}');
             if (a < 0 || b <= a) return "";
             String f = J.readTree(raw.substring(a, b + 1)).path("format").asText("").strip();
@@ -3210,7 +3255,7 @@ public final class Researcher {
                     + "\"missing\": [{\"question\": \"<self-contained sub-question>\", \"type\": \"critical|contextual|detail|extension\", "
                     + "\"central\": true|false}, ...]} (at most 4; only gaps a further search could fill).");
             String raw;
-            try (var step = Declines.step("check whether the research so far covers the question, and name the gaps, as JSON: " + Acquisitions.compress(ask.question(), 300))) { raw = decide(judge, msgs, 900); }
+            try (var step = Declines.step("check whether the research so far covers the question, and name the gaps, as JSON: " + Acquisitions.compress(ask.question(), 300))) { raw = decide(judge, msgs, 900, "critic"); }
             int a = raw.indexOf('{'), b = raw.lastIndexOf('}');
             if (a < 0 || b <= a) return missing;
             JsonNode v = J.readTree(raw.substring(a, b + 1));
@@ -3390,7 +3435,7 @@ public final class Researcher {
         else if (!budget.take()) v = TopicCheck.Verdict.unchecked("no turn was left for it within the ask's ceiling");
         else {
             List<String> subs = subsAsked.stream().filter(q -> !declinedSubs.contains(q)).map(Researcher::untagged).distinct().toList();
-            try (var lane = then(attempt == 1 ? "topic-check" : "topic-check:" + attempt)) { v = TopicCheck.ask((m, n) -> decide(judge, m, n), ask.question(), subs, first); }
+            try (var lane = then(attempt == 1 ? "topic-check" : "topic-check:" + attempt)) { v = TopicCheck.ask((m, n) -> decide(judge, m, n, "topic-check"), ask.question(), subs, first); }
             catch (Declined d) { declined(d.at("to check the report against its question")); v = TopicCheck.Verdict.unchecked("the model declined to check it (see Declined)"); }
             catch (Stopping.Requested stop) { throw stopped(stop); }
         }
@@ -3463,7 +3508,7 @@ public final class Researcher {
         if (ask.web()) for (Tool t : tools.web(ask.question(), runPolicy)) if ("web_fetch".equals(t.name())) byName.put(t.name(), t);
         if (store != null) { byName.put("read_pages", new PagesTool(store)); byName.put("product_safety", new ProductSafetyTool(store)); byName.put("my_shelf", new MyShelfTool(store)); if (ask.shelves()) { byName.put("shelf_search", new ShelfSearchTool(store, ask.collections())); if (Holdings.size(store) > 0) byName.put("holdings", new HoldingsTool(store)); } }
         // the writer may ask for a picture a section needs (0.7.0): one a section, a few a report, each on a turn of the write-up's reserve
-        RunPictures.PictureForTool pictureFor = pictures.offered(ask) && pictures.eyes() != null ? pictures.pictureFor(RunPictures.subjectOf(ask.question()), budget, p -> writerPictureCited(p, sourcesText)) : null;
+        RunPictures.PictureForTool pictureFor = pictures.offered(ask) && pictures.eyes() != null ? pictures.pictureFor(pictures.subject(ask), budget, p -> writerPictureCited(p, sourcesText)) : null;
         if (pictureFor != null) byName.put(pictureFor.name(), pictureFor);
         byName.put(sections.name(), sections);
         byName.put(done.name(), done);
@@ -4344,8 +4389,16 @@ public final class Researcher {
         }
     }
 
-    /** A decision asked of {@code d}; when the server was away for it, asked again once it answers. "" when it never did in the run's time. */
-    private String decide(Drive d, ArrayNode msgs, int maxTokens) {
+    /**
+     * A decision asked of {@code d}, the ask named {@code ask} (a short fixed name for the place that asks it, part of what its kept answer
+     * is found by on a resumed run: {@link Checkpoint#asking}); when the server was away for it, asked again once it answers. "" when it
+     * never did in the run's time.
+     */
+    private String decide(Drive d, ArrayNode msgs, int maxTokens, String ask) {
+        try (var named = Checkpoint.asking(ask)) { return decided(d, msgs, maxTokens); }
+    }
+
+    private String decided(Drive d, ArrayNode msgs, int maxTokens) {
         DriveClient.forgetUnanswered();
         long t0 = System.currentTimeMillis();
         String raw = d.classify(msgs, maxTokens);

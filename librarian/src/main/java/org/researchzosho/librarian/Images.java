@@ -35,6 +35,7 @@ import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.Iterator;
@@ -76,6 +77,105 @@ public final class Images {
 
     /** The head field that marks a kept picture's entry, and who fetched it. */
     public static final String KIND = "image", BY = "researchzosho-images";
+    /**
+     * The kind of a kept picture's entry once the picture was removed while something showed it (2026-12-06): a short note of the
+     * removal, its address showing the "Image removed" tile ({@link RemovedTile}). Not a kept picture: not listed, not searched, never
+     * handed out, never kept again; {@code /entry/<id>} still opens it, since reports link there.
+     */
+    public static final String REMOVED_KIND = "image-removed";
+
+    /** A picture the owner removed, met again: it is not kept, and not handed out. The message is the sentence a run's trace says. */
+    public static final class Removed extends IOException { Removed(String message) { super(message); } }
+
+    /** The sentence a picture the owner removed is passed over with. */
+    static final String REMOVED_SAID = "the owner removed this picture from the library; it is not kept again";
+
+    /** The sentence a candidate that is the library's own tile is passed over with (the tile fetched back from a page that showed it). */
+    static final String TILE_SAID = "this is the library's own \"Image removed\" picture; it is not kept";
+
+    /**
+     * Where a removal remembers the bytes it removed (2026-12-06): one small file a picture, named by the first sixteen hex digits of the
+     * bytes' SHA-256 (the name a kept picture of them has), holding the file's name and the removal note's id. Written with the note and
+     * the tile, so an address is known as removed by its note's record whatever bytes later lie there; an archive and a backup carry it.
+     */
+    static Path removedMarks(LibraryStore store) { return store.root().resolve("catalog").resolve("removed-pictures"); }
+
+    /** Remembers bytes as removed: their mark, naming the file and the note. */
+    static void markRemoved(LibraryStore store, String sha16, String file, String noteId) throws IOException {
+        Path d = removedMarks(store); Files.createDirectories(d);
+        AtomicWrite.bytes(d.resolve(sha16), (file + "\t" + noteId + "\t" + LocalDate.now() + "\n").getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Whether bytes of this SHA-256 were removed: their mark is there. */
+    static boolean removedSha(LibraryStore store, String sha) {
+        if (store == null || sha == null || sha.length() < 16 || !sha.substring(0, 16).matches("[0-9a-f]{16}")) return false;
+        return Files.isRegularFile(removedMarks(store).resolve(sha.substring(0, 16)));
+    }
+
+    /**
+     * Whether these bytes are a picture the owner removed: their mark is there, or the file their hash names (the name a kept picture of
+     * them has) holds an "Image removed" tile, of this design or an earlier one. A marked address whose file is not a known tile is given
+     * the current one now; a tile without a mark (replaced before marks were kept) is marked now. A picture deleted outright leaves
+     * neither, and so no memory.
+     */
+    static boolean removed(LibraryStore store, byte[] bytes, String ext) {
+        if (store == null || bytes == null || ext == null) return false;
+        String sha = sha256(bytes), name = sha.substring(0, 16) + "." + ext;
+        Path f = kept(store, name);
+        try {
+            boolean tile = f != null && RemovedTile.is(f);
+            if (removedSha(store, sha)) {
+                if (f != null && !tile) AtomicWrite.bytes(f, RemovedTile.forName(name));   // the address shows the current tile from now on
+                return true;
+            }
+            if (tile) { markRemoved(store, sha.substring(0, 16), name, ""); return true; }
+            return false;
+        } catch (IOException e) { return f != null; }   // a mark or a file that cannot be read: the safe side, not kept
+    }
+
+    /**
+     * Whether a shelf entry is a removed picture's: a removal note, or a picture's entry whose file is already the tile (a replacement
+     * begun and not finished). Neither is listed, searched or handed out (2026-12-06).
+     */
+    static boolean removedEntry(LibraryStore store, Path raw) {
+        String kind = RawCapture.field(raw, "kind");
+        if (REMOVED_KIND.equals(kind)) return true;
+        if (!KIND.equals(kind)) return false;
+        if (IndexRewrites.actPending(store, raw.getFileName().toString())) return true;   // its removal has begun and not ended: its row left the index (2026-12-07)
+        String rel = RawCapture.field(raw, "image");
+        try { return !rel.isEmpty() && removedAddress(store, kept(store, rel.substring(rel.lastIndexOf('/') + 1))); } catch (IOException e) { return false; }
+    }
+
+    /** A removed picture's file by its name: a kept picture's ({@code <sha16>.<ext>}) or a collection's small copy ({@code [cu]-<sha16>.jpg}). */
+    private static final Pattern REMOVED_NAME = Pattern.compile("^(?:[cu]-)?([0-9a-f]{16})\\.(?:jpg|jpeg|png|gif|webp|bmp|tif|tiff|avif)$");
+
+    /**
+     * Whether the file at a picture's address is a removed picture's (2026-12-06): the tile, of this design or an earlier one, or the
+     * address of bytes the library remembers as removed whatever lies there now. Such a file that is not a known tile is given the
+     * current one now, so it is never served or handed out as a picture.
+     */
+    static boolean removedAddress(LibraryStore store, Path f) throws IOException {
+        if (f == null || !Files.isRegularFile(f)) return false;
+        if (RemovedTile.is(f)) return true;
+        Matcher m = REMOVED_NAME.matcher(f.getFileName().toString());
+        if (!m.matches() || !removedSha(store, m.group(1))) return false;
+        AtomicWrite.bytes(f, RemovedTile.forName(f.getFileName().toString()));
+        return true;
+    }
+
+    /**
+     * Whether these bytes are a picture whose removal was begun and is not finished (2026-12-07): their file is named by a removal's
+     * record. Not kept or handed out meanwhile, and said as that, never as removed.
+     */
+    static boolean begun(LibraryStore store, byte[] bytes, String ext) {
+        return store != null && bytes != null && ext != null && IndexRewrites.pendingFile(store, sha256(bytes).substring(0, 16) + "." + ext);
+    }
+
+    /** The same for a candidate's fetched bytes. */
+    static boolean begun(LibraryStore store, Fetched got) { return got != null && got.bytes() != null && begun(store, got.bytes(), extension(got.contentType(), got.bytes())); }
+
+    /** The same for a candidate's fetched bytes. */
+    static boolean removed(LibraryStore store, Fetched got) { return got != null && got.bytes() != null && removed(store, got.bytes(), extension(got.contentType(), got.bytes())); }
     /** The most a kept picture may weigh. */
     public static final long MAX_BYTES = 8L * 1024 * 1024;
     /** How many candidates a search gives when nothing says, and the most it ever gives. */
@@ -436,7 +536,9 @@ public final class Images {
             String rel = RawCapture.field(raw, "image");
             if (rel.isEmpty()) return null;
             String file = rel.substring(rel.lastIndexOf('/') + 1);
-            if (kept(store, file) == null) return null;
+            Path f = kept(store, file);
+            if (f == null || removedAddress(store, f)) return null;   // a replacement begun and not finished is no kept picture (2026-12-06)
+            if (IndexRewrites.actPending(store, raw.getFileName().toString())) return null;   // nor one whose removal has begun and not ended (2026-12-07)
             String[] parts = RawCapture.read(raw);
             String body = parts[2] == null ? "" : parts[2].strip();
             int cut = body.indexOf("\n\n![");
@@ -552,9 +654,17 @@ public final class Images {
     /** The same, with the verdict it was judged by, kept in the entry's head. */
     public static Kept keep(LibraryStore store, Found f, String description, String collection, Judged judged) throws IOException {
         if (f != null && f.image() != null && f.image().startsWith("/images/")) {   // a picture the shelves already hold: its entry stands, nothing is fetched or written again
-            Shelved s = entryFor(store, f.image());
-            if (s == null) throw new IOException("No picture is kept at " + f.image() + ".");
-            return new Kept(s.raw(), s.id(), s.file(), s.url(), s.cited(f));
+            return Removal.withoutARemoval(store, () -> {   // checked, stamped and handed out with no removal acting meanwhile
+                Shelved s = entryFor(store, f.image());
+                if (s == null) {
+                    Path file = kept(store, f.image().substring("/images/".length()));
+                    if (file != null && removedAddress(store, file)) throw new Removed(REMOVED_SAID);
+                    if (file != null && IndexRewrites.pendingFile(store, file.getFileName().toString())) throw new Removed(IndexRewrites.BEGUN_SAID);
+                    throw new IOException("No picture is kept at " + f.image() + ".");
+                }
+                PictureStamps.stamp(store, s.id());   // handed out again: a removal in the minute after it leaves the address showing the tile
+                return new Kept(s.raw(), s.id(), s.file(), s.url(), s.cited(f));
+            });
         }
         if (f == null || f.image() == null || !f.image().matches("(?i)^https?://.+")) throw new IOException("A picture is kept by its web address; this candidate has none.");
         Fetched got;
@@ -589,7 +699,12 @@ public final class Images {
         if (got.bytes().length > most) throw new IOException("The picture at " + f.image() + " weighs " + String.format(Locale.ROOT, "%.1f", got.bytes().length / 1048576.0) + " MB; the library keeps pictures up to " + (most / 1048576) + " MB.");
         String ext = extension(got.contentType(), got.bytes());
         if (ext == null) throw new IOException("What is at " + f.image() + " is not a picture the library keeps (" + (got.contentType() == null || got.contentType().isBlank() ? "no type named" : got.contentType()) + "): JPEG, PNG, GIF, WebP, BMP or TIFF.");
-        Kept same = existing(store, got.bytes(), f);
+        if (RemovedTile.is(got.bytes())) throw new Removed(TILE_SAID);
+        Kept same = Removal.withoutARemoval(store, () -> {   // checked, stamped and handed out with no removal acting meanwhile
+            if (begun(store, got.bytes(), ext)) throw new Removed(IndexRewrites.BEGUN_SAID);
+            if (removed(store, got.bytes(), ext)) throw new Removed(REMOVED_SAID);
+            return existing(store, got.bytes(), f);
+        });
         if (same != null) return same;
         ModelEntries.Entry eyes = ModelEntries.seeing();
         if (eyes != null) {
@@ -597,7 +712,11 @@ public final class Images {
             try { check = CHECK.apply(eyes, got); } catch (Stopping.Requested stop) { throw stop; } catch (RuntimeException e) { check = null; }
             if (check != null && check.leansYes()) throw new IOException("The picture at " + f.image() + " was not kept: the check every picture from the web goes through before it is kept said no.");
         }
-        return write(store, got.bytes(), ext, titled(f, judged), f.image(), description, collection, judged, Map.of());
+        return indexed(store, Removal.withoutARemoval(store, () -> {   // looked at again under the lock: the picture may have been removed during the check
+            if (begun(store, got.bytes(), ext)) throw new Removed(IndexRewrites.BEGUN_SAID);
+            if (removed(store, got.bytes(), ext)) throw new Removed(REMOVED_SAID);
+            return write(store, got.bytes(), ext, titled(f, judged), f.image(), description, collection, judged, Map.of());
+        }));
     }
 
     /**
@@ -615,9 +734,14 @@ public final class Images {
     }
 
     /** The entry already holding these bytes, as a Kept of this candidate (its size read from the bytes when the engine gave none); null when the shelves hold none. */
-    static Kept existing(LibraryStore store, byte[] bytes, Found f) {
-        Shelved same = byHash(store, sha256(bytes));
+    static Kept existing(LibraryStore store, byte[] bytes, Found f) throws IOException {
+        String sha = sha256(bytes);
+        Shelved same = byHash(store, sha);
         if (same == null) return null;
+        // the file at the entry's name holds these bytes, or is made to: nothing else is handed out as this picture (2026-12-06)
+        Path file = kept(store, same.file().substring(same.file().lastIndexOf('/') + 1));
+        if (file == null || !sha.equals(sha256(Files.readAllBytes(file)))) AtomicWrite.bytes(file == null ? imagesDir(store).resolve(same.file().substring(same.file().lastIndexOf('/') + 1)) : file, bytes);
+        PictureStamps.stamp(store, same.id());   // handed out again: nothing is written, so the stamp is what a removal can see
         return new Kept(same.raw(), same.id(), same.file(), same.url(), same.cited(f));   // cited by the entry's own address, whatever address it came by this time
     }
 
@@ -643,9 +767,17 @@ public final class Images {
         String ext = extension(contentType, bytes);
         if (ext == null) return null;
         Found f = new Found(locator, page, title, source, 0, 0, "");
-        Kept same = existing(store, bytes, f);
-        if (same != null) return same;
-        return write(store, bytes, ext, f, locator, description, collection, null, more == null ? Map.of() : more);
+        if (RemovedTile.is(bytes)) throw new Removed(TILE_SAID);
+        Kept[] wrote = {null};
+        Kept k = Removal.withoutARemoval(store, () -> {   // checked, stamped and handed out with no removal acting meanwhile
+            if (begun(store, bytes, ext)) throw new Removed(IndexRewrites.BEGUN_SAID);
+            if (removed(store, bytes, ext)) throw new Removed(REMOVED_SAID);
+            Kept same = existing(store, bytes, f);
+            if (same != null) return same;
+            return wrote[0] = write(store, bytes, ext, f, locator, description, collection, null, more == null ? Map.of() : more);
+        });
+        if (wrote[0] != null) indexed(store, wrote[0]);
+        return k;
     }
 
     /**
@@ -663,7 +795,10 @@ public final class Images {
         String sha = sha256(bytes), name = sha.substring(0, 16) + "." + ext;
         Path dir = imagesDir(store); Files.createDirectories(dir);
         Path file = dir.resolve(name);
-        if (!Files.exists(file)) AtomicWrite.bytes(file, bytes);
+        // a file already at the name is taken only when it holds these bytes (the name is their hash): a tile, an older tile or anything
+        // else there is never handed out as this picture (2026-12-06)
+        boolean wrote = !Files.exists(file) || !sha.equals(sha256(Files.readAllBytes(file)));
+        if (wrote) AtomicWrite.bytes(file, bytes);
         int[] wh = f.width() > 0 && f.height() > 0 ? new int[]{f.width(), f.height()} : dimensions(bytes);
         Found kept = f.withSize(wh[0], wh[1]);
         String title = f.title() == null || f.title().isBlank() ? name : f.title().strip();
@@ -678,9 +813,23 @@ public final class Images {
         if (f.caption() != null && !f.caption().isBlank()) more.put("caption", cut(f.caption(), 500));   // the engine's own words about the picture, kept apart from ours
         if (judged != null) more.putAll(judged.more());
         more.putAll(extra);
-        Path raw = RawCapture.capture(store, locator, body, title, BY, collection, "", more);
+        Path raw = RawCapture.capture(store, locator, body, title, BY, collection, "", more, false);   // its row in the index after the removals' lock ({@link #indexed})
+        if (raw == null && RawCapture.REMOVED_NOTE.equals(RawCapture.refused())) { if (wrote) Files.deleteIfExists(file); throw new Removed(REMOVED_SAID); }
         if (raw == null) throw new IOException("The picture was fetched, but its entry could not be written on the shelves.");
+        // the same address on the same day is the entry already there: a picture removed from it that day is a note, never kept again
+        if (REMOVED_KIND.equals(RawCapture.field(raw, "kind"))) { if (wrote) Files.deleteIfExists(file); throw new Removed(REMOVED_SAID); }
+        PictureStamps.stamp(store, raw.getFileName().toString());   // kept now, or handed back the same day's entry: stamped either way
         return new Kept(raw, raw.getFileName().toString(), "catalog/images/" + name, "/images/" + name, kept);
+    }
+
+    /**
+     * A picture just written, its entry's row put in the search index: after the removals' lock, which covers the check, the stamp, the
+     * file and the entry and nothing that waits for the index's writer (2026-12-06, the fifth review: a keep that waited there for a
+     * rebuild held every removal and every other keep behind it). The picture, as it was.
+     */
+    static Kept indexed(LibraryStore store, Kept k) {
+        if (k != null) RawCapture.index(store, k.raw());
+        return k;
     }
 
     /** SHA-256 of bytes, hex. */
@@ -711,7 +860,11 @@ public final class Images {
                 else throw new IOException("The entry " + r + " is not a kept picture" + (rel.isEmpty() ? "." : ": its file " + rel + " is gone."));
             }
         }
-        if (kept != null) return new Fetched(Files.readAllBytes(kept), contentType(kept.getFileName().toString()));
+        if (kept != null) {
+            if (removedAddress(store, kept)) throw new Removed(REMOVED_SAID);   // a removed picture's address: never handed out as a picture
+            if (IndexRewrites.pendingFile(store, kept.getFileName().toString())) throw new Removed(IndexRewrites.BEGUN_SAID);   // nor one whose removal was begun and is not finished, said as that
+            return new Fetched(Files.readAllBytes(kept), contentType(kept.getFileName().toString()));
+        }
         if (paths) {
             Path p = Path.of(r.replaceFirst("^~", System.getProperty("user.home"))).toAbsolutePath().normalize();
             String own = OwnFolders.refusal(p, store);   // the programs' own folders: never read, nor shown to the model that sees

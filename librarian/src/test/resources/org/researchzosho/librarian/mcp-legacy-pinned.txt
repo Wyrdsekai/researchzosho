@@ -1,0 +1,43 @@
+# What an earlier MCP revision's client was sent at /rpc and over stdio on 2026-12-05 (dev 18baf6c1), before the revision of 2026-07-28 was served: McpLegacyPinTest.
+# The list's hash recorded again on 2026-12-06: library_remove's description and its id's say it takes a kept picture too, that one something still shows is replaced by an "Image removed" picture, and that the same call finishes a removal stopped part-way (sha256:a5ef350c… before).
+# Recorded again later that day: library_remove takes a collection's picture by its gallery address, replaces every collection's copy, says what it cannot reach, and says by index_words whether its words are out of the index's files or being written out.
+# door	request	status content-type length body (or the body alone over stdio)
+rpc	initialize-2025-06-18	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"<version>","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"researchzosho","version":"<release>"}}}
+rpc	initialize-2025-06-18 with-header	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"<version>","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"researchzosho","version":"<release>"}}}
+rpc	initialize-2024-11-05	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"<version>","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"researchzosho","version":"<release>"}}}
+rpc	initialize-2024-11-05 with-header	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"<version>","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"researchzosho","version":"<release>"}}}
+rpc	initialize-unknown	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":3,"result":{"protocolVersion":"<version>","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"researchzosho","version":"<release>"}}}
+rpc	initialize-unknown with-header	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":3,"result":{"protocolVersion":"<version>","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"researchzosho","version":"<release>"}}}
+rpc	initialized	202 - length:true 
+rpc	initialized with-header	202 - length:true 
+rpc	ping	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":4,"result":{}}
+rpc	ping with-header	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":4,"result":{}}
+rpc	tools/list	200 application/json; charset=utf-8 length:true sha256:a710a28c0c9ede6e9b68c41f2f57475e3c4cef573c4dba1b06374d51290b8f88
+rpc	tools/list with-header	200 application/json; charset=utf-8 length:true sha256:a710a28c0c9ede6e9b68c41f2f57475e3c4cef573c4dba1b06374d51290b8f88
+rpc	tools/call-subjects	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"{\"library_id\":\"<id>\",\"library_name\":\"researchzosho-library\",\"contract\":\"1.0\",\"subjects\":[]}"}],"structuredContent":{"library_id":"<id>","library_name":"<name>","contract":"1.0","subjects":[]},"isError":false}}
+rpc	tools/call-subjects with-header	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"{\"library_id\":\"<id>\",\"library_name\":\"researchzosho-library\",\"contract\":\"1.0\",\"subjects\":[]}"}],"structuredContent":{"library_id":"<id>","library_name":"<name>","contract":"1.0","subjects":[]},"isError":false}}
+rpc	tools/call-not-found	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":"seven","error":{"code":-32004,"message":"No entry has the id F-0000-nothing-here.","data":{"code":"not_found"}}}
+rpc	tools/call-not-found with-header	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":"seven","error":{"code":-32004,"message":"No entry has the id F-0000-nothing-here.","data":{"code":"not_found"}}}
+rpc	tools/call-no-such-tool	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":8,"error":{"code":-32601,"message":"unknown tool: library_nothing"}}
+rpc	tools/call-no-such-tool with-header	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":8,"error":{"code":-32601,"message":"unknown tool: library_nothing"}}
+rpc	no-such-method	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":9,"error":{"code":-32601,"message":"method not found: no/such"}}
+rpc	no-such-method with-header	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":9,"error":{"code":-32601,"message":"method not found: no/such"}}
+rpc	server/discover	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":10,"error":{"code":-32601,"message":"method not found: server/discover"}}
+rpc	server/discover with-header	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":10,"error":{"code":-32601,"message":"method not found: server/discover"}}
+rpc	cancelled	202 - length:true 
+rpc	cancelled with-header	202 - length:true 
+rpc	resources/templates/list	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":11,"result":{"resourceTemplates":[{"uriTemplate":"finding://{id}","name":"A finding, in full","mimeType":"text/markdown"},{"uriTemplate":"raw://{locator}","name":"The saved text of a source","mimeType":"text/plain"},{"uriTemplate":"article://{id}","name":"An article in the library","mimeType":"text/markdown"}]}}
+rpc	resources/templates/list with-header	200 application/json; charset=utf-8 length:true {"jsonrpc":"2.0","id":11,"result":{"resourceTemplates":[{"uriTemplate":"finding://{id}","name":"A finding, in full","mimeType":"text/markdown"},{"uriTemplate":"raw://{locator}","name":"The saved text of a source","mimeType":"text/plain"},{"uriTemplate":"article://{id}","name":"An article in the library","mimeType":"text/markdown"}]}}
+stdio	initialize-2025-06-18	{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"<version>","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"researchzosho","version":"<release>"}}}
+stdio	initialize-2024-11-05	{"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"<version>","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"researchzosho","version":"<release>"}}}
+stdio	initialize-unknown	{"jsonrpc":"2.0","id":3,"result":{"protocolVersion":"<version>","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"researchzosho","version":"<release>"}}}
+stdio	initialized	
+stdio	ping	{"jsonrpc":"2.0","id":4,"result":{}}
+stdio	tools/list	sha256:a710a28c0c9ede6e9b68c41f2f57475e3c4cef573c4dba1b06374d51290b8f88
+stdio	tools/call-subjects	{"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"{\"library_id\":\"<id>\",\"library_name\":\"researchzosho-library\",\"contract\":\"1.0\",\"subjects\":[]}"}],"structuredContent":{"library_id":"<id>","library_name":"<name>","contract":"1.0","subjects":[]},"isError":false}}
+stdio	tools/call-not-found	{"jsonrpc":"2.0","id":"seven","error":{"code":-32004,"message":"No entry has the id F-0000-nothing-here.","data":{"code":"not_found"}}}
+stdio	tools/call-no-such-tool	{"jsonrpc":"2.0","id":8,"error":{"code":-32601,"message":"unknown tool: library_nothing"}}
+stdio	no-such-method	{"jsonrpc":"2.0","id":9,"error":{"code":-32601,"message":"method not found: no/such"}}
+stdio	server/discover	{"jsonrpc":"2.0","id":10,"error":{"code":-32601,"message":"method not found: server/discover"}}
+stdio	cancelled	
+stdio	resources/templates/list	{"jsonrpc":"2.0","id":11,"result":{"resourceTemplates":[{"uriTemplate":"finding://{id}","name":"A finding, in full","mimeType":"text/markdown"},{"uriTemplate":"raw://{locator}","name":"The saved text of a source","mimeType":"text/plain"},{"uriTemplate":"article://{id}","name":"An article in the library","mimeType":"text/markdown"}]}}

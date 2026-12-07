@@ -61,6 +61,9 @@ public final class RawCapture {
      * another reason. Every caller that keeps a document meets here, so a door that says why a document was not kept reads this.
      */
     public static String refused() { String s = REFUSED.get(); return s == null ? "" : s; }
+
+    /** Why a capture at an address was refused when that address's entry today is a removed picture's note. */
+    static final String REMOVED_NOTE = "the entry at this address today is a removed picture's note";
     private static final ThreadLocal<String> REFUSED = new ThreadLocal<>();
 
     /**
@@ -110,6 +113,14 @@ public final class RawCapture {
 
     /** The same, with more lines for the head ({@code more}: name → value; a translation's {@code translation_of} and {@code language}). */
     public static Path capture(LibraryStore store, String locator, String text, String title, String by, String collection, String published, Map<String, String> more) {
+        return capture(store, locator, text, title, by, collection, published, more, true);
+    }
+
+    /**
+     * The same; {@code index} false leaves the entry's row in the search index to the caller ({@link #index}): a keep writes its entry
+     * under the removals' lock, and nothing that waits for the index's writer is done inside that lock (2026-12-06).
+     */
+    static Path capture(LibraryStore store, String locator, String text, String title, String by, String collection, String published, Map<String, String> more, boolean index) {
         try {
             REFUSED.remove();
             if (locator == null || text == null || text.isBlank()) return null;
@@ -124,6 +135,7 @@ public final class RawCapture {
             // of a PDF mis-captured as text. Caught 2026-09-01 — `librarian add` reported a clean
             // conversion while the shelf kept 611KB of %PDF binary from an earlier fetch.
             // and a LINKED capture gives way: "keep it after all" writes the text over the pointer.
+            if (Files.exists(p) && Images.REMOVED_KIND.equals(field(p, "kind"))) { REFUSED.set(REMOVED_NOTE); return null; }   // a removed picture's note is never handed back as this capture (2026-12-06)
             if (Files.exists(p) && linkedFile(p) == null && !looksBinary(read(p)[2])) return p;
             String body = text.length() > MAX_TEXT
                     ? text.substring(0, MAX_TEXT) + "\n\n[truncated at capture]" : text;
@@ -146,7 +158,7 @@ public final class RawCapture {
                     + Instant.now() + "\nfetched_by: " + oneLine(by) + (collection == null || collection.isBlank() ? "" : "\ncollection: " + oneLine(collection)) + (published == null || published.isBlank() ? "" : "\npublished: " + oneLine(published)) + extra + "\n---\n" + body, StandardCharsets.UTF_8);
             // raw joins the catalog: "do we hold anything on X?" must see the documents, not
             // just the claims extracted from them.
-            try {
+            if (index) try {
                 new LibrarianIndex(store).upsertRaw(p.getFileName().toString(), t, locator, body, collection == null ? "" : collection);
             } catch (Exception ignored) {
                 // the index is rebuildable; the capture is what must not be lost
@@ -397,6 +409,15 @@ public final class RawCapture {
         }
         if (!linked.isEmpty()) return new String[]{locator, title, linkedText(Path.of(linked))};
         return new String[]{locator, title, s.substring(end + 5)};
+    }
+
+    /** An entry's row in the search index, from its file as it is: what {@link #capture} does when asked to; never throws (the index is rebuildable). */
+    static void index(LibraryStore store, Path raw) {
+        if (store == null || raw == null) return;
+        try {
+            String[] parts = read(raw);
+            new LibrarianIndex(store).upsertRaw(raw.getFileName().toString(), parts[1], parts[0], parts[2], field(raw, "collection"));
+        } catch (Exception ignored) { /* the index is rebuildable; the capture is what must not be lost */ }
     }
 
     /** The text of a linked file, extracted on demand; cached by path and modification time. */

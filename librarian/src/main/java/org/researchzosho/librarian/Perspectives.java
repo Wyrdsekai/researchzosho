@@ -6,7 +6,10 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import org.researchzosho.tools.Tool;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.researchzosho.drive.Declined;
 
 /**
@@ -51,7 +54,7 @@ public final class Perspectives {
                     + (seen.isEmpty() ? "" : "\n\nWHAT A FIRST SEARCH SHOWS:\n" + Fence.wrap("SEARCH RESULTS", seen.toString()) + "\n" + Fence.rule("SEARCH RESULTS"))
                     + "\n\nAnswer with JSON only: [{\"perspective\": \"…\", \"why\": \"…\", \"questions\": [\"…\"]}] — at most " + max + ".");
             String raw;
-            try (var step = Declines.step("name the perspectives from which a research question is studied, with the sub-questions each would ask, as JSON: " + Acquisitions.compress(question, 300))) { raw = judge.classify(msgs, 1500); }
+            try (var step = Declines.step("name the perspectives from which a research question is studied, with the sub-questions each would ask, as JSON: " + Acquisitions.compress(question, 300)); var named = Checkpoint.asking("perspectives")) { raw = judge.classify(msgs, 1500); }
             int a = raw.indexOf('['), b = raw.lastIndexOf(']');
             if (a < 0 || b <= a) return out;
             for (JsonNode p : M.readTree(raw.substring(a, b + 1))) {
@@ -67,6 +70,27 @@ public final class Perspectives {
         }
         return out;
     }
+
+    /** A square bracket at the very end of a sub-question, and what it holds. */
+    private static final Pattern LAST_BRACKET = Pattern.compile("\\s*\\[([^\\[\\]]+)\\]\\s*$");
+
+    /**
+     * A sub-question without its perspective's label, " [name]" as {@link #questions} puts it on: who asks, not what is asked. Taken off
+     * only when what the bracket holds is the name of one of {@code perspectives}, this run's own; any other bracket ("[sic]", "[v2.1]",
+     * "[3]") is the sub-question's own words and stays.
+     */
+    public static String unlabelled(String sub, Collection<String> perspectives) {
+        if (sub == null) return "";
+        if (perspectives == null || perspectives.isEmpty()) return sub;
+        Matcher m = LAST_BRACKET.matcher(sub);
+        if (!m.find()) return sub;
+        String inside = m.group(1).strip();
+        for (String p : perspectives) if (p != null && p.strip().equals(inside)) return sub.substring(0, m.start());
+        return sub;
+    }
+
+    /** The names of perspectives, as {@link #questions} puts them on their sub-questions. */
+    public static List<String> names(List<Perspective> ps) { List<String> out = new ArrayList<>(); for (Perspective p : ps) out.add(p.name()); return out; }
 
     /** The sub-questions the perspectives ask, tagged with their perspective, at most {@code max}. */
     public static List<String> questions(List<Perspective> ps, int max) {

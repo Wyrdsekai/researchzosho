@@ -113,7 +113,7 @@ public final class Lanes {
                     + "-language press, interviews and records answering this question. Short, concrete, the names as they are written in "
                     + name + ". Answer with a JSON array of strings and nothing else.\n\nQUESTION:\n" + question);
             String raw;
-            try (var step = Declines.step("write web search queries in " + name + " for a research question, as a JSON list: " + Acquisitions.compress(question, 300))) { raw = judge.classify(msgs, 400); }
+            try (var step = Declines.step("write web search queries in " + name + " for a research question, as a JSON list: " + Acquisitions.compress(question, 300)); var named = Checkpoint.asking("search-lanes")) { raw = judge.classify(msgs, 400); }
             int a = raw.indexOf('['), b = raw.lastIndexOf(']');
             if (a >= 0 && b > a) for (JsonNode q : M.readTree(raw.substring(a, b + 1))) {
                 String s = q.asText("").strip();

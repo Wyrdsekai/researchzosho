@@ -424,7 +424,8 @@ public final class Translation {
             if (at == null) { if (!Helpers.localAllowed()) out.add(new Placed(name, "", Placed.AWAY)); continue; }
             if (Helpers.health(h, at) != null) { out.add(new Placed(name, at, Placed.AT)); continue; }
             String why = Helpers.unavailable(at);   // listed there and not loaded now: the reason its front gives, said before the job
-            out.add(why != null ? new Placed(name, at, Placed.NOT_LOADED, why.replaceFirst("^not loaded:\\s*", "")) : new Placed(name, at, Helpers.refusesSecret(at) ? Placed.REFUSED : Placed.DOWN));
+            // its front's reason, without the front's "not loaded" (a container stopped there says "not loaded now: …" to a look, 2026-12-04)
+            out.add(why != null ? new Placed(name, at, Placed.NOT_LOADED, why.replaceFirst("^not loaded(?: now| yet)?:\\s*", "")) : new Placed(name, at, Helpers.refusesSecret(at) ? Placed.REFUSED : Placed.DOWN));
         }
         return out;
     }

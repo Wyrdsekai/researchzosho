@@ -201,13 +201,18 @@ a limit off. The single-person program has none of these.
 | `limit.address` | requests from one address with no account signed in | 120 per minute |
 | `limit.api` | API and MCP calls with one account's keys | 120 per minute, burst 30 |
 | `limit.pages` | requests from one account's browsers: the pages, and what they ask for by themselves | 300 per minute |
+| `limit.free` | free calls from one address with no account ([below](#callers-with-no-account)), in any 24 hours | 5 per day |
+| `limit.free_total` | free calls from every address together, in any 24 hours | 200 per day |
+| `limit.register` | new apps from one address: registered by asking, or their descriptions fetched ([below](#signing-in-from-an-assistant)) | 30 per hour |
 
 A name tried wrongly 10 times in 10 minutes from one address also waits 10 minutes there, whatever `limit.signin` says: wrong
 passwords from somewhere else do not lock its person out.
 The service's own files (`/static/`, the icon), `/healthz`, and what its libraries and nodes ask of it are not counted.
 
-**Where the counts are kept.** The first four are counted in the store, one row an act, so every process of the service reads the
-same count. Those rows hold the address or the account's id they count, and are removed within a day. The other three are counted
+**Where the counts are kept.** The first four, the free calls' two and the registrations are counted in the store, one row an act, so every process
+of the service reads the same count. Those rows hold the address or the account's id they count (a free call's, a mark worked out
+from the address with the service's own key, never the address itself), and are removed once they are older than the longest of these
+limits' windows, a day as they are set. The other three are counted
 in each process's memory, each process holding its share: the limit divided among the service's processes seen in the last minute
 (each writes itself down in the store every 20 seconds, and takes itself out when it stops). With a router that spreads requests
 across the processes, the whole limit holds; one that keeps an account on one process gives it that process's share.
@@ -255,13 +260,25 @@ library they keep, its people.
 ## Programs
 
 A key is for one account and one library, and reads it or reads and writes it. A person makes one on their account page, sees it
-once, and gives it to the program:
+once, and gives it to the program. An assistant can also sign in by itself, without a key: see
+[Signing in from an assistant](#signing-in-from-an-assistant).
 
 ```
 curl -H 'Authorization: Bearer rz_…' https://<your address>/v1/status
-claude mcp add --transport http zosho https://<your address>/rpc --header 'Authorization: Bearer rz_…'
+claude mcp add --transport http zosho https://<your address>/mcp --header 'Authorization: Bearer rz_…'
 researchzosho connect https://<your address> rz_…        # the command line of another computer
 ```
+
+`/mcp` is the address to give an assistant (Claude, ChatGPT or another agent). It shows the assistant the seven tools made for it:
+a quick answer from the web, a draft checked against the pages it cites, a research run started, how a run is doing and its result,
+a run stopped, a report read in full, and what the library already holds. There each tool either reads or changes, never both. `/rpc` at the same address is the same, with every tool, for a
+program that needs them all. Both take the same key and are held to the same limits. Whoever runs the service can change the seven:
+
+```
+researchzosho settings set mcp_agent_tools "library_quick, library_verify, library_research, library_job, library_job_stop, library_get, library_ask"
+```
+
+The tools are listed in that order. A name that is no tool is left out, and `settings set` and `researchzosho status` say so.
 
 Connected, a person has the library's people and their own keys at the command line too:
 
@@ -276,6 +293,157 @@ researchzosho access key revoke K-1a2b3c4d
 
 The routes are the library's own ([the protocol](LIBRARY_PROTOCOL.md)). `/v1/access` lists a library's people, lets someone in,
 removes them, and makes and revokes the caller's keys.
+
+## Callers with no account
+
+A service can let people and agents try it without an account: a few quick answers a day from each address, and after that a
+sentence that says where to sign in. It is off unless you turn it on, and while it is off a request with no key is answered
+exactly as before.
+
+```
+researchzosho settings set accounts_free on
+researchzosho settings set accounts_free_tools library_quick        # as unset; or "library_quick, library_verify"
+researchzosho settings set limit.free "5 per day"                   # from one address
+researchzosho settings set limit.free_total "200 per day"           # from every address together
+researchzosho accounts caps --free day_dollars 1.00                 # what the free calls may spend in a day
+researchzosho accounts usage --free                                 # this month of the free calls, and the latest
+```
+
+**What a caller with no account may use.** A request with no `Authorization` header and no session cookie may use the tools
+`accounts_free_tools` names, and nothing else: the quick answer, `library_quick` (`POST /v1/quick`, or over MCP at `/rpc` or `/mcp`), and
+the draft check, `library_verify`, when it is named too. Those two keep nothing on the shelves. Over MCP the list of tools shows
+only those (at `/mcp`, only those of them that are also the seven for assistants). Anything else is answered 403 with one sentence, and the sign-in address beside it in `error.sign_in` (over MCP, a
+JSON-RPC error with `data.code` `forbidden` and `data.sign_in`):
+
+> That needs an account. Sign in at https://zosho.example/login, or send a key a signed-in person made: Authorization: Bearer rz_… Without an account this service answers: library_quick.
+
+A browser that asks for a page is sent to the sign-in page, as before. A request that sends a key or a session cookie of any kind
+is never a free call, whether the key is good or not: a bad key is refused as before.
+
+A free call runs on the service's own model. A `model` other than the service's default is refused before anything starts, and
+costs nothing; `seconds` and `sources` larger than the service's own are brought down to them. The answer's offer of a research
+run says that a run needs an account, with `needs_account` and `sign_in` beside it.
+
+**How free calls are counted.** A call is counted when its work starts: a call refused for its arguments, the list of tools and
+an MCP client's first words cost nothing. Each call takes one from its address (`limit.free`) and one from every address together
+(`limit.free_total`), in any 24 hours. The address is counted as for the other limits: behind a trusted proxy the one it forwards,
+and an IPv6 address by its first 64 bits. The free calls together also have a cap in dollars, `day_dollars`, $1.00 unless set:
+what they spent of the service's model and paid searches since midnight UTC. A call whose next step would pass it stops there,
+and a call is not started when less is left of the day than one answer is expected to cost; it then takes nothing from its address.
+When one runs out the answer says so in `said`, with the sign-in address in `sign_in`, and nothing more is spent:
+
+> This address has used its free calls. Sign in at https://zosho.example/login to go on, or ask again in 23 hours.
+
+> This service has given all its free calls for now. Sign in at https://zosho.example/login to go on, or ask again in 6 hours.
+
+The wait is until the oldest call ages out of the 24 hours, or for the dollars until midnight UTC. A call the pool's count or its
+dollars refuse takes nothing from its address.
+
+**The account they run as.** Every free call runs as one built-in account, "Callers with no account", in one library of its own.
+Nobody signs in as it: it has no password, no join link and no key, nobody is let into its library, and its library has no nights.
+It is listed with the accounts, with its month. Its caps are its own: `day_dollars` $1.00, and no cap on the month's dollars, the
+searches, the pages fetched or the jobs at once, unless you set one (`researchzosho accounts caps --free <cap> <value>`). Any of its
+caps that stops a call is said with the second sentence above. Suspending it on the operator's page turns free calls off until you
+let it back. `day_dollars` is this account's alone: no person's account has one.
+
+**What is kept of a call with no account.**
+
+- In its library's log, one line: that a quick answer was asked by a caller with no account, and nothing of the question.
+- On its library's spending ledger, one line: the model, the tokens and the cost.
+- In the account store, as for any account: the call's use and what it cost, with nothing of the question and no address; and the
+  call's counts, kept under the mark of its address (above) and removed once they are a day old (older, when a limit is set to a
+  longer window).
+- When the program cannot tell whether the model's answer was a refusal, a note with the model's reply in its library's crews log.
+- Nothing of the answer.
+
+A [spending plug-in](SPENDING_PLUGIN.md) is told the caller's address with each free call; the service does not write it down.
+
+**When an assistant can sign in.** Where assistants sign in by themselves ([next section](#signing-in-from-an-assistant)), a call at
+`/mcp` or `/rpc` with no key that needs an account is answered with HTTP status 401 in place of the answer's own status, and a header
+that tells the assistant where to sign in. The assistant then opens the sign-in page for its person. This happens when the tool is
+not a free one, when the address's free calls or the service's are used up, and for every call when free calls are off. The body is
+the same as before, word for word. There, a caller with no account is listed every tool of the address it asks at, the free ones
+and the others alike, so that an assistant knows them all before its person signs in; a free call that remains is answered as
+before, and so is every `/v1` route. Where assistants do not sign in by themselves, the list holds the free tools alone, as before.
+
+**One assistant, many people, one address.** A hosted assistant reaches the service from its own few addresses, whoever is using
+it. So every person who uses one hosted assistant counts together against the limits by address: the free calls (`limit.free`,
+`limit.free_total`), registrations and descriptions of apps (`limit.register`) and requests with no account (`limit.address`,
+which the sign-in's token requests are). A service many people reach through one assistant raises those settings.
+
+## Signing in from an assistant
+
+An assistant such as Claude or ChatGPT can connect to a library here by itself, with no key to copy. Its person adds the
+service's address for assistants to it, `https://<your address>/mcp`, and the assistant opens a page of the service in their
+browser. They sign in there as they always do, and the page asks them to approve the app:
+
+> Connect an app
+>
+> An app that calls itself "Assistant" asks to connect to a library of yours.
+>
+> When you approve, you are sent back to **assistant.example**.
+
+They choose the library it may open, and whether it reads it or reads and writes it, up to what they may do there themselves; the
+choice the page starts with is their own library, read and write. Approve sends them back to the assistant, which is connected
+from then on. Cancel sends them back with nothing.
+
+The name on the page is the app's own words, so the page always shows the site the app sends the person back to, which the app
+cannot fake. A program on the person's own computer, such as a coding assistant, is named "a program on this computer", and the
+page asks them to approve only if they started it themselves, just then. Approving needs the person to have signed in or shown it
+is them in the last five minutes, as making a key does.
+
+**What a connection may do.** It reads its library, or reads and writes it, as a key does, never more than its person may do at
+that moment. Unlike a key, it never changes who opens the library: through an app nobody is let in, invited or taken out, and no key
+is made or revoked; it may read who opens the library and its person's keys, as a key may. A connection that reads and is asked to
+write is answered 403, and the assistant asks its person to approve writing.
+It works at the address it was approved for, `/mcp` or `/rpc`, and nowhere else: not at the `/v1` routes, not on the pages, not in
+another library. When the person is taken out of the library, their connections to it end, as their keys do; while their account is
+suspended or being deleted it is refused, as their keys are.
+
+**How long it lasts.** The assistant renews its sign-in by itself. A connection ends when its person removes it under
+**Connected apps** on their account page, which lists each one with the app's name, the site, the library, what it may do, when it
+was made and when it was last used. It also ends after 14 days without use (`accounts_oauth_idle_days`; 0 keeps it until it is
+removed), when the assistant itself asks to end it, when a sign-in of it is used twice, which means it was copied, and when its
+person changes their password (signing out everywhere ends browsers, not apps). A person may keep 50 connections at most.
+
+**What you set.** It is on whenever accounts are on and `accounts_address` is an https address with nothing after the host. Its own
+addresses answer only what your router says came over https, so the router is named in `trusted_proxy`, as the public set-up's
+Caddy is.
+
+```
+researchzosho settings set accounts_oauth off                             # no assistant signs in by itself; keys work as before
+researchzosho settings set accounts_oauth_idle_days 30                    # 14 unless set; 0: until removed
+researchzosho settings set accounts_oauth_sites "assistant.example, localhost"   # only these sites; unset: any
+researchzosho settings set accounts_oauth_register off                    # no registering by asking (see below)
+researchzosho settings set limit.register "30 per hour"                   # new apps from one address: registered, or described
+```
+
+With `accounts_oauth_sites` set, an app that would send its person back to another site is refused on the page that would have
+asked them to approve it, with a sentence that says so. The word `localhost` lets programs on the person's own computer connect;
+without it in the list they cannot. A connection made before the list changed ends at its next renewal, within the hour, if the list
+no longer holds its site, and the audit log says so. Turning `accounts_oauth_register` off stops new registrations; apps that
+registered and are connected stay connected. `researchzosho status` and `researchzosho serve` say whether assistants sign in here, and at
+which address.
+
+**Which apps.** Any app that follows the standard for MCP sign-in. An app either publishes a short description of itself at an
+https address (its name and the addresses it sends people back to), which the service reads, or registers by asking the service.
+The service reads such a description only at an https address on port 443 whose every address is on the open internet, never this
+machine or a private network, follows no redirect, reads at most 5 KB within 5 seconds, and keeps it between five minutes and a day
+as the site says. Each description it has not got counts against the asking address's `limit.register`, as a registration does. No
+app may send a person back to the service's own address. A registration by asking is kept for a day unless it is used. Of those
+nobody has asked with yet, at most 500 are kept, and at most 20 from one address, the oldest giving way first; one that a person's
+authorization has named is never given up, so a flood of registrations cannot take away an app whose person is signing in.
+
+**What is kept.** For each connection: the account, the library, what it may do, the app's name and site, the address it is for,
+and when it was made and last used. Of its sign-in, only hashes: the service never keeps a token, a code or a secret in a form
+that could be used, and never writes one to a log or the audit log. The audit log records a connection made, removed, and ended
+because a sign-in was used twice, after its days without use, because the password changed, or because its site is no longer
+allowed. `researchzosho accounts` lists each account's connections
+under its libraries.
+
+**Ending them yourself.** A person removes a connection on their account page, or changes their password, which ends them all.
+Suspending an account stops its connections until it is let back; removing it, or taking a person out of a library, ends them. `accounts_oauth off` stops every connection at once,
+and turning it on again lets the ones that have not ended work again.
 
 ## What a library under the service does not do
 
@@ -325,12 +493,14 @@ says so, and that whoever runs the service has to look; there is nothing there t
 | `accounts_sockets` | with containers: the folder the node makes each library's sockets in, a short path (a socket's path holds at most 107 bytes) | a folder in the temporary folder |
 | `accounts_sockets_host` | with a node in a container: the same folder as the server Docker runs on sees it | the same path |
 | `accounts_spending` | the address of a spending plug-in ([SPENDING_PLUGIN.md](SPENDING_PLUGIN.md)) | the built-in caps |
+| `accounts_free` | `on`: a caller with no account gets a few free answers ([Callers with no account](#callers-with-no-account)) | off |
+| `accounts_free_tools` | which tools a caller with no account may use: `library_quick`, `library_verify`, or both with a comma | `library_quick` |
 
 Each library is a folder of its own under the root, with its own settings folder. A backup of the root is a backup of every
 account and every library.
 
 Behind a router that ends TLS (Caddy, a load balancer): send everything to the service, name the router in `trusted_proxy`, and
-set `accounts_address` to the public address.
+set `accounts_address` to the public address. The router may run on the same machine as the service: name it as `127.0.0.1`.
 
 ## Asleep and awake
 
@@ -521,13 +691,13 @@ given a word in place of each key.
 ## Use and caps
 
 Each account's use is counted, and capped. A use is a research run, a chat turn, a translation, a library's night, a page added
-by its address, or a document sent from a person's computer. Before one starts, its library asks the service whether the account may spend on it. On a no, the person is told
+by its address, a document sent from a person's computer, a quick answer, or a draft check. Before one starts, its library asks the service whether the account may spend on it. On a no, the person is told
 why in one sentence, the same on every page and in the API, and nothing starts. When it ends, the library tells the service. The
 person who asks pays for what they ask; the library's keeper pays for its nights.
 
 A library keeps the end of each use in its folder until the service has taken it, and tells it again until then, across its own
-restarts. The service closes a use nobody will end, as failed: one that is not a job's (a chat turn, a page's call, a page added)
-after two hours, and a job's after a day with nothing counted under it for six hours (a job whose library stopped goes on from its
+restarts. The service closes a use nobody will end, as failed: one that is not a job's (a chat turn, a page's call, a page added,
+a quick answer, a draft check) after two hours, and a job's after a day with nothing counted under it for six hours (a job whose library stopped goes on from its
 record under the same use when it starts again). What a use came to is written to the spending plug-in's outbox in the same step
 that closes it. What is counted under a use after it closed (a call that began before) is added to it, and told to the plug-in again.
 
@@ -536,10 +706,12 @@ that closes it. What is counted under a use after it closed (a call that began b
 | `month_dollars` | a month's dollars of the service's model and paid searches (work on the person's own key is not counted against it) | $5.00 |
 | `searches` | a month's searches through the service's paid search places | 300 |
 | `fetches` | a month's connections to the web | 3000 |
-| `jobs_at_once` | research runs and translations going at once (counted and started in one step, so two asked at one moment do not both pass); a page's or a program's own call outside any run is not a job | 1 |
+| `jobs_at_once` | research runs and translations going at once (counted and started in one step, so two asked at one moment do not both pass); a page's or a program's own call outside any run is not a job, nor is a quick answer or a draft check | 1 |
 | `job_minutes`, `job_dollars` | the most one job may take: the gates' watch stops a job past its minutes as at a cap (and a plug-in's `ceiling_minutes` the same way) | 30, $1.50 |
 | `storage_mb` | what the libraries an account keeps hold, together | 2048 |
 | `libraries_per_account` | how many libraries a person may keep by making them on their account page; whoever runs the service may make more for them. It holds with a spending plug-in too | 3 |
+
+The free calls have caps of their own, `day_dollars` among them ([Callers with no account](#callers-with-no-account)).
 
 The defaults suit a service open to the public. Set them for the whole service, or for one account:
 
@@ -737,6 +909,8 @@ spend, nothing starts.
 ## Limits of this version
 
 - Between the service, its nodes and its libraries nothing is encrypted: their addresses belong on a private network.
+- Free calls need the service and every node on a version that has them. A node of an earlier version reads a free call as a
+  reader of its empty library, and answers it nothing.
 - As processes (the default), the libraries of different accounts run as one user of the operating system, and what keeps an
   account out of another's library is ResearchZosho's own checks. Run them that way for people you would let onto the computer;
   for anyone else, run them in containers.

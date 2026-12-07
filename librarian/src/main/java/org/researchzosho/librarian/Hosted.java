@@ -185,7 +185,7 @@ public final class Hosted {
         for (String library : new String[]{"ask", "search", "reports", "get", "read", "established", "submit", "add", "translate", "absorb", "survey", "items", "check", "reading", "questions", "bookmarks",
                 "meeting", "holdings", "who", "remove", "bridges", "seeks", "frontier", "inbox", "serials", "subjects", "status", "help", "changes", "map", "perspectives", "sharpen", "explain",
                 "request_access", "access", "subscribe", "unsubscribe", "settings", "sources", "owned", "my_shelf", "prefs", "dna", "follow", "react", "dossier", "export", "suggest", "tell", "video",
-                "look", "candidates", "sift", "patents", "patent_abstracts", "patent_claims", "home", "records", "career", "board", "job", "crews", "spend", "images", "research", "quick", "verify", "jobs/{id}", "crews/run"})
+                "look", "candidates", "sift", "patents", "patent_abstracts", "patent_claims", "home", "records", "career", "board", "job", "job_stop", "crews", "spend", "images", "research", "quick", "verify", "jobs/{id}", "crews/run"})
             CALLS.put(library, Reach.LIBRARY);
     }
 

@@ -185,17 +185,19 @@ public final class AccountStore implements AutoCloseable {
     public void mailVerified(String account) throws IOException { update("UPDATE accounts SET mail_verified = 1 WHERE id = ?", account); }
     public List<Account> accounts() throws IOException { return query(ACCOUNT + " WHERE state <> 'removed' ORDER BY made_at, id", AccountStore::account); }
 
-    public void setPassword(String account, String hash) throws IOException { update("UPDATE accounts SET password_hash = ? WHERE id = ?", hash, account); }
+    public void setPassword(String account, String hash) throws IOException { notTheGuest(account, null); update("UPDATE accounts SET password_hash = ? WHERE id = ?", hash, account); }
 
     /** The account closed: it signs in nowhere, its browsers are signed out, its keys and memberships are gone. Its own libraries stay on disk. */
     public synchronized void removeAccount(String account) throws IOException {
         update("UPDATE accounts SET state = 'removed', login = ?, mail = '' WHERE id = ?", "removed:" + account, account);
         update("DELETE FROM sessions WHERE account_id = ?", account);
         update("DELETE FROM api_keys WHERE account_id = ?", account);
+        appEndOf(account, null);
         update("DELETE FROM members WHERE account_id = ?", account);
         update("DELETE FROM identities WHERE account_id = ?", account);
         update("DELETE FROM invites WHERE made_by = ? AND library_id <> '' AND used_at = 0", account);   // its open invitations to its libraries
         update("UPDATE libraries SET state = 'closed' WHERE owner_account_id = ?", account);
+        forgetGuest(account);
     }
 
     // ---- an account's states (0.8.0, stage 4): active, suspended, deleting (on its removal day), removed ----
@@ -232,6 +234,7 @@ public final class AccountStore implements AutoCloseable {
         update("UPDATE accounts SET state = 'removed', name = ?, login = ?, mail = '', password_hash = '', admin = 0, remove_at = 0 WHERE id = ?", DELETED_NAME, "removed:" + account, account);
         update("DELETE FROM sessions WHERE account_id = ?", account);
         update("DELETE FROM api_keys WHERE account_id = ?", account);
+        appEndOf(account, null);
         update("DELETE FROM members WHERE account_id = ?", account);
         update("DELETE FROM identities WHERE account_id = ?", account);
         update("DELETE FROM invites WHERE account_id = ?", account);
@@ -247,6 +250,7 @@ public final class AccountStore implements AutoCloseable {
             if (!o.body().contains("\"" + account + "\"")) continue;   // what waits for the plug-in keeps the id, not the name
             update("UPDATE outbox SET body = ? WHERE seq = ?", o.body().replaceAll("\"account_name\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\"", "\"account_name\":\"" + DELETED_NAME + "\""), o.seq());
         }
+        forgetGuest(account);
     }
 
     /** What a removed account is called wherever it is still named. */
@@ -254,6 +258,7 @@ public final class AccountStore implements AutoCloseable {
 
     /** A library handed to another keeper, one of its people: they keep it from now on, and are no longer one of its members. */
     public synchronized void handOver(String library, String to) throws IOException {
+        notTheGuest(to, library);
         update("UPDATE libraries SET owner_account_id = ? WHERE id = ?", to, library);
         update("DELETE FROM members WHERE library_id = ? AND account_id = ?", library, to);
     }
@@ -347,6 +352,7 @@ public final class AccountStore implements AutoCloseable {
     public String boundAccount(String issuer, String subject) throws IOException { return one("SELECT account_id FROM identities WHERE issuer = ? AND subject = ?", r -> r.getString(1), issuer, subject); }
 
     public synchronized void bind(String issuer, String subject, String account, String mail) throws IOException {
+        notTheGuest(account, null);
         if (boundAccount(issuer, subject) == null) update("INSERT INTO identities (issuer, subject, account_id, mail, bound_at) VALUES (?, ?, ?, ?, ?)", issuer, subject, account, mail, now());
     }
 
@@ -357,6 +363,7 @@ public final class AccountStore implements AutoCloseable {
 
     /** The same, saying how it signed in, with the provider's identity token when it came through one; a sign-in is proof it is its person, now. */
     public String newSession(String account, String library, String label, int days, String via, String idToken) throws IOException {
+        notTheGuest(account, library);
         String secret = secret(32);
         long now = now();
         update("INSERT INTO sessions (hash, account_id, library_id, label, made_at, expires_at, via, id_token, proven_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -395,6 +402,7 @@ public final class AccountStore implements AutoCloseable {
     /** A new key of this account for one library, to read it or to read and write: the secret shown once, its hash kept. */
     public synchronized Minted mintKey(String account, String library, String level, String label) throws IOException {
         if (!"read".equals(level) && !"write".equals(level)) throw new IOException("A key reads or writes; say which.");
+        notTheGuest(account, library);
         String l = label == null ? "" : label.strip().replaceAll("\\s+", " ");
         if (l.isEmpty()) l = "a program";
         if (l.length() > 80) throw new IOException("Keep the label under 80 characters.");
@@ -464,6 +472,8 @@ public final class AccountStore implements AutoCloseable {
     /** A library written down: its own id, the short name it is filed under, its title, the account that keeps it, and its folder. */
     public void addLibrary(String id, String name, String title, String owner, String folder) throws IOException {
         if (!LibraryPlaces.idOk(id)) throw new IOException(LibraryPlaces.notAnId(id));   // paths are made from it: its copy, its sockets
+        Guest g = guestNow();
+        if (g != null && g.account().equals(owner) && !g.library().isEmpty()) throw new IOException(GUEST_ONE_LIBRARY);   // the callers with no account keep one library
         update("INSERT INTO libraries (id, name, title, owner_account_id, folder, state, address, made_at) VALUES (?, ?, ?, ?, ?, 'active', '', ?)", id, name, title, owner, folder, now());
     }
 
@@ -677,6 +687,7 @@ public final class AccountStore implements AutoCloseable {
 
     public synchronized void setMember(String library, String account, String level, String by) throws IOException {
         if (!"read".equals(level) && !"write".equals(level)) throw new IOException("A member reads, or reads and writes; say which.");
+        notTheGuest(account, library);
         if (update("UPDATE members SET level = ? WHERE library_id = ? AND account_id = ?", level, library, account) == 0)
             update("INSERT INTO members (library_id, account_id, level, added_by, added_at) VALUES (?, ?, ?, ?, ?)", library, account, level, by, now());
     }
@@ -684,6 +695,7 @@ public final class AccountStore implements AutoCloseable {
     /** A member taken out, with the keys they had for this library; false when they were not a member. */
     public synchronized boolean removeMember(String library, String account) throws IOException {
         update("DELETE FROM api_keys WHERE library_id = ? AND account_id = ?", library, account);
+        appEndOf(account, library);   // and the apps they connected to it (2026-12-05), as their keys
         update("UPDATE sessions SET library_id = '' WHERE library_id = ? AND account_id = ?", library, account);
         return update("DELETE FROM members WHERE library_id = ? AND account_id = ?", library, account) > 0;
     }
@@ -692,6 +704,7 @@ public final class AccountStore implements AutoCloseable {
 
     /** A join link's code for an account, good once and for {@code days}: shown once, its hash kept. An earlier unused link of the account is withdrawn. */
     public synchronized String newInvite(String account, String by, int days) throws IOException {
+        notTheGuest(account, null);
         update("DELETE FROM invites WHERE account_id = ? AND used_at = 0", account);
         String code = secret(24);
         update("INSERT INTO invites (code_hash, account_id, made_by, made_at, expires_at, used_at) VALUES (?, ?, ?, ?, ?, 0)", Patrons.sha256(code), account, by, now(), now() + days * 86_400_000L);
@@ -720,6 +733,7 @@ public final class AccountStore implements AutoCloseable {
 
     /** An invitation into a library, good once and for {@code days}: its code, shown once; its hash kept. */
     public synchronized String newInvitation(String library, String level, String label, String by, int days) throws IOException {
+        notTheGuest(null, library);
         String code = secret(24);
         update("INSERT INTO invites (code_hash, account_id, made_by, made_at, expires_at, used_at, library_id, level, label) VALUES (?, '', ?, ?, ?, 0, ?, ?, ?)",
                 Patrons.sha256(code), by, now(), now() + days * 86_400_000L, library, level, label);
@@ -749,6 +763,114 @@ public final class AccountStore implements AutoCloseable {
     /** An invitation of a library withdrawn: it opens nothing from now on. False when there was none that stood. */
     public boolean withdrawInvitation(String library, String id) throws IOException {
         return update("DELETE FROM invites WHERE code_hash = ? AND library_id = ? AND used_at = 0", id, library) == 1;
+    }
+
+    // ---- the guest: the account every call with no account runs as (0.8.7) ----
+
+    /**
+     * The guest: the account every call with no key runs as when the service gives free calls, its one library ("" while it is being
+     * made), and when its library was last taken in hand to be made (0: never). It is the guest by this row, never by its name.
+     */
+    public record Guest(String account, String library, long madeAt) { }
+
+    /** What a person is told who tries to sign in as the guest, or to let it or anyone into its library. */
+    static final String NOBODY_AS_GUEST = "Nobody signs in as the callers with no account, and nobody is let into their library.";
+    /** What is told when a second library would be made for the guest. */
+    static final String GUEST_ONE_LIBRARY = "The callers with no account keep one library.";
+
+    /** What the store last said of the guest, and when: read together, so an answer is never taken for newer than it is. */
+    private record GuestSeen(Guest guest, long at) { }
+    private volatile GuestSeen guestSeen;
+
+    /**
+     * The guest, as the store says it; null when there is none. What was read in the last ten seconds is not asked for again, whether it was
+     * a guest with its library or none at all: every request and every call a gate counts asks this, on a service that gives no free calls
+     * too, and those must not each cost a question of the store. What must never be done to the guest is checked against the store itself
+     * ({@link #guestNow}).
+     */
+    public Guest guest() throws IOException {
+        GuestSeen seen = guestSeen;
+        if (seen != null && System.currentTimeMillis() - seen.at() < 10_000 && (seen.guest() == null || !seen.guest().library().isEmpty())) return seen.guest();
+        return guestNow();
+    }
+
+    /** The guest as the store says it now. */
+    public Guest guestNow() throws IOException {
+        Guest g = one("SELECT account_id, library_id, made_at FROM guest WHERE one = 1", r -> new Guest(r.getString(1), r.getString(2), r.getLong(3)));
+        guestSeen = new GuestSeen(g, System.currentTimeMillis());
+        return g;
+    }
+
+    /** Whether this account is the guest. */
+    public boolean isGuest(String account) throws IOException { if (account == null || account.isBlank()) return false; Guest g = guest(); return g != null && g.account().equals(account); }
+
+    /** Whether this library is the guest's. */
+    public boolean isGuestLibrary(String library) throws IOException { if (library == null || library.isBlank()) return false; Guest g = guest(); return g != null && g.library().equals(library); }
+
+    /**
+     * The guest made: an account nobody signs in as (no password, no mail, never an admin, a sign-in name no person's name gives), written
+     * down as the guest in the same step. When another process made one first, that one.
+     */
+    public synchronized Guest makeGuest(String name) throws IOException {
+        try {
+            inTransaction(() -> {
+                if (one("SELECT account_id FROM guest WHERE one = 1", r -> r.getString(1)) != null) return false;
+                String id = id("a");
+                update("INSERT INTO accounts (id, name, login, mail, password_hash, admin, state, made_at, mail_verified) VALUES (?, ?, ?, '', '', 0, 'active', ?, 0)", id, name, "guest:" + id, now());
+                update("INSERT INTO guest (one, account_id, library_id, made_at) VALUES (1, ?, '', 0)", id);
+                return true;
+            });
+        } catch (IOException e) {
+            Guest made = guestNow();   // another process of the service wrote its row at the same moment, and this one's was refused: that guest stands
+            if (made == null) throw e;
+            return made;
+        }
+        return guestNow();
+    }
+
+    /** Whether this process makes the guest's library now: none is written down, and no process took it in hand in the last two minutes (one that stopped halfway). */
+    public boolean takeGuestLibrary() throws IOException { return update("UPDATE guest SET made_at = ? WHERE one = 1 AND library_id = '' AND made_at < ?", now(), now() - 120_000L) == 1; }
+
+    /** The guest's library written down, once it is made. */
+    public void guestLibrary(String library) throws IOException { update("UPDATE guest SET library_id = ? WHERE one = 1", library); guestSeen = null; }
+
+    /** An account removed: when it was the guest, the guest is gone with it, and the next call with no account makes another. */
+    private void forgetGuest(String account) throws IOException { update("DELETE FROM guest WHERE account_id = ?", account); guestSeen = null; }
+
+    /** Refuses an act that would let someone sign in as the guest, or anyone into its library. */
+    private void notTheGuest(String account, String library) throws IOException {
+        Guest g = guestNow();   // from the store itself: a guest another process made a moment ago is the guest here too
+        if (g == null) return;
+        if (account != null && g.account().equals(account) || library != null && !g.library().isEmpty() && g.library().equals(library)) throw new IOException(NOBODY_AS_GUEST);
+    }
+
+    /** The accounts people hold: every account but the guest. */
+    public List<Account> people() throws IOException {
+        Guest g = guest();
+        List<Account> out = new ArrayList<>(accounts());
+        if (g != null) out.removeIf(a -> a.id().equals(g.account()));
+        return out;
+    }
+
+    /** One count a free call takes: a limit's key, the moment its window starts, and how many it holds in that window. */
+    public record Mark(String key, long since, long most) { }
+
+    /**
+     * A free call's counts, taken in one step under the account's row (the guest's): the first key whose count since its moment is at its
+     * most, and nothing written; else null, and one more counted against each key now. Inside a transaction already (a use being started
+     * under the built-in caps), it is part of that one.
+     */
+    public synchronized String takeMarks(String account, List<Mark> marks) throws IOException {
+        boolean within;
+        try { within = !c.getAutoCommit(); } catch (SQLException e) { within = false; }
+        Work<String> work = () -> {
+            if (!sqlite) query("SELECT id FROM accounts WHERE id = ? FOR UPDATE", r -> r.getString(1), account);
+            for (Mark m : marks) { Long n = one("SELECT COUNT(*) FROM limit_marks WHERE limit_key = ? AND at >= ?", r -> r.getLong(1), m.key(), m.since()); if (n != null && n >= m.most()) return m.key(); }
+            long at = now();
+            for (Mark m : marks) update("INSERT INTO limit_marks (limit_key, at) VALUES (?, ?)", m.key(), at);
+            return null;
+        };
+        return within ? work.run() : inTransaction(work);
     }
 
     // ---- the key the service signs with ----
@@ -912,6 +1034,15 @@ public final class AccountStore implements AutoCloseable {
                 r -> new MonthTotal(r.getString(1), r.getString(2), r.getLong(3), r.getLong(4), r.getLong(5), r.getLong(6), r.getLong(7)), account, month);
     }
 
+    /** The start of the day a moment falls in, in UTC as the month is: a service and its nodes never count the same moment in two days. */
+    public static long dayStart(long at) { return at - Math.floorMod(at, 86_400_000L); }
+
+    /** What the operator spent for an account since a moment (the start of its day), in millionths of a dollar. */
+    public long daySpent(String account, long since) throws IOException {
+        Long v = one("SELECT COALESCE(SUM(micros), 0) FROM usage WHERE account_id = ? AND payer = 'operator' AND at >= ?", r -> r.getLong(1), account, since);
+        return v == null ? 0 : v;
+    }
+
     /** What was spent under a use by one payer, in millionths of a dollar: the operator's is what a use's ceiling holds. */
     public long useSpentBy(String id, String payer) throws IOException { Long v = one("SELECT COALESCE(SUM(micros), 0) FROM usage WHERE use_id = ? AND payer = ?", r -> r.getLong(1), id, payer); return v == null ? 0 : v; }
 
@@ -1015,6 +1146,14 @@ public final class AccountStore implements AutoCloseable {
     }
 
     public synchronized String reserve(String account, String use, long micros, long useLimit, long monthLimit, String month, long untilMs) throws IOException {
+        return reserve(account, use, micros, useLimit, monthLimit, month, untilMs, -1, 0);
+    }
+
+    /**
+     * The same, held to a day's dollars as well ({@code dayLimit}, -1: none; the free pool's, 0.8.7), what was spent since {@code daySince}:
+     * the answer at that cap is {@code "!day"}, and {@code "~day"} while other calls hold what is left of it.
+     */
+    public synchronized String reserve(String account, String use, long micros, long useLimit, long monthLimit, String month, long untilMs, long dayLimit, long daySince) throws IOException {
         return inTransaction(() -> {
             if (!sqlite) query("SELECT id FROM accounts WHERE id = ? FOR UPDATE", r -> r.getString(1), account);   // one account's calls one after another, whatever process
             freeHolds();
@@ -1030,6 +1169,10 @@ public final class AccountStore implements AutoCloseable {
                 Long s = one("SELECT COALESCE(SUM(micros), 0) FROM usage_month WHERE account_id = ? AND month = ? AND payer = 'operator'", r -> r.getLong(1), account, month);
                 Caps.Room r = Caps.room(s == null ? 0 : s, forAccount, mine, monthLimit);
                 if (r != Caps.Room.START) return r == Caps.Room.CAPPED ? "!month" : "~month";
+            }
+            if (dayLimit >= 0) {
+                Caps.Room r = Caps.room(daySpent(account, daySince), forAccount, mine, dayLimit);
+                if (r != Caps.Room.START) return r == Caps.Room.CAPPED ? "!day" : "~day";
             }
             String id = id("r_");
             update("INSERT INTO reserved (id, account_id, use_id, micros, at, holder, until) VALUES (?, ?, ?, ?, ?, ?, ?)", id, account, use, mine, now(), holder(), untilMs);
@@ -1275,5 +1418,168 @@ public final class AccountStore implements AutoCloseable {
         Integer w = one("SELECT COUNT(*) FROM lane_slots WHERE upstream = ? AND lane = ? AND until >= ?", r -> r.getInt(1), upstream, Gated.WAITING, now());
         Integer b = one("SELECT COUNT(*) FROM lane_slots WHERE upstream = ? AND lane = ? AND until >= ?", r -> r.getInt(1), upstream, Gated.BACKGROUND, now());
         return new int[]{w == null ? 0 : w, b == null ? 0 : b};
+    }
+
+    // ---- apps signed in from an assistant (2026-12-05, AppSignIn) ----
+
+    /** An app that registered by request: its id, the name it gave, its redirect addresses as a JSON list, its kind, when it came and when it was first used (0: never). */
+    public record AppClient(String id, String name, String redirectUris, String kind, long madeAt, long usedAt) { }
+    /** A connection a person approved: one library, a level, the app, the site it sends the person back to, the address its tokens are for. */
+    public record AppConnection(String id, String account, String library, String level, String client, String name, String site, String resource, long madeAt, long usedAt) { }
+    /** A token of a connection, by its hash: an access token or a refresh token, live or used (a refresh token that was turned in). */
+    public record AppToken(String hash, String connection, String kind, String state, long expiresAt, long madeAt) { }
+    /** A one-time code, by its hash: what it was made for (JSON), when, when it was turned in (0: not yet), and the connection that made. */
+    public record AppCode(String hash, String body, long madeAt, long usedAt, String connection) { }
+
+    private static final String APP_CONNECTION = "SELECT id, account_id, library_id, level, client_id, client_name, site, resource, made_at, used_at FROM app_connections";
+    private static AppConnection appConnection(ResultSet r) throws SQLException { return new AppConnection(r.getString(1), r.getString(2), r.getString(3), r.getString(4), r.getString(5), r.getString(6), r.getString(7), r.getString(8), r.getLong(9), r.getLong(10)); }
+
+    /**
+     * An app registered by request, kept, from the address whose mark is {@code address}. First the never-used ones older than
+     * {@code unusedMs} go. Then only registrations nobody has asked with are given up, the oldest first: while that address keeps
+     * {@code perAddress} of them, its own; while the service keeps {@code most}, anyone's. A registration an accepted authorization request
+     * has named ({@link #appClientAsked}) is never given up for room, so a flood can delay a new app's registration but cannot take away one
+     * whose person is signing in.
+     */
+    public synchronized void appClientAdd(String id, String name, String redirectUris, String kind, String address, long now, int most, int perAddress, long unusedMs) throws IOException {
+        inTransaction(() -> {
+            update("DELETE FROM app_clients WHERE used_at = 0 AND made_at < ?", now - unusedMs);
+            giveUp(" AND address = ?", perAddress, address);
+            giveUp("", most);
+            update("INSERT INTO app_clients (id, name, redirect_uris, kind, made_at, used_at, address, asked_at) VALUES (?, ?, ?, ?, ?, 0, ?, 0)", id, name, redirectUris, kind, now, address == null ? "" : address);
+            return null;
+        });
+    }
+
+    /** The oldest registrations nobody has asked with or used given up while {@code most} or more are kept ({@code where} narrows them); inside a transaction. */
+    private void giveUp(String where, int most, Object... args) throws IOException {
+        Long n = one("SELECT COUNT(*) FROM app_clients WHERE used_at = 0 AND asked_at = 0" + where, r -> r.getLong(1), args);
+        for (long over = (n == null ? 0 : n) - most + 1; over > 0; over--) {
+            String oldest = one("SELECT id FROM app_clients WHERE used_at = 0 AND asked_at = 0" + where + " ORDER BY made_at, id LIMIT 1", r -> r.getString(1), args);
+            if (oldest == null) break;
+            update("DELETE FROM app_clients WHERE id = ?", oldest);
+        }
+    }
+
+    /** A registration an accepted authorization request named, now: from then on the cap never gives it up. */
+    public void appClientAsked(String id, long now) throws IOException { update("UPDATE app_clients SET asked_at = ? WHERE id = ? AND asked_at = 0", now, id); }
+
+    public AppClient appClient(String id) throws IOException {
+        return id == null || id.isBlank() ? null : one("SELECT id, name, redirect_uris, kind, made_at, used_at FROM app_clients WHERE id = ?", r -> new AppClient(r.getString(1), r.getString(2), r.getString(3), r.getString(4), r.getLong(5), r.getLong(6)), id);
+    }
+
+    /** How many apps that registered by request nobody has asked with or used: the ones the cap may give up. */
+    public long appClientsUnused() throws IOException { Long n = one("SELECT COUNT(*) FROM app_clients WHERE used_at = 0 AND asked_at = 0", r -> r.getLong(1)); return n == null ? 0 : n; }
+
+    /** An authorization request a person is shown, kept for the approval that follows: bound to the hash of their browser's session. */
+    public void appRequestPut(String hash, String sessionHash, String body, long now, long lifeMs) throws IOException {
+        update("DELETE FROM app_requests WHERE made_at < ?", now - lifeMs);
+        update("INSERT INTO app_requests (hash, session_hash, body, made_at) VALUES (?, ?, ?, ?)", hash, sessionHash, body, now);
+    }
+
+    /** The request by its hash, while it stands, and only for the session it was shown to: its body; null otherwise. Taken: by one approval, once. */
+    public synchronized String appRequestTake(String hash, String sessionHash, long now, long lifeMs) throws IOException {
+        String body = appRequest(hash, sessionHash, now, lifeMs);
+        if (body == null) return null;
+        return update("DELETE FROM app_requests WHERE hash = ? AND session_hash = ?", hash, sessionHash) == 1 ? body : null;
+    }
+
+    /** The same, read and left in place (the proof page comes between the request and its approval). */
+    public String appRequest(String hash, String sessionHash, long now, long lifeMs) throws IOException {
+        if (hash == null || hash.isBlank() || sessionHash == null || sessionHash.isBlank()) return null;
+        return one("SELECT body FROM app_requests WHERE hash = ? AND session_hash = ? AND made_at >= ?", r -> r.getString(1), hash, sessionHash, now - lifeMs);
+    }
+
+    /** A one-time code kept by its hash, with what it was made for; codes older than a day go. */
+    public void appCodePut(String hash, String body, long now) throws IOException {
+        update("DELETE FROM app_codes WHERE made_at < ?", now - 86_400_000L);
+        update("INSERT INTO app_codes (hash, body, made_at, used_at, connection_id) VALUES (?, ?, ?, 0, '')", hash, body, now);
+    }
+
+    public AppCode appCode(String hash) throws IOException {
+        return hash == null || hash.isBlank() ? null : one("SELECT hash, body, made_at, used_at, connection_id FROM app_codes WHERE hash = ?", r -> new AppCode(r.getString(1), r.getString(2), r.getLong(3), r.getLong(4), r.getString(5)), hash);
+    }
+
+    /**
+     * A code turned in, in one step: true when it had not been, and then the connection and its two tokens are written with it; false
+     * when it had been (another turned it in first: the caller ends what that one made). The app's registration is marked used.
+     */
+    public synchronized boolean appCodeRedeem(String hash, AppConnection c, String accessHash, long accessUntil, String refreshHash, long now) throws IOException {
+        return inTransaction(() -> {
+            if (update("UPDATE app_codes SET used_at = ?, connection_id = ? WHERE hash = ? AND used_at = 0", now, c.id(), hash) != 1) return false;
+            update("INSERT INTO app_connections (id, account_id, library_id, level, client_id, client_name, site, resource, made_at, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    c.id(), c.account(), c.library(), c.level(), c.client(), c.name(), c.site(), c.resource(), now, now);
+            update("INSERT INTO app_tokens (hash, connection_id, kind, state, expires_at, made_at) VALUES (?, ?, 'access', 'live', ?, ?)", accessHash, c.id(), accessUntil, now);
+            update("INSERT INTO app_tokens (hash, connection_id, kind, state, expires_at, made_at) VALUES (?, ?, 'refresh', 'live', 0, ?)", refreshHash, c.id(), now);
+            update("UPDATE app_clients SET used_at = ? WHERE id = ?", now, c.client());
+            return true;
+        });
+    }
+
+    public AppToken appToken(String hash) throws IOException {
+        return hash == null || hash.isBlank() ? null : one("SELECT hash, connection_id, kind, state, expires_at, made_at FROM app_tokens WHERE hash = ?", r -> new AppToken(r.getString(1), r.getString(2), r.getString(3), r.getString(4), r.getLong(5), r.getLong(6)), hash);
+    }
+
+    /**
+     * A refresh token turned in for a new pair, in one step: the old one marked used (kept, so that showing it again is seen), the new
+     * access and refresh tokens written, the connection used now, its access tokens that ran out gone. False when the old one was not
+     * live (another turned it in first): the caller ends the connection.
+     */
+    public synchronized boolean appRotate(String oldHash, String connection, String accessHash, long accessUntil, String refreshHash, long now, long keepUsedMs) throws IOException {
+        return inTransaction(() -> {
+            // a refresh token turned in keeps, in expires_at, the moment it was: shown again within keepUsedMs it ends the connection; older, it is forgotten
+            if (update("UPDATE app_tokens SET state = 'used', expires_at = ? WHERE hash = ? AND kind = 'refresh' AND state = 'live' AND connection_id = ?", now, oldHash, connection) != 1) return false;
+            update("DELETE FROM app_tokens WHERE connection_id = ? AND kind = 'refresh' AND state = 'used' AND expires_at < ?", connection, now - keepUsedMs);
+            update("DELETE FROM app_tokens WHERE connection_id = ? AND kind = 'access' AND expires_at < ?", connection, now);
+            update("INSERT INTO app_tokens (hash, connection_id, kind, state, expires_at, made_at) VALUES (?, ?, 'access', 'live', ?, ?)", accessHash, connection, accessUntil, now);
+            update("INSERT INTO app_tokens (hash, connection_id, kind, state, expires_at, made_at) VALUES (?, ?, 'refresh', 'live', 0, ?)", refreshHash, connection, now);
+            update("UPDATE app_connections SET used_at = ? WHERE id = ?", now, connection);
+            return true;
+        });
+    }
+
+    public AppConnection appConnection(String id) throws IOException { return id == null || id.isBlank() ? null : one(APP_CONNECTION + " WHERE id = ?", AccountStore::appConnection, id); }
+
+    /** An account's connections, the latest first. */
+    public List<AppConnection> appConnections(String account) throws IOException { return query(APP_CONNECTION + " WHERE account_id = ? ORDER BY made_at DESC, id", AccountStore::appConnection, account); }
+
+    /** Every connection, by account and the latest first: what the operator's list shows. */
+    public List<AppConnection> appConnectionsAll() throws IOException { return query(APP_CONNECTION + " ORDER BY account_id, made_at DESC, id", AccountStore::appConnection); }
+
+    /** A connection used now, written at most once a minute. */
+    public void appUsed(String connection, long now) throws IOException { update("UPDATE app_connections SET used_at = ? WHERE id = ? AND used_at < ?", now, connection, now - 60_000L); }
+
+    /** How many tokens a connection has, by kind and state ({@code kind:state}, a test's and the review's). */
+    public Map<String, Long> appTokenCounts(String connection) throws IOException {
+        Map<String, Long> out = new TreeMap<>();
+        for (String[] r : query("SELECT kind, state, COUNT(*) FROM app_tokens WHERE connection_id = ? GROUP BY kind, state", r -> new String[]{r.getString(1), r.getString(2), String.valueOf(r.getLong(3))}, connection)) out.put(r[0] + ":" + r[1], Long.parseLong(r[2]));
+        return out;
+    }
+
+    /** A connection ended, with its tokens: what it was, or null when there was none. */
+    public synchronized AppConnection appEnd(String connection) throws IOException {
+        AppConnection c = appConnection(connection);
+        update("DELETE FROM app_tokens WHERE connection_id = ?", connection);
+        update("DELETE FROM app_connections WHERE id = ?", connection);
+        return c;
+    }
+
+    /** The connections not used since a moment: those an unused while ends. */
+    public List<AppConnection> appIdle(long usedBefore) throws IOException { return query(APP_CONNECTION + " WHERE used_at < ? ORDER BY used_at, id", AccountStore::appConnection, usedBefore); }
+
+    /**
+     * The registrations nobody will use: never used and older than {@code unusedMs}; or with no connection left and none made with them for
+     * {@code forgottenMs} (an app keeps its registration and may sign in with it again after its connection ended).
+     */
+    public int appClientsPrune(long now, long unusedMs, long forgottenMs) throws IOException {
+        return update("DELETE FROM app_clients WHERE (used_at = 0 AND made_at < ?) OR (used_at <> 0 AND used_at < ? AND id NOT IN (SELECT client_id FROM app_connections))", now - unusedMs, now - forgottenMs);
+    }
+
+    /** Every connection of an account to a library ended, with its tokens (taken out of the library); null library: to any. */
+    private void appEndOf(String account, String library) throws IOException {
+        String where = library == null ? "account_id = ?" : "account_id = ? AND library_id = ?";
+        Object[] args = library == null ? new Object[]{account} : new Object[]{account, library};
+        update("DELETE FROM app_tokens WHERE connection_id IN (SELECT id FROM app_connections WHERE " + where + ")", args);
+        update("DELETE FROM app_connections WHERE " + where, args);
     }
 }

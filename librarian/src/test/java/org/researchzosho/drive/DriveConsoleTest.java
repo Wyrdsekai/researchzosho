@@ -1,16 +1,21 @@
 package org.researchzosho.drive;
 
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.net.ConnectException;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.http.HttpTimeoutException;
 import java.nio.channels.UnresolvedAddressException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -68,6 +73,43 @@ class DriveConsoleTest {
             assertEquals(2, err.split("classify\\(\\) failed against " + address.replace(".", "\\."), -1).length - 1, "one log line per check: " + err);
             assertFalse(err.contains("researchzosho model use"), "the sentence is for a person's terminal: " + err);
         } finally { DriveClient.service = was; }
+    }
+
+    /**
+     * A check given up because the work it was for ended is no failure of the model server. Seen on 2026-12-05: a quick answer that ended
+     * while a late proposal was still out logged "classify() failed … InterruptedException" in the service's log each time, and at a
+     * terminal a person was told the model server could not be reached.
+     */
+    @Test
+    void aCheckGivenUpBecauseItsWorkEndedIsNoFailureOfTheModelServer() throws Exception {
+        boolean was = DriveClient.service;
+        CountDownLatch asked = new CountDownLatch(1), let = new CountDownLatch(1);
+        HttpServer held = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        held.setExecutor(Executors.newCachedThreadPool());
+        held.createContext("/", x -> {
+            if (x.getRequestURI().getPath().endsWith("/chat/completions")) { asked.countDown(); try { let.await(30, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
+            x.sendResponseHeaders(404, -1); x.close();
+        });
+        held.start();
+        String address = "http://127.0.0.1:" + held.getAddress().getPort();
+        try {
+            for (boolean asService : new boolean[]{false, true}) {
+                DriveClient.service = asService;
+                String err = stderrOf(() -> {
+                    String[] got = new String[1];
+                    Thread work = new Thread(() -> got[0] = new DriveClient(address, "m").classify(question(), 8), "a-check-of-work-that-ends");
+                    work.start();
+                    while (asked.getCount() > 0 && work.isAlive()) asked.await(50, TimeUnit.MILLISECONDS);   // the request has reached the server, or the check has ended without asking
+                    work.interrupt();   // the work it was for ended
+                    work.join(30_000);
+                    assertFalse(work.isAlive(), "the check ends when its work ends");
+                    assertEquals("", got[0], "no answer, as for any check that got none");
+                    return null;
+                });
+                assertFalse(err.contains("could not be reached") || err.contains("researchzosho model use"), "nobody is told the model server failed: " + err);
+                assertFalse(err.contains("classify() failed"), "and the service's log has no failed check: " + err);
+            }
+        } finally { DriveClient.service = was; let.countDown(); held.stop(0); }
     }
 
     @Test

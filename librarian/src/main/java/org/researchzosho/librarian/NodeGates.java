@@ -435,9 +435,10 @@ public final class NodeGates implements Closeable {
         try { j = M.readTree(body); } catch (IOException | RuntimeException notJson) { j = null; }
         long most = j != null && j.isObject() ? Holds.mostMicros(drive, j, HOSTED.test(drive), UNPRICED)
                 : Holds.mostMicros(Spend.entryOf(drive, ""), drive, HOSTED.test(drive), UNPRICED, body.length, DriveClient.OUTPUT_UNSAID);
-        long useLimit = use.ceilingMicros(), monthLimit = Uses.builtIn() ? Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS) : -1;
-        String month = AccountStore.month(System.currentTimeMillis());
-        return new Reserved(store.reserve(use.account(), use.id(), most, useLimit, monthLimit, month, System.currentTimeMillis() + Duration.ofMinutes(30).toMillis()), most);   // its own limit: the upstream call's 30 minutes
+        long useLimit = use.ceilingMicros(), monthLimit = Uses.builtIn() ? Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS) : -1, dayLimit = Uses.builtIn() ? Caps.dayCap(store, use.account()) : -1;
+        long now = System.currentTimeMillis();
+        String month = AccountStore.month(now);
+        return new Reserved(store.reserve(use.account(), use.id(), most, useLimit, monthLimit, month, now + Duration.ofMinutes(30).toMillis(), dayLimit, AccountStore.dayStart(now)), most);   // its own limit: the upstream call's 30 minutes; the free pool's day too
     }
 
     /** What the operator has spent this month for an account. */
@@ -453,6 +454,7 @@ public final class NodeGates implements Closeable {
 
     /** What a person is told when a call's most would pass a cap: the cap used up, said as before; one stopped below it, with what was spent and what the next step could cost. */
     String capSaid(AccountStore.Use use, String answer, long most) throws IOException {
+        if (store.isGuest(use.account())) return guestSaid(use, most);
         if (answer.equals("!use")) {
             long spent = store.useSpentBy(use.id(), "operator");
             return spent >= use.ceilingMicros() ? ceilingSaid(use) : Pages.t(USE_STOPPED, Caps.dollarsUp(spent), Caps.dollars(use.ceilingMicros()), Caps.dollarsUp(most));
@@ -463,6 +465,7 @@ public final class NodeGates implements Closeable {
 
     /** What a work that a cap stops before any step of it ran is told: it does not start ({@link Jobs}), with the two figures. */
     String notStartedSaid(AccountStore.Use use, String answer, long most) throws IOException {
+        if (store.isGuest(use.account())) return guestSaid(use, most);
         long cap = answer.equals("!use") ? use.ceilingMicros() : Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS);
         long spent = answer.equals("!use") ? store.useSpentBy(use.id(), "operator") : monthSpent(use.account());
         return Pages.t(NOT_STARTED, Caps.dollarsUp(most), Caps.dollarsDown(Math.max(0, cap - spent)), Caps.dollars(cap));
@@ -470,6 +473,7 @@ public final class NodeGates implements Closeable {
 
     /** What a call that waited its most for the work's other calls is told: it was not made, and no cap stopped it. */
     String waitedSaid(AccountStore.Use use, String answer) throws IOException {
+        if (store.isGuest(use.account())) return guestSaid(use, 0);
         long cap = answer.endsWith("use") ? use.ceilingMicros() : Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS);
         long spent = answer.endsWith("use") ? store.useSpentBy(use.id(), "operator") : monthSpent(use.account());
         return Pages.t(Holds.WAITED, "{waited}", Pages.t("this work"), Caps.dollarsUp(spent), Caps.dollars(cap));   // the caller puts in how long it waited
@@ -480,6 +484,7 @@ public final class NodeGates implements Closeable {
 
     /** What a caller that does not wait is told when other calls of the work hold what is left under its cap (0.8.5): what was spent, the cap, and that the rest is held, never a next step that would fit. */
     String heldSaid(AccountStore.Use use, String answer) throws IOException {
+        if (store.isGuest(use.account())) return guestSaid(use, 0);
         if (answer.endsWith("use")) return Pages.t(HELD_USE, Caps.dollarsUp(store.useSpentBy(use.id(), "operator")), Caps.dollars(use.ceilingMicros()));
         return Pages.t(HELD_MONTH, Caps.dollarsUp(monthSpent(use.account())), Caps.dollars(Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS)));
     }
@@ -504,12 +509,32 @@ public final class NodeGates implements Closeable {
     private void notNow(HttpExchange x, AccountStore.Use use, String answer) throws IOException {
         ObjectNode o = M.createObjectNode();
         o.put(Gated.MARK, true); o.put("wait", true); o.put("use", use.id());
-        o.put("person", Pages.t(PERSON_WAITED));
+        o.put("person", store.isGuest(use.account()) ? guestSaid(use, 0) : Pages.t(PERSON_WAITED));
         o.putObject("error").put("code", "not_now").put("message", waitedSaid(use, answer));
         byte[] b = M.writeValueAsBytes(o);
         x.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         x.sendResponseHeaders(409, b.length);
         try (OutputStream out = x.getResponseBody()) { out.write(b); }
+    }
+
+    /**
+     * What a caller with no account is told of any cap of the guest's (0.8.7): that the service has given its free calls for now, with the
+     * wait of the cap that holds: the next UTC day when the day's dollars are spent or the call's most would pass them, the next UTC month
+     * for a month's cap, else {@link FreeCalls#BUSY_S} (other free calls hold what is left, or the call's own ceiling).
+     */
+    String guestSaid(AccountStore.Use use, long most) throws IOException { return guestSaid(store, use, most); }
+
+    static String guestSaid(AccountStore store, AccountStore.Use use, long most) throws IOException {
+        long now = System.currentTimeMillis(), wait = FreeCalls.BUSY_S;
+        Map<String, Long> caps = Caps.of(store, use.account());
+        long day = caps.getOrDefault(Caps.DAY_DOLLARS, -1L), month = caps.get(Caps.MONTH_DOLLARS);
+        if (day >= 0 && store.daySpent(use.account(), AccountStore.dayStart(now)) + Math.max(0, most) >= day) wait = FreeCalls.toNextDay(now);
+        else if (month >= 0) {
+            long spent = 0;
+            for (AccountStore.MonthTotal t : store.month(use.account(), AccountStore.month(now))) if (t.payer().equals("operator")) spent += t.micros();
+            if (spent + Math.max(0, most) >= month) wait = FreeCalls.toNextMonth(now);
+        }
+        return FreeCalls.poolSaid(FreeCalls.signInHere(), wait);
     }
 
     /** What a use that has spent its ceiling is told. */
@@ -529,6 +554,16 @@ public final class NodeGates implements Closeable {
     static String reached(AccountStore store, AccountStore.Use use, long startedMs) throws IOException {
         AccountStore.Account a = store.account(use.account());
         if (a != null && !a.active()) return AccountActs.notActiveSaid(store, a);   // suspended or being deleted: its running work stops as at a cap
+        if (store.isGuest(use.account())) {   // a caller with no account: any cap of the guest's, the day's dollars among them, said as the free calls given
+            String r = reachedAsAny(store, use, startedMs);
+            if (r == null && Uses.builtIn() && !"own".equals(use.payer())) { long day = Caps.dayCap(store, use.account()); if (day >= 0 && store.daySpent(use.account(), AccountStore.dayStart(System.currentTimeMillis())) >= day) r = "day"; }
+            return r == null ? null : guestSaid(store, use, 0);
+        }
+        return reachedAsAny(store, use, startedMs);
+    }
+
+    /** {@link #reached} for any account, the guest's day aside. */
+    private static String reachedAsAny(AccountStore store, AccountStore.Use use, long startedMs) throws IOException {
         if (use.ceilingMicros() >= 0 && store.useSpentBy(use.id(), "operator") >= use.ceilingMicros())
             return Pages.t("This work has spent the most it may ({0}), so it stops here. Whoever runs the service can raise the cap.", Caps.dollars(use.ceilingMicros()));
         // a job's minutes (job_minutes, or the plug-in's ceiling_minutes): past them, the watch stops it as at a cap (BILL 4)
@@ -555,10 +590,13 @@ public final class NodeGates implements Closeable {
         if (a != null && !a.active()) return AccountActs.notActiveSaid(store, a);   // suspended or being deleted: nothing more, on any key (stage 4)
         if ("own".equals(payer)) return null;
         long spent = store.useSpentBy(use.id(), "operator");
-        if (use.ceilingMicros() >= 0 && spent >= use.ceilingMicros()) return ceilingSaid(use);   // no margin past it (0.8.5): what each call may cost is held first
+        boolean guest = store.isGuest(use.account());
+        if (use.ceilingMicros() >= 0 && spent >= use.ceilingMicros()) return guest ? guestSaid(use, 0) : ceilingSaid(use);   // no margin past it (0.8.5): what each call may cost is held first
         if (Uses.builtIn()) {
             long cap = Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS);
-            if (cap >= 0 && monthSpent(use.account()) >= cap) return CapsSpending.monthUsed(cap);
+            if (cap >= 0 && monthSpent(use.account()) >= cap) return guest ? guestSaid(use, 0) : CapsSpending.monthUsed(cap);
+            long day = Caps.dayCap(store, use.account());
+            if (day >= 0 && store.daySpent(use.account(), AccountStore.dayStart(System.currentTimeMillis())) >= day) return guestSaid(use, 0);   // the free pool's day: only the guest has one
         }
         return null;
     }
@@ -795,7 +833,7 @@ public final class NodeGates implements Closeable {
             long cap = Caps.of(store, use.account()).get(Caps.SEARCHES);
             if (cap >= 0) {
                 held = store.reserveCount(use.account(), "search", cap, AccountStore.month(System.currentTimeMillis()));
-                if (held.equals("!")) { refuse(x, 402, "budget_exceeded", CapsSpending.searchesUsed(cap)); return; }   // the work goes on without the search; only dollars stop it
+                if (held.equals("!")) { refuse(x, 402, "budget_exceeded", store.isGuest(use.account()) ? guestSaid(use, 0) : CapsSpending.searchesUsed(cap)); return; }   // the work goes on without the search; only dollars stop it
             }
         }
         try { placeCall(x, p, use, payer, key, kind, tail, body); }
@@ -809,9 +847,10 @@ public final class NodeGates implements Closeable {
         String held = null;   // and what it may cost is put aside first, as a model call's is (0.8.5; until then only what searches had cost was looked at)
         if (!"own".equals(payer) && kind != null) {
             long most = searchMost(p, tail, body);
-            long monthLimit = Uses.builtIn() ? Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS) : -1;
-            String month = AccountStore.month(System.currentTimeMillis());
-            held = store.reserve(use.account(), use.id(), most, use.ceilingMicros(), monthLimit, month, System.currentTimeMillis() + Duration.ofMinutes(2).toMillis());   // a search's own limit: two minutes
+            long monthLimit = Uses.builtIn() ? Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS) : -1, dayLimit = Uses.builtIn() ? Caps.dayCap(store, use.account()) : -1;
+            long now = System.currentTimeMillis();
+            String month = AccountStore.month(now);
+            held = store.reserve(use.account(), use.id(), most, use.ceilingMicros(), monthLimit, month, now + Duration.ofMinutes(2).toMillis(), dayLimit, AccountStore.dayStart(now));   // a search's own limit: two minutes
             if (held.startsWith("!")) { refuse(x, 402, "budget_exceeded", capSaid(use, held, most), use.id(), notStartedSaid(use, held, most), most); return; }
             if (held.startsWith("~")) {   // other calls hold what is left: a caller that waits is told not now; the search tool, refused at the cap as before
                 String answer = held; held = null;

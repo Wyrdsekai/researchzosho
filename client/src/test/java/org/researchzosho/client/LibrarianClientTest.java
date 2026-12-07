@@ -139,6 +139,22 @@ class LibrarianClientTest {
         assertTrue(list.body().contains("\"name\":\"library_ask\""));
     }
 
+    /** The two calls reach the real library, which refuses what is out of range: each is refused before anything is searched or fetched. */
+    @Test void aQuickAnswerAndADraftCheckReachTheLibraryWhichRefusesWhatIsOutOfRange() {
+        LibraryException anon = assertThrows(LibraryException.class, () -> client(null).quick("When was the Brooklyn Bridge opened?"));
+        assertEquals("forbidden", anon.code); assertEquals(403, anon.status);
+        LibraryException seconds = assertThrows(LibraryException.class, () -> client(token).quick("When was the Brooklyn Bridge opened?", 0, 4));
+        assertEquals("invalid_args", seconds.code); assertEquals(400, seconds.status);
+        assertEquals("seconds is a number from 5 to 300: the most seconds the answer may take. Without it, the setting quick.seconds stands, else 50 seconds on a hosted model and 90 on any other.", seconds.getMessage());
+        LibraryException sources = assertThrows(LibraryException.class, () -> client(token).quick("When was the Brooklyn Bridge opened?", 9, 0));
+        assertEquals("sources is a number from 1 to 8 (the pages read; 5 when not given).", sources.getMessage());
+        LibraryException blank = assertThrows(LibraryException.class, () -> client(token).verify("  "));
+        assertEquals("invalid_args", blank.code); assertEquals("The argument 'text' is required.", blank.getMessage());
+        LibraryException late = assertThrows(LibraryException.class, () -> client(token).verify("The bridge opened in 1883 [1].", List.of("https://encyclopedia.example/bridge"), 301, null));
+        assertEquals("invalid_args", late.code);
+        assertTrue(late.getMessage().startsWith("seconds is a number from 5 to 300: the most seconds the check may take."), late.getMessage());
+    }
+
     @Test void researchNeedsADriveAndAJobLedgerAnswers() {
         LibraryException e = assertThrows(LibraryException.class, () -> client(token).research("anything at all", "broad", 5));
         assertEquals("unavailable", e.code); assertEquals(503, e.status);

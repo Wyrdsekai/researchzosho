@@ -45,7 +45,12 @@ import org.apache.lucene.index.ReaderUtil;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.index.FieldInfos;
+import org.apache.lucene.index.ConcurrentMergeScheduler;
 import org.apache.lucene.index.FilterMergePolicy;
+import org.apache.lucene.search.DocIdSetIterator;
+import org.apache.lucene.index.PostingsEnum;
+import org.apache.lucene.index.SegmentReader;
+import org.apache.lucene.index.FilterLeafReader;
 import org.apache.lucene.index.MergePolicy;
 import org.apache.lucene.index.MergeTrigger;
 import org.apache.lucene.index.SegmentCommitInfo;
@@ -563,12 +568,16 @@ public final class LibrarianIndex {
     private static IndexWriter openWriter(Directory dir, Analyzer analyzer) throws IOException { return openWriter(dir, analyzer, null); }
 
     /** The same with {@code merges} as the writer's merge policy (null: Lucene's own). */
-    private static IndexWriter openWriter(Directory dir, Analyzer analyzer, MergePolicy merges) throws IOException {
-        long deadline = System.currentTimeMillis() + WRITER_LOCK_WAIT_MS;
+    private static IndexWriter openWriter(Directory dir, Analyzer analyzer, MergePolicy merges) throws IOException { return openWriter(dir, analyzer, merges, WRITER_LOCK_WAIT_MS); }
+
+    /** The same, waiting at most {@code waitMs} for another writer's lock. */
+    private static IndexWriter openWriter(Directory dir, Analyzer analyzer, MergePolicy merges, long waitMs) throws IOException {
+        long deadline = System.currentTimeMillis() + waitMs;
         while (true) {
             try {
                 IndexWriterConfig c = new IndexWriterConfig(analyzer);
                 if (merges != null) c.setMergePolicy(merges);
+                if (merges instanceof OnlyThose) c.setMergeScheduler(quietMerges());   // a removal's rewrite: its failure is said once, by its caller
                 return new IndexWriter(dir, c);
             } catch (LockObtainFailedException e) {
                 if (System.currentTimeMillis() > deadline) throw e;
@@ -882,29 +891,203 @@ public final class LibrarianIndex {
 
     /** Add or replace one finding in the index (keyed by id — idempotent). */
     public synchronized void upsert(Finding f) throws IOException {
-        try (Directory dir = FSDirectory.open(store.luceneDir());
-             IndexWriter w = openWriter(dir, analyzer)) {
-            w.updateDocument(new Term(F_ID, f.id()), toDoc(f));
+        Document d = toDoc(f);
+        writing(WRITER_LOCK_WAIT_MS, w -> w.updateDocument(new Term(F_ID, f.id()), d));
+    }
+
+    /** What a writer of this index does, on whichever writer it is handed. */
+    @FunctionalInterface interface Writing { void on(IndexWriter w) throws IOException; }
+
+    /**
+     * {@code work} on a writer of this index: the one a rewrite of the index's files holds in this process while it runs, committed
+     * at once ({@link IndexRewrites}, 2026-12-06: a rewrite holds the index for a minute or more on a large library, and no writer of the
+     * process waits behind it); else one opened for it, waiting at most {@code waitMs} for another program's lock.
+     */
+    void writing(long waitMs, Writing work) throws IOException {
+        long deadline = System.currentTimeMillis() + waitMs;
+        while (true) {
+            // asked again at each try: a rewrite that began meanwhile in this process is gone through, never waited for
+            if (IndexRewrites.onTheRewritesWriter(store.luceneDir(), work)) return;
+            try (Directory dir = FSDirectory.open(store.luceneDir());
+                 IndexWriter w = openWriter(dir, analyzer, null, -1)) {   // one try: the loop waits, asking for the rewrite's writer between tries
+                work.on(w);
+                return;
+            } catch (LockObtainFailedException busy) {
+                if (System.currentTimeMillis() > deadline) throw busy;
+                try { Thread.sleep(250); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw busy; }
+            }
         }
     }
 
     /** One entry and its chunks out of the index, by id. */
-    public synchronized void remove(String id) throws IOException {
-        try (Directory dir = FSDirectory.open(store.luceneDir());
-             IndexWriter w = openWriter(dir, analyzer)) {
-            w.deleteDocuments(new Term(F_ID, id), new Term(F_PARENT, id));
+    public synchronized void remove(String id) throws IOException { remove(id, WRITER_LOCK_WAIT_MS); }
+
+    /** The same, waiting at most {@code waitMs} for another writer's lock (a removal the person waits for: {@link Removal#INDEX_WAIT_MS}). */
+    public synchronized void remove(String id, long waitMs) throws IOException {
+        writing(waitMs, w -> w.deleteDocuments(new Term(F_ID, id), new Term(F_PARENT, id)));
+    }
+
+    /** For a test: run in {@link #deleteNow} once the entries are out of the index, before their words are written out of its files. */
+    static volatile Runnable afterTheRow;
+
+    /** At most this many bytes on disk, the segments that hold an entry are written again inside a removal's call; past it, in the background. */
+    static volatile long INLINE_MOST_BYTES = 4L * 1024 * 1024;
+
+    /**
+     * Entries and their chunks out of the index at once, committed, so that no search finds them (2026-12-06): a kept picture's removal.
+     * Their words stay in the index's files until the segments that hold them are written again; when those segments are small (together
+     * at most {@link #INLINE_MOST_BYTES} on disk, measured before anything is done) and no rewrite runs in this process, they are written
+     * again here and the answer is true: nothing of the entries is in the files. Otherwise false: the rewrite is owed
+     * ({@link IndexRewrites}). Waits at most {@code waitMs} for another program's lock. Throws {@link Unmerged} when the entries are out
+     * but the rewrite here failed: it is owed then too.
+     */
+    public synchronized boolean deleteNow(List<String> ids, long waitMs) throws IOException {
+        Term[] terms = terms(ids);
+        long deadline = System.currentTimeMillis() + waitMs;
+        while (true) {
+            if (IndexRewrites.onTheRewritesWriter(store.luceneDir(), w -> w.deleteDocuments(terms))) return false;   // a rewrite runs here: this one is owed, after it
+            Set<String> holding = new HashSet<>();
+            boolean out = false;
+            try (Directory dir = FSDirectory.open(store.luceneDir());
+                 IndexWriter w = openWriter(dir, analyzer, onlyThose(holding), -1)) {
+                long bytes = holdingBytes(w, terms, holding);
+                w.deleteDocuments(terms);
+                w.commit();
+                out = true;   // the entries are out of the index: whatever is thrown after this (the rewrite, the writer's close) leaves the rewrite owed
+                Runnable hook = afterTheRow;
+                if (hook != null) hook.run();
+                if (holding.isEmpty()) return true;   // no segment holds them: nothing of them is on disk
+                if (bytes > INLINE_MOST_BYTES) return false;
+                w.forceMergeDeletes(true); w.commit();
+                return true;
+            } catch (LockObtainFailedException busy) {
+                if (System.currentTimeMillis() > deadline) throw busy;
+                try { Thread.sleep(250); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw busy; }
+            } catch (IOException | RuntimeException | Error e) {
+                if (!out || e instanceof Unmerged) throw e;
+                throw new Unmerged(e instanceof IOException io ? io : new IOException(e.getMessage(), e));
+            }
         }
+    }
+
+    /**
+     * The index's files written again for entries already out of the index or written again since, here and now, when the segments that
+     * hold their old words are small (together at most {@link #INLINE_MOST_BYTES}) and no rewrite runs in this process; whether it was
+     * done. Otherwise the rewrite stays owed, for the background ({@link IndexRewrites}).
+     */
+    public synchronized boolean rewriteIfSmall(List<String> ids, long waitMs) throws IOException {
+        if (IndexRewrites.runningHere(store)) return false;
+        try (Rewrite rw = Rewrite.open(store.luceneDir(), analyzer, ids, waitMs)) {
+            if (!rw.holding.isEmpty() && rw.bytes > INLINE_MOST_BYTES) return false;
+            rw.run();
+            return true;
+        }
+    }
+
+    /** The id and parent terms of entries: the entry's own row and its chunks. */
+    static Term[] terms(List<String> ids) {
+        List<Term> t = new ArrayList<>();
+        for (String id : ids) { t.add(new Term(F_ID, id)); t.add(new Term(F_PARENT, id)); }
+        return t.toArray(new Term[0]);
+    }
+
+    /**
+     * A merge policy that, asked to merge deletions away, writes again only the segments named in {@code holding} (filled before it is
+     * asked), each on its own, so the cost is theirs and not the whole index's.
+     */
+    static MergePolicy onlyThose(Set<String> holding) { return new OnlyThose(holding); }
+
+    private static final class OnlyThose extends FilterMergePolicy {
+        private final Set<String> holding;
+        OnlyThose(Set<String> holding) { super(new TieredMergePolicy()); this.holding = holding; }
+        @Override public MergeSpecification findForcedDeletesMerges(SegmentInfos infos, MergeContext context) {
+            MergeSpecification spec = new MergeSpecification();
+            for (SegmentCommitInfo s : infos) if (holding.contains(s.info.name) && !context.getMergingSegments().contains(s)) spec.add(new OneMerge(List.of(s)));
+            return spec.merges.isEmpty() ? null : spec;
+        }
+    }
+
+    /**
+     * The merges of a removal's rewrite, run as Lucene runs them, except that a merge that fails does not print its stack trace to the
+     * program's error output (2026-12-07, the sixth review: some thirty lines at each try on an index that cannot be written). The
+     * failure reaches the rewrite's caller all the same, which says it in one line.
+     */
+    static ConcurrentMergeScheduler quietMerges() {
+        return new ConcurrentMergeScheduler() { @Override protected void handleMergeException(Throwable exc) { /* said by the caller, once */ } };
+    }
+
+    /** The segments of a writer's index that hold any of the terms, deleted documents too (postings do not skip them), into {@code holding}; their bytes on disk together. */
+    static long holdingBytes(IndexWriter w, Term[] terms, Set<String> holding) throws IOException {
+        long bytes = 0;
+        try (DirectoryReader r = DirectoryReader.open(w)) {
+            for (LeafReaderContext leaf : r.leaves()) {
+                if (!(FilterLeafReader.unwrap(leaf.reader()) instanceof SegmentReader seg)) continue;
+                for (Term t : terms) {
+                    PostingsEnum pe = leaf.reader().postings(t);
+                    if (pe != null && pe.nextDoc() != DocIdSetIterator.NO_MORE_DOCS) {
+                        if (holding.add(seg.getSegmentName())) bytes += seg.getSegmentInfo().sizeInBytes();
+                        break;
+                    }
+                }
+            }
+        }
+        return bytes;
+    }
+
+    /**
+     * A rewrite of an index folder's files for entries already out of the index (2026-12-06, {@link IndexRewrites}): the writer, opened
+     * waiting at most {@code waitMs} for another program's lock, and the segments that hold any of the entries. {@link #run} writes
+     * those segments again; the writer is the index's for as long as this is open, and others of the process write through it.
+     */
+    static final class Rewrite implements AutoCloseable {
+        final Directory dir; final IndexWriter writer; final Set<String> holding; final long bytes;
+        private Rewrite(Directory dir, IndexWriter writer, Set<String> holding, long bytes) { this.dir = dir; this.writer = writer; this.holding = holding; this.bytes = bytes; }
+        static Rewrite open(Path folder, Analyzer analyzer, List<String> ids, long waitMs) throws IOException {
+            Directory dir = FSDirectory.open(folder);
+            Set<String> holding = new HashSet<>();
+            IndexWriter w;
+            try { w = openWriter(dir, analyzer, onlyThose(holding), waitMs); } catch (IOException | RuntimeException e) { dir.close(); throw e; }
+            try {
+                long bytes = holdingBytes(w, terms(ids), holding);   // an entry written again since (a collection's) stays: only its old segments' words go
+                return new Rewrite(dir, w, holding, bytes);
+            } catch (IOException | RuntimeException e) { try { w.close(); } finally { dir.close(); } throw e; }
+        }
+        void run() throws IOException { if (!holding.isEmpty()) { writer.forceMergeDeletes(true); writer.commit(); } }
+        @Override public void close() throws IOException { try { writer.close(); } finally { dir.close(); } }
     }
 
     /**
      * One entry and its chunks out of the index and out of the index's files: the segments that held it are rewritten, so that nothing
      * of its text stays on disk. For what must not be kept at all; an ordinary removal is {@link #remove}.
      */
-    public synchronized void purge(String id) throws IOException {
-        try (Directory dir = FSDirectory.open(store.luceneDir());
-             IndexWriter w = openWriter(dir, analyzer)) {
-            w.deleteDocuments(new Term(F_ID, id), new Term(F_PARENT, id));
-            w.forceMergeDeletes(true);
+    public synchronized void purge(String id) throws IOException { purge(id, WRITER_LOCK_WAIT_MS); }
+
+    /**
+     * The same, waiting at most {@code waitMs} for another writer's lock: a kept picture's removal (2026-12-06; a deleted row's stored
+     * words stay in the index's files until its segment is merged, and an archive carries the index). Readers go on meanwhile, on the
+     * index as it was; another writer waits for this one, as for any writer. Throws {@link Unmerged} when the row is out of the index
+     * but the segments could not be written again: the next purge of the same id finds them and does it.
+     */
+    public synchronized void purge(String id, long waitMs) throws IOException { purgeIn(store.luceneDir(), analyzer, id, waitMs); }
+
+    /** The row is out of the index, but its words are still in the index's files: rewriting the segments that hold them failed. */
+    public static final class Unmerged extends IOException { Unmerged(IOException cause) { super(cause.getMessage(), cause); } }
+
+    /**
+     * The purge on an index folder: the segments holding the row or its chunks found (deleted already or not: a deleted row's words stay
+     * in its segment), the row and its chunks deleted and committed, and then only those segments written again, each on its own, so
+     * the cost is theirs and not the whole index's.
+     */
+    static void purgeIn(Path folder, Analyzer analyzer, String id, long waitMs) throws IOException {
+        Set<String> holding = new HashSet<>();
+        Term[] terms = terms(List.of(id));
+        try (Directory dir = FSDirectory.open(folder);
+             IndexWriter w = openWriter(dir, analyzer, onlyThose(holding), waitMs)) {
+            holdingBytes(w, terms, holding);
+            w.deleteDocuments(terms);
+            w.commit();
+            try { w.forceMergeDeletes(true); w.commit(); }
+            catch (IOException e) { throw new Unmerged(e); }
         }
     }
 
@@ -1960,14 +2143,17 @@ public final class LibrarianIndex {
     }
 
     public synchronized void upsertRaw(String fileName, String title, String locator, String text, String collection) throws IOException {
-        try (Directory dir = FSDirectory.open(store.luceneDir());
-             IndexWriter w = openWriter(dir, analyzer)) {
+        upsertRaw(fileName, title, locator, text, collection, WRITER_LOCK_WAIT_MS);
+    }
+
+    /** The same, waiting at most {@code waitMs} for another writer's lock (a removal's rewrite of a collection's entry: {@link Removal#INDEX_WAIT_MS}). */
+    public synchronized void upsertRaw(String fileName, String title, String locator, String text, String collection, long waitMs) throws IOException {
+        List<Document> docs = rawDocs(fileName, title, locator, text);   // made before the writer is asked for: it is held no longer than the writing
+        for (Document d : docs) if (collection != null && !collection.isBlank()) d.add(new StringField(F_COLLECTION, collection, Field.Store.YES));
+        writing(waitMs, w -> {
             w.deleteDocuments(new Term(F_ID, fileName), new Term(F_PARENT, fileName));
-            for (Document d : rawDocs(fileName, title, locator, text)) {
-                if (collection != null && !collection.isBlank()) d.add(new StringField(F_COLLECTION, collection, Field.Store.YES));
-                w.addDocument(d);
-            }
-        }
+            for (Document d : docs) w.addDocument(d);
+        });
     }
 
     /**
@@ -2268,6 +2454,7 @@ public final class LibrarianIndex {
             try (var files = Files.list(store.rawDir())) {
                 for (Path p : files.toList()) {
                     if (!p.toString().endsWith(".md") || !Files.getLastModifiedTime(p).toInstant().isAfter(since)) continue;
+                    if (Images.removedEntry(store, p)) continue;   // a removed picture's note, or a replacement not finished: never searched (2026-12-06)
                     String[] r = RawCapture.read(p);
                     if (RawCapture.looksBinary(r[2])) continue;
                     // a linked file that is not reachable now: findable by its title, its text when the drive is back
@@ -2384,6 +2571,7 @@ public final class LibrarianIndex {
                 try (var files = Files.list(store.rawDir())) {
                     for (var p : files.toList()) {
                         if (!p.getFileName().toString().endsWith(".md")) continue;
+                        if (Images.removedEntry(store, p)) continue;   // a removed picture's note, or a replacement not finished: never searched (2026-12-06)
                         try {
                             String[] r = RawCapture.read(p);
                             String coll = RawCapture.collectionOf(p);

@@ -365,6 +365,7 @@ class LikenessTest {
         Images.Found second = new Images.Found("https://a-z-animals.com/media/2022/fox-second.jpg", FOX_PAGE + "second/", "Wild Dog Breeds: Red Fox", "Brave", 800, 600, "");
         Images.ENGINES = () -> List.of(new Images.Engine("Brave", (w, n) -> List.of(brave.get(0), new Images.Found(DOYLE, DOYLE_PAGE, DOYLE_TITLE, "Brave", 1200, 800, ""), second)));
         ResearcherTest.ScriptedDrive drive = new ResearcherTest.ScriptedDrive(); drive.criticWantsMore = false;
+        drive.people = Set.of("Valerios Stais");   // the run's model says the name it chose is a person's (2026-12-06): only then is the pass made beside a likeness
         List<String> log = new ArrayList<>();
         RunTrace trace = RunTrace.open(store, "J-named");
         Researcher researcher = new Researcher(drive, drive, new ResearcherTest.FakeTools(), log::add, 2, store);
@@ -662,6 +663,7 @@ class LikenessTest {
             }
         };
         drive.criticWantsMore = false;
+        drive.people = Set.of("Valerios Stais");   // the run's model says the name it chose is a person's: the pass beside the portrait follows
         List<String> log = new ArrayList<>();
         Researcher researcher = new Researcher(drive, drive, new ResearcherTest.FakeTools(), log::add, 2, store);
         var r = researcher.run(new Researcher.Ask("Who was Valerios Stais?", "depth", 60, List.of("who was Valerios Stais?")), "");

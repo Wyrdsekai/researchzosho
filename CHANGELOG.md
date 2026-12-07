@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.8.7
+
+What's new: AI assistants like Claude and ChatGPT can use your library, a free try of the quick answer without an account, you can remove a picture, and bug fixes.
+
+### New
+
+- **For AI assistants.** Give your assistant the address `/mcp` and it can use your library: ask for a quick answer, check a draft, start a research run and read the report. Every tool says whether it only reads or changes something.
+- **Research in the background.** An assistant that supports background tasks starts a research run, carries on with other work, and gets the report when it is done.
+- **A skill and a plugin** tell an assistant when to use the library's tools.
+- **Sign-in for an assistant's app.** With an account service, you approve the assistant's app in your browser and can remove it on your account page.
+- **A free try.** A service with accounts can give callers with no account a few free quick answers a day (`researchzosho settings set accounts_free on`).
+- The quick answer and the draft check are in the Java and Python clients.
+- A quick answer or a draft check stops when the program that asked for it stops waiting, and the stop button and Ctrl-C stop one too.
+- **Remove a picture.** `researchzosho remove <picture>` takes a kept picture out of the library. One that a report or a conversation still shows is replaced by an "Image removed" picture, in the picture collections too, and the library does not keep it again.
+- A report's PDF and Word file include its pictures.
+
+### Bug fixes
+
+- A report could show a picture that had nothing to do with it, and looked for pictures of words that are not names. The model now chooses which names and which parts of a report get a picture.
+- A report compared pictures of places and products as if they were portraits of one person.
+- The picture under a chat reply could be of the wrong thing ("a portrait of New Zealand").
+- `researchzosho model install --gpu <number>` sized the model by the first graphics card, not the one named.
+- On a processor with fast and slow cores, a model was also given the slow cores and wrote less than half as fast.
+- On macOS and Windows, `model install` said "Done" without checking that the model loads, and a model that could not load gave no real reason.
+- `researchzosho status` said pages were checked by the guard model on your helpers machine when that machine was off.
+- An embeddings server that had gone to sleep was shown as OFF and was not woken by a request.
+- A status check of the helpers machine started its helpers, so they never went to sleep.
+- An account service behind a router on its own machine refused every use.
+- A quick answer or a draft check was refused while a research run was going, and under an account service said it cost $0.00.
+- On a model with its own "off" setting for thinking, quick answers and page checks failed.
+- The check of a report's sources judged a line that was only a link.
+- Deleting a conversation left some of its words in a log.
+
 ## 0.8.6
 
 What's new: a quick answer from the web with every statement checked, a check of your own draft against the pages it cites, a small guard model that makes page checks faster on your own model, a model install that picks what fits your graphics card, and bug fixes.

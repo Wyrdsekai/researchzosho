@@ -78,11 +78,14 @@ final class OperatorPages {
     }
 
     /** The acts that fit an account's state, in the last cell of its row; none on one's own account, which the command line suspends or deletes. */
-    static String accountButtons(AccountStore.Account a, AccountService.Who who) {
+    static String accountButtons(AccountStore.Account a, AccountService.Who who) { return accountButtons(a, who, false); }
+
+    /** The same; {@code guest}: the callers with no account (0.8.7), whom nobody joins as, so it has no join link. */
+    static String accountButtons(AccountStore.Account a, AccountService.Who who, boolean guest) {
         Map<String, String> id = Map.of("account", a.id());
         if (a.id().equals(who.account().id())) return "<span class=\"k\">" + t("your own account") + "</span>";
         return switch (a.state()) {
-            case "active" -> ask("account-suspend", id, t("Suspend")) + " " + ask("account-delete", id, t("Delete")) + " " + ask("account-link", id, t("New join link"));
+            case "active" -> ask("account-suspend", id, t("Suspend")) + " " + ask("account-delete", id, t("Delete")) + (guest ? "" : " " + ask("account-link", id, t("New join link")));
             case "suspended" -> ask("account-unsuspend", id, t("Let back")) + " " + ask("account-delete", id, t("Delete"));
             case "deleting" -> ask("account-keep", id, tc("Keep it", "a button that keeps an account or a library as it is")) + " " + ask("account-delete", Map.of("account", a.id(), "when", "now"), t("Remove it now"));
             default -> "";
@@ -150,7 +153,7 @@ final class OperatorPages {
 
     static String accountSelect(AccountStore store, String name, String chosen) throws IOException {
         StringBuilder b = new StringBuilder("<select name=\"").append(name).append("\">");
-        for (AccountStore.Account a : store.accounts()) if (a.active()) b.append("<option value=\"").append(esc(a.id())).append("\"").append(a.id().equals(chosen) ? " selected" : "").append(">").append(esc(a.name())).append("</option>");
+        for (AccountStore.Account a : store.people()) if (a.active()) b.append("<option value=\"").append(esc(a.id())).append("\"").append(a.id().equals(chosen) ? " selected" : "").append(">").append(esc(a.name())).append("</option>");   // never the callers with no account: they keep one library, made for them
         return b.append("</select>").toString();
     }
 

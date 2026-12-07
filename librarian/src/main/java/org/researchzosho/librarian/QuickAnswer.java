@@ -151,10 +151,12 @@ public final class QuickAnswer {
     }
 
     /**
-     * The ceiling the setting {@code key} gives a call, in seconds: its value when set (at least {@value #LEAST_SECONDS}), else
-     * {@value #HOSTED_SECONDS} on a hosted model and {@value #LOCAL_SECONDS} on any other.
+     * The ceiling the setting {@code key} gives a call, in seconds: its value when set (at least {@value #LEAST_SECONDS} and at most
+     * {@value #MOST_SECONDS}, the same range a call may ask for: a program that waits for an answer waits by that range, and until
+     * 2026-12-05 a setting above it gave calls that outlasted every such wait), else {@value #HOSTED_SECONDS} on a hosted model and
+     * {@value #LOCAL_SECONDS} on any other.
      */
-    static int configuredSeconds(String key, boolean hosted) { return Math.max(LEAST_SECONDS, Config.getInt(key, hosted ? HOSTED_SECONDS : LOCAL_SECONDS)); }
+    static int configuredSeconds(String key, boolean hosted) { return Math.min(MOST_SECONDS, Math.max(LEAST_SECONDS, Config.getInt(key, hosted ? HOSTED_SECONDS : LOCAL_SECONDS))); }
 
     /**
      * The ceiling a call asks for in its argument {@code seconds}; 0 when it asks for none. A number from {@value #LEAST_SECONDS} to
@@ -221,15 +223,18 @@ public final class QuickAnswer {
         int sources = args.path("sources").isMissingNode() || args.path("sources").isNull() ? DEFAULT_SOURCES : args.path("sources").asInt(-1);
         if (sources < 1 || sources > MOST_SOURCES) throw ProtocolError.invalidArgs("sources is a number from 1 to " + MOST_SOURCES + " (the pages read; 5 when not given).");
         int asked = askedSeconds(args, "the answer", "quick.seconds");
-        String named = args.path("model").asText("").strip();
-        ModelEntries.Entry entry = entryFor(store, named);
+        Vouching.Free free = Vouching.free();
+        String named = free != null ? "" : args.path("model").asText("").strip();
+        ModelEntries.Entry entry = free != null ? freeEntry(args, free) : entryFor(store, named);
+        if (free != null) sources = Math.min(sources, DEFAULT_SOURCES);   // a caller with no account: at most the service's own, a larger number brought down
         Limits configured = limitsFor.apply(entry).withSources(sources);
-        Limits own = asked > 0 ? configured.withCeiling(asked * 1000L) : configured;   // the call's own seconds, else the library's
+        Limits own = asked > 0 && (free == null || asked * 1000L <= configured.ceilingMs()) ? configured.withCeiling(asked * 1000L) : configured;   // the call's own seconds, else the library's
         ObjectNode deeper = deeper(store, question, entry, named, PhoneRules.phoneId(patron));
+        if (free != null) { deeper.put("needs_account", true); deeper.put("sign_in", free.signIn()); deeper.put("said", FreeCalls.deeperSaid(free.signIn())); }   // a research run needs an account (0.8.7)
 
         // who may spend what, the account's use, the counted calls and the call's line on the ledger, as every call an agent makes on the model
         return Metered.run(store, patron, entry, SpendPurse.ANSWER, "answered", said -> refusedResult(question, deeper, said), mostMs -> {
-            Limits limits = own.within(mostMs);   // under an account service, never longer than one job may run there
+            Limits limits = own.within(mostMs);   // under an account service, never longer than the minutes the service gave its use (a plug-in's; the built-in caps give none)
             Parts parts = partsFor.of(entry, question, limits);
             // the call's ceiling and its time start here, before the question's own check
             long startedAt = parts.clock().getAsLong();
@@ -238,6 +243,9 @@ public final class QuickAnswer {
             ContentOffer.Harm harm = allow.contains(ContentPolicy.SELF_HARM) ? ContentOffer.Harm.NONE : parts.harm().apply(question);
             // a question that reads as a person asking about harming themselves starts nothing until the person says yes, as a research run
             if (harm == ContentOffer.Harm.SURE) throw ProtocolError.confirm(ContentOffer.confirmMessage(LibraryProtocol.localeOf(args)), LibraryProtocol.helpData(args));
+            // nothing from here refuses the call with a status of its own: a program that waits over HTTP is written a blank every couple
+            // of seconds while it works, and closing the connection stops it (2026-12-05)
+            Hangup.begun();
             Answered a = answer(question, parts, limits, deeper, ceiling, startedAt);
             if (harm == ContentOffer.Harm.UNSURE) {   // the judge could not tell: the help is shown anyway, it costs nothing
                 Locale l = LibraryProtocol.localeOf(args);
@@ -245,6 +253,20 @@ public final class QuickAnswer {
             }
             return new Metered.Done(a.result(), a.refused(), a.tookMs(), a.modelCalls());
         });
+    }
+
+    /**
+     * The model entry a caller with no account is answered on (0.8.7): the service's own default, never best judgement's choice nor another
+     * entry. A model named that is not the default's own name is refused before anything starts, which costs the caller nothing.
+     */
+    static ModelEntries.Entry freeEntry(JsonNode args, Vouching.Free free) {
+        ModelEntries.Entry own = ModelEntries.defaultEntry();
+        String named = args.path("model").asText("").strip();
+        if (!named.isEmpty() && !named.equalsIgnoreCase(own.name())) {
+            ObjectNode extra = M.createObjectNode().put("sign_in", free.signIn());
+            throw ProtocolError.forbidden(FreeCalls.ownModelSaid(free.signIn()), extra);
+        }
+        return own;
     }
 
     /** The model entry a call runs on: the one named, best judgement when that is named or is the default, else the library's own. */
@@ -342,25 +364,36 @@ public final class QuickAnswer {
         Answered go(ObjectNode deeper, CompletableFuture<Void> ceiling, long startedAt) {
             t0 = startedAt;
             this.ceiling = ceiling;
+            // a stop of whoever waits on the call ends it after the stage it is in, with nothing more started (2026-12-04)
             long s0 = now();
+            CallProgress.stage(0, 5, CallProgress.QUICK[0]);   // a caller that asked to be told hears each stage as it begins (2026-12-05)
             List<List<Hit>> found = search();
+            stopHere();
             long searchMs = now() - s0;
             long r0 = now();
+            CallProgress.stage(1, 5, CallProgress.QUICK[1]);
             List<Hit> candidates = pick(found);
             List<Got> back = candidates.isEmpty() || ceiling.isDone() || refused.get() != null ? List.of() : fetch(candidates);
+            stopHere();
             long readMs = now() - r0;
             long p0 = now();
+            CallProgress.stage(2, 5, CallProgress.QUICK[2]);
             List<Got> pages = back.isEmpty() || ceiling.isDone() || refused.get() != null ? List.of() : pageCheck(back);
+            stopHere();
             long pageCheckMs = now() - p0;
             long w0 = now();
+            CallProgress.stage(3, 5, CallProgress.QUICK[3]);
             Written w;
             if (refused.get() != null) w = new Written(List.of(), List.of(), refused.get().getMessage());
             else if (candidates.isEmpty()) w = new Written(List.of(), List.of(), SAID_NO_RESULTS);
             else if (pages.isEmpty()) w = new Written(List.of(), List.of(), ceiling.isDone() ? SAID_NOT_WRITTEN : SAID_NO_PAGE);
             else w = write(pages);
+            stopHere();
             long writeMs = now() - w0;
             long c0 = now();
+            CallProgress.stage(4, 5, CallProgress.QUICK[4]);
             List<ClaimCheck.Verdict> verdicts = w.statements().isEmpty() ? List.of() : check(w.statements(), pages);
+            stopHere();
             long checkMs = now() - c0;
             String said = refused.get() != null ? refused.get().getMessage() : w.said();
             ObjectNode r = assemble(w, verdicts, pages, deeper, said);

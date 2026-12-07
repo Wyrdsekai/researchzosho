@@ -153,7 +153,77 @@ public final class CrossLinks {
     static final Set<String> ORG_WORDS = Set.of("University", "College", "Institute", "School", "Hospital", "Company", "Corporation", "Inc", "Corp", "LLC", "Bank", "Group", "Foundation", "Museum", "Library", "Center", "Centre", "Church", "Academy", "Laboratory", "Press", "Trust", "Fund", "Partners", "Associates", "Clinic");
     static boolean isATown(String place) { String[] w = place.strip().split("\\s+"); return w.length > 0 && !ORG_WORDS.contains(w[w.length - 1]); }
 
-    static Set<String> names(String text, String subject) {
+    /**
+     * The words a question opens with that are no part of a name after them: the question words and the auxiliary verbs ("Which MCP client
+     * …?", "Does Acme Corp …?"). The list spares no given name ("Can" is one); the question does the sparing: the word is dropped only from
+     * a question ({@link #withoutOpeningWord}), so a statement ("Can Example starred in it.") keeps it, and a question that opens with such
+     * a given name ("Can Example: what did he star in?") loses it.
+     */
+    static final Set<String> OPENING = Set.of("Which", "What", "Who", "Whom", "Whose", "When", "Where", "Why", "How",
+            "Does", "Do", "Did", "Is", "Are", "Was", "Were", "Can", "Could", "Should", "Would", "Has", "Have", "Had");
+
+    /**
+     * A name found at {@code at} in {@code text}, without its first word when it is a question word or an auxiliary ({@link #OPENING})
+     * standing at the start of a sentence, in a question: there the capital is the question's, not the name's ("Which MCP …" names MCP,
+     * "Does Acme Corp …" names Acme Corp). {@code question}: the text is the run's own question, a question whatever its end mark (typed
+     * without its "?", with "e.g." or a line break in it, ending in "？"). Any other text is a question where the sentence the word opens
+     * is closed by a question mark ({@link #endsWithQuestionMark}); a statement is read as it was ("When Acme Corp filed, …" keeps "When
+     * Acme Corp"), and so is the same word inside a sentence.
+     */
+    static String withoutOpeningWord(String text, int at, String name, boolean question) {
+        int space = name.indexOf(' ');
+        if (space < 0 || !OPENING.contains(name.substring(0, space)) || !opensSentence(text, at) || (!question && !endsWithQuestionMark(text, at))) return name;
+        return name.substring(space + 1).strip().replaceFirst("^(?:of|and|the|&|de)\\s+", "");
+    }
+
+    /** The question marks of the scripts: the Latin, the full-width, the Arabic. */
+    static final String QUESTION_MARKS = "?？؟";
+
+    /**
+     * Whether the sentence that goes on from {@code at} is closed by a question mark: the first mark that closes it ({@link
+     * #closesSentence}) is one. A "?" inside the sentence ("starred in 'Who Am I?' in 2010.") does not close it.
+     */
+    static boolean endsWithQuestionMark(String text, int at) {
+        for (int i = at; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\n') return false;
+            if (".!?。！？؟".indexOf(c) >= 0 && closesSentence(text, i)) return QUESTION_MARKS.indexOf(c) >= 0;
+        }
+        return false;
+    }
+
+    /**
+     * Whether the mark at {@code i} closes its sentence: a full-width one always; any other when, past the quotes and brackets that close
+     * with it, the text or the line ends, or a space comes and then no word in lower case ("e.g. via" and "'Who Am I?' in 2010" go on).
+     */
+    static boolean closesSentence(String text, int i) {
+        if ("。！？".indexOf(text.charAt(i)) >= 0) return true;
+        int j = i + 1;
+        while (j < text.length() && "\"'’”)]）」』".indexOf(text.charAt(j)) >= 0) j++;
+        if (j >= text.length() || text.charAt(j) == '\n') return true;
+        if (text.charAt(j) != ' ' && text.charAt(j) != '\t') return false;   // "io.modelcontextprotocol", "U.S.A"
+        while (j < text.length() && (text.charAt(j) == ' ' || text.charAt(j) == '\t')) j++;
+        return j >= text.length() || text.charAt(j) == '\n' || !Character.isLowerCase(text.charAt(j));
+    }
+
+    /** Whether {@code at} is where a sentence starts: the start of the text or of a line, or after a full stop, a question mark, a colon, with quotes, brackets or a bullet between. */
+    static boolean opensSentence(String text, int at) {
+        int i = at - 1;
+        while (i >= 0) {
+            char c = text.charAt(i);
+            if (c == '\n') return true;
+            if (c == ' ' || c == '\t' || "\"'“‘([*•>#-".indexOf(c) >= 0) { i--; continue; }
+            return ".?!:;".indexOf(c) >= 0;
+        }
+        return true;
+    }
+
+    static Set<String> names(String text, String subject) { return names(text, subject, false); }
+
+    /** The names in the run's own question, read as a question whatever its end mark ({@link #withoutOpeningWord}). */
+    static Set<String> questionNames(String question) { return names(question == null ? "" : question, "", true); }
+
+    static Set<String> names(String text, String subject, boolean question) {
         Set<String> out = new HashSet<>();
         Set<String> own = new HashSet<>(); for (String w : subject.split("[\\s,]+")) if (w.length() > 2) own.add(w.toLowerCase(Locale.ROOT));
         Set<String> places = new HashSet<>(); Matcher pl = PLACE.matcher(text); while (pl.find()) if (isATown(pl.group(1))) places.add(pl.group(1));
@@ -169,6 +239,7 @@ public final class CrossLinks {
         while (m.find()) {
             String name = m.group().split("(?<=[A-Za-z]{3})\\.\\s+(?=[A-Z])")[0];   // a sentence ends at a dot after a word, and the next sentence's first word is not part of the name ("Zatkin. Its"); an initial's dot is ("J. R. Tolkien")
             name = name.replaceAll("[.,;:]+$", "").replaceAll("['’]s$", "").replaceAll("\\s+(?:and|of|the|&|de)$", "").strip();   // nor a possessive's s
+            name = withoutOpeningWord(text, m.start(), name, question);   // "Which MCP client …" names MCP; the capital was the question's, not the name's (2026-12-06)
             if (name.length() < 3 || STOP.contains(name) || COMMON.contains(name) || places.contains(name)) continue;
             if (name.matches("^[A-Z0-9&.-]{3,}$") && STOP.contains(name.charAt(0) + name.substring(1).toLowerCase(Locale.ROOT))) continue;   // a registry's status word in capitals (ACTIVE, NOT) is the stop word it spells
             boolean isOwn = true; for (String w : name.split("\\s+")) if (!own.contains(w.toLowerCase(Locale.ROOT)) && !STOP.contains(w)) { isOwn = false; break; }

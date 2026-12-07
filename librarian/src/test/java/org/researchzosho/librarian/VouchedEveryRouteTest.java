@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * asked with no statement, with one made for another library, with one whose minute has passed and with one signed by another key: each
  * is refused with the statement's own sentence, before anything of the request is read. The same request with a good statement is not
  * refused with any of those sentences, so a route that fails for a reason of its own does not pass for one that refuses. The health
- * check is the one address open without a statement. The routes are every POST /v1 route, the GET routes, every MCP tool, every page
+ * check is the one address open without a statement. The routes are every POST /v1 route, the GET routes, every MCP tool at both MCP addresses, every page
  * address the pages know, the agent addresses, and two hundred addresses nothing serves.
  */
 class VouchedEveryRouteTest {
@@ -49,8 +49,10 @@ class VouchedEveryRouteTest {
         List<Ask> all = new ArrayList<>();
         for (String r : LibrarianDaemon.v1Routes()) all.add(new Ask("POST", "/v1/" + r.replace("{id}", "J-0001"), "{\"op\":\"no-such-op\"}"));
         for (String g : List.of("/v1/status", "/v1/jobs", "/v1/jobs/J-0001", "/v1/resources", "/v1/resources/templates", "/v1/resource?uri=library%3A%2F%2Fx")) all.add(new Ask("GET", g, ""));
-        all.add(new Ask("POST", "/rpc", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"));
-        for (JsonNode t : McpServer.allTools()) all.add(new Ask("POST", "/rpc", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"" + t.path("name").asText() + "\",\"arguments\":{\"op\":\"no-such-op\"}}}"));
+        for (String mcp : List.of("/rpc", AgentTools.PATH)) {   // both MCP addresses: every tool, and the agents' (2026-12-05)
+            all.add(new Ask("POST", mcp, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"));
+            for (JsonNode t : McpServer.allTools()) all.add(new Ask("POST", mcp, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"" + t.path("name").asText() + "\",\"arguments\":{\"op\":\"no-such-op\"}}}"));
+        }
         List<String> pages = new ArrayList<>(List.of("/", "/keep", "/past", "/updates", "/connect", "/add", "/translate", "/search", "/ask", "/entry/F-0001", "/read", "/subjects", "/changes", "/questions", "/dossier", "/suggest",
                 "/inbox", "/jobs", "/jobs/J-0001", "/research", "/help", "/sources", "/login", "/login/code", "/login/oidc", "/login/oidc/callback", "/login/passkey", "/login/passkey/options", "/logout", "/join", "/account",
                 "/account/passkey", "/account/passkey/options", "/explain", "/download", "/exports/x.pdf", "/images/x.png", ImagesPage.PATH, "/map", "/chat", "/chat/runs", "/chat/live", "/remove", "/settings", "/owned",
@@ -67,7 +69,7 @@ class VouchedEveryRouteTest {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + a.path()));
         if (statement != null) b.header(Statement.HEADER, statement);
         for (int i = 0; i + 1 < headers.length; i += 2) b.header(headers[i], headers[i + 1]);
-        if (a.method().equals("GET")) b.GET(); else b.header("Content-Type", a.path().startsWith("/v1/") || a.path().equals("/rpc") ? "application/json" : "application/x-www-form-urlencoded").POST(HttpRequest.BodyPublishers.ofString(a.body()));
+        if (a.method().equals("GET")) b.GET(); else b.header("Content-Type", a.path().startsWith("/v1/") || a.path().equals("/rpc") || a.path().equals(AgentTools.PATH) ? "application/json" : "application/x-www-form-urlencoded").POST(HttpRequest.BodyPublishers.ofString(a.body()));
         return c.send(b.build(), HttpResponse.BodyHandlers.ofString());
     }
 
@@ -90,6 +92,7 @@ class VouchedEveryRouteTest {
             bad.put(FORGED, Statement.sign(stranger.getPrivate(), "k1", Statement.Claims.now(SERVICE, here, "a1", "Ann", Statement.KEEPER, Statement.SESSION)));
             List<Ask> all = everything();
             assertTrue(all.size() > 450, "the list is whole: " + all.size());
+            assertEquals(McpServer.allTools().size() + 1, all.stream().filter(a -> a.path().equals(AgentTools.PATH)).count(), "the agents' address is walked with every tool, as /rpc is");
             List<String> faults = new ArrayList<>();
             int asked = 0, taken = 0;
             for (Ask a : all) {

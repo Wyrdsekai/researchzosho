@@ -199,7 +199,14 @@ class RunPicturesTest {
         assertTrue(traced.contains("\"capture\":\"picture_chain\"") && traced.contains("\"entity\":\"Valerios Stais\"") && traced.contains("\"why\":\"the question names Valerios Stais\"") && traced.contains("\"when\":\"before the workers\""), traced);
         // no entity, no chain: a question about a thing in lower case; the section's own picture is still asked for, since the sub-question names a mechanism (0.7.0)
         questions.clear(); log.clear();
-        ResearcherTest.ScriptedDrive plain = new ResearcherTest.ScriptedDrive(); plain.criticWantsMore = false;
+        ResearcherTest.ScriptedDrive plain = new ResearcherTest.ScriptedDrive() {
+            // the run's model says the part wants the gears' diagram (2026-12-06; the word lists said it before)
+            @Override public String classify(ArrayNode messages, int maxTokens) {
+                if (messages.get(messages.size() - 1).path("content").asText().startsWith("A research report is being written for the question below, in the parts listed")) return "{\"pictures\": [{\"part\": 1, \"kind\": \"diagram\", \"thing\": \"the gears\"}]}";
+                return super.classify(messages, maxTokens);
+            }
+        };
+        plain.criticWantsMore = false;
         new Researcher(plain, plain, new ResearcherTest.FakeTools(), log::add, 2, store).run(new Researcher.Ask("how were the gears cut?", "depth", 60, List.of("how were the gears cut?")), "");
         assertTrue(log.stream().noneMatch(l -> l.contains("searched because the question names")), log.toString());
         assertTrue(log.contains("pictures: 1 turn kept back from the workers for the sections on 1 sub-question, so the step after them has its turn"), log.toString());

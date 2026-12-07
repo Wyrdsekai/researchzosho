@@ -237,6 +237,32 @@ final class ServiceUses {
     }
 
     /**
+     * Tells the service now that a use ended, for a call an agent waits on whose result says what it cost (2026-12-04): what the service
+     * counted for the use, in dollars, when it took the end and closed the use. The node's gate counts a model call before it ends the
+     * reply, so every call whose answer was read is in it. Null when the service did not say: it could not be reached or did not take the
+     * end now (the end is then kept and told until taken, as {@link #end} does), or it had closed the use before.
+     */
+    static Double endNow(String use, String state) {
+        String at = ServiceAccess.service;
+        if (use == null || !use.matches("[A-Za-z0-9_-]{1,64}") || at == null) return null;
+        try {
+            Outbound.owners(at);   // the account service this library runs under
+            HttpResponse<String> r = HTTP.send(HttpRequest.newBuilder(URI.create(at + Uses.END)).timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(Statement.M.createObjectNode().put("use", use).put("state", state).put("key", keyOf(use)).toString(), StandardCharsets.UTF_8)).build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (r.statusCode() == 200) {   // taken: never told again, whatever its answer says
+                KEYS.remove(use);
+                try {
+                    JsonNode j = Statement.M.readTree(r.body());
+                    return j.path("closed").asBoolean(false) && j.path("actual_dollars").isNumber() ? j.path("actual_dollars").asDouble() : null;
+                } catch (IOException notJson) { return null; }
+            }
+        } catch (IOException e) { /* told from now until taken */ }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        end(use, state);
+        return null;
+    }
+
+    /**
      * The use a call that costs is part of, and its lane (0.8.0, stage 3, step 2), for the call to carry to the node's gate: the work
      * this thread does (a job, a chat turn: its purse says), else the request this thread answers, whose use is asked for at its
      * first call that costs (a page or a program's call that asks the model outside any run). Null when there is neither.
@@ -292,9 +318,12 @@ final class ServiceUses {
     static final class RequestUse {
         private final LibraryStore store;
         private final String statement = Vouching.CURRENT.get();
+        /** Whether the request is a caller with no account's (0.8.7): its one use is its tool's own, and nothing it does costs outside it. */
+        private final boolean free = Vouching.free() != null;
         private String id;
         RequestUse(LibraryStore store) { this.store = store; }
         synchronized String id() {
+            if (id == null && free && Hosted.on(store)) throw ProtocolError.budgetExceeded(OUTSIDE_ITS_USE);   // refused, never a second use
             if (id == null) { Granted g = start(store, REQUEST_KIND, entryName(""), 0, 0, "", statement); id = g == null ? "" : g.id(); }   // a no is the service's sentence, thrown
             return id;
         }
@@ -302,6 +331,9 @@ final class ServiceUses {
         /** The use's id when it has been asked for already; null when not. */
         synchronized String started() { return id == null || id.isEmpty() ? null : id; }
     }
+
+    /** What a call that would cost outside the one use of a caller with no account is refused with. */
+    static final String OUTSIDE_ITS_USE = "A call with no account spends only inside the answer it asked for, and this one was outside it.";
 
     /** The kind of use a request's own calls are asked for under: a page's or a program's call outside any run, which is not a job (BILL 8). */
     static final String REQUEST_KIND = "page";

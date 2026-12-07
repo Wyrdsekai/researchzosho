@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "researchzosho": {
+      "command": "npx",
+      "args": ["-y", "@wyrdsekai/researchzosho-mcp"]
+    }
+  }
+}

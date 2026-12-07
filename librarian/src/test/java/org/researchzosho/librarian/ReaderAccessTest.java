@@ -16,6 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.function.Supplier;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -164,6 +166,18 @@ class ReaderAccessTest {
             assertEquals(403, http(c, base + "/v1/jobs/", gone, null).statusCode());
             assertEquals(403, http(c, base + "/v1/resources", gone, null).statusCode());
             assertTrue(http(c, base + "/rpc", gone, read).body().contains("forbidden"));
+            // nor a dossier in another language, which the library's model would translate for them (it asked nobody until 2026-12-05)
+            Supplier<Researcher.Drive> driveWas = Translate.DRIVE;
+            AtomicBoolean asked = new AtomicBoolean();
+            Translate.DRIVE = () -> { asked.set(true); throw new IllegalStateException("the model is not to be asked for a caller who may not read"); };
+            try {
+                String inFrench = "{\"subject\":\"Sendai\",\"in\":\"fr\"}";
+                HttpResponse<String> refused = http(c, base + "/v1/dossier", gone, inFrench);
+                assertEquals(403, refused.statusCode(), refused.body());
+                String tool = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"library_dossier\",\"arguments\":{\"subject\":\"Sendai\",\"in\":\"fr\"}}}";
+                assertTrue(http(c, base + "/rpc", gone, tool).body().contains("forbidden"), "over MCP too");
+                assertFalse(asked.get(), "and the model was not asked");
+            } finally { Translate.DRIVE = driveWas; }
         } finally { d.stop(); }
     }
 

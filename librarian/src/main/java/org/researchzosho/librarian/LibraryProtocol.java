@@ -111,8 +111,21 @@ public final class LibraryProtocol {
      * question that names a subject or facet → that shelf; anything else → the floored hybrid
      * search. {@code routed} says which.
      */
-    public ObjectNode ask(JsonNode args) throws IOException {
-        ObjectNode r = askUncapped(args);
+    public ObjectNode ask(JsonNode args) throws IOException { return ask(args, true); }
+
+    /**
+     * library_ask as the agents' address offers it (2026-12-05): the same answer, read only. A question the shelves hold nothing on is not
+     * filed on the open questions, and no other library is asked; the answer says holds_nothing as before, and has no filed_as_demand.
+     */
+    public ObjectNode askReading(JsonNode args) throws IOException {
+        ObjectNode a = args != null && args.isObject() ? ((ObjectNode) args).deepCopy() : M.createObjectNode();
+        a.put("peers", "none");
+        return ask(a, false);
+    }
+
+    /** {@code files}: a question the shelves hold nothing on is filed as demand, and the default group of other libraries asked. */
+    private ObjectNode ask(JsonNode args, boolean files) throws IOException {
+        ObjectNode r = askUncapped(args, files);
         // a caller with a small window asks for at most max_chars of entry text; each entry gets an even share, cut with a word that says so
         int max = args.path("max_chars").asInt(0);
         if (max < 0) throw ProtocolError.invalidArgs("max_chars must be zero or a positive number.");
@@ -131,7 +144,7 @@ public final class LibraryProtocol {
         return r;
     }
 
-    private ObjectNode askUncapped(JsonNode args) throws IOException {
+    private ObjectNode askUncapped(JsonNode args, boolean files) throws IOException {
         Patrons.Patron patron = Patrons.Patron.from(args);
         Patrons.check(store, patron, Patrons.Level.read);
         String question = reqStr(args, "question");
@@ -196,7 +209,7 @@ public final class LibraryProtocol {
         }
         r.put("holds_nothing", entries.isEmpty() && !route.kind().equals("changes"));
         Heat.used(store, ids(entries));
-        if (entries.isEmpty() && route.kind().equals("search")) {
+        if (files && entries.isEmpty() && route.kind().equals("search")) {
             // DEMAND: an unanswered QUESTION is what to acquire next — file it (deduplicated) for the explorer.
             // An id, a URL or a changes query that finds nothing is not demand.
             boolean filed = Frontier.demand(store, question, patron.writer());
@@ -1091,8 +1104,19 @@ public final class LibraryProtocol {
         } else {
             String ref = args.path("reference").asText("").strip();
             if (ref.isEmpty()) return null;
-            got = Images.bytesOf(store, ref, paths);
-            Images.Shelved held = ref.matches("(?i)^https?://.+") ? null : Images.byHash(store, Images.sha256(got.bytes()));
+            Images.Shelved held;
+            if (ref.matches("(?i)^https?://.+")) { got = Images.bytesOf(store, ref, paths); held = null; }
+            else {
+                // a kept picture handed out as the reference: read, stamped and returned under the removals' lock (2026-12-06)
+                Images.Fetched[] read = new Images.Fetched[1];
+                held = Removal.withoutARemoval(store, () -> {
+                    read[0] = Images.bytesOf(store, ref, paths);
+                    Images.Shelved h = Images.byHash(store, Images.sha256(read[0].bytes()));
+                    if (h != null) PictureStamps.stamp(store, h.id());
+                    return h;
+                });
+                got = read[0];
+            }
             if (held != null) kept = new Images.Kept(held.raw(), held.id(), held.file(), held.url(), held.cited(null));
             else if (keep && !ref.matches("(?i)^https?://.+")) kept = Images.keepGiven(store, got.bytes(), got.contentType(), name.isEmpty() ? ref.replaceAll("^.*[\\\\/]", "") : name, "", args.path("collection").asText(""));
         }
@@ -1346,33 +1370,81 @@ public final class LibraryProtocol {
     public ObjectNode repo(JsonNode args) throws IOException { Hosted.call(store, "repo"); ObjectNode a = args.deepCopy(); if (!a.hasNonNull("kind")) a.put("kind", "repo"); return survey(a); }
 
     /**
-     * library_remove: a report or a claim out of the library for good. id is an investigation (I-…) or a claim
-     * (F-…); what=all (default) takes a report and the claims that are its alone, what=report the report only,
-     * what=claims its claims only. dry=true returns the plan and removes nothing. A claim another report cites
-     * stays and is named. What the run fetched from the web stays on the shelves. Retiring is the gentler thing.
+     * library_remove: a report, a claim or a kept picture out of the library for good. id is an investigation (I-…),
+     * a claim (F-…) or a kept picture; what=all (default) takes a report and the claims that are its alone, what=report
+     * the report only, what=claims its claims only. dry=true returns the plan and removes nothing. A claim another
+     * report cites stays and is named; so does a picture the library still shows. What the run fetched from the web
+     * stays on the shelves. Retiring is the gentler thing.
      */
     public ObjectNode remove(JsonNode args) throws IOException {
         Patrons.Patron patron = Patrons.Patron.from(args);
         Patrons.check(store, patron, Patrons.Level.write);
         String id = args.path("id").asText("").strip();
-        if (id.isEmpty()) throw ProtocolError.invalidArgs("Give the id of a report (I-…) or a claim (F-…) to delete.");
+        if (id.isEmpty()) throw ProtocolError.invalidArgs("Give the id of a report (I-…), a claim (F-…) or a kept picture to delete.");
         Removal.What what;
         try { what = Removal.What.valueOf(args.path("what").asText("all").strip().toLowerCase(Locale.ROOT)); } catch (IllegalArgumentException e) { throw ProtocolError.invalidArgs("what must be all, report or claims."); }
         boolean dry = args.path("dry").asBoolean(false);
         Removal.Plan plan;
-        try { plan = Removal.plan(store, id, what); } catch (IOException e) { throw ProtocolError.notFound("No entry has the id " + id + "."); }
+        try { plan = Removal.plan(store, id, what); }
+        catch (Removal.NotRemovable e) { throw ProtocolError.invalidArgs(e.getMessage()); }
+        catch (Removal.NoEntry e) { throw ProtocolError.notFound("No entry has the id " + Removal.printable(id) + "."); }
+        catch (Removal.Unreadable e) { throw ProtocolError.unavailable(e.getMessage()); }   // the sentence says what could not be read; nothing was deleted
+        catch (IOException e) { throw ProtocolError.unavailable("What the removal of " + Removal.printable(id) + " needs could not be read (" + Removal.reason(e) + "). Nothing was deleted."); }
         ObjectNode r = envelope();
         r.put("id", plan.id()); r.put("kind", plan.kind()); r.put("title", plan.title()); r.put("what", plan.what().name()); r.put("dry", dry);
         r.put("report_goes", plan.reportGoes());
         ArrayNode go = r.putArray("claims_go"); for (int i = 0; i < plan.claimsGo().size(); i++) go.addObject().put("id", plan.claimsGo().get(i)).put("title", plan.titles().get(i));
         ArrayNode stayOut = r.putArray("claims_stay"); plan.claimsStay().forEach(stayOut::add);
         r.put("plan", Removal.describe(plan));
+        if (plan.picture() != null) return removePicture(r, plan, dry, patron);
         int stay = plan.claimsStay().size();
         if (dry) { r.put("summary", "Preview: " + plan.count() + (plan.count() == 1 ? " entry" : " entries") + " would be deleted." + (stay == 0 ? "" : " " + stay + (stay == 1 ? " claim would be kept because another report cites it." : " claims would be kept because another report cites them.")) + " Nothing was deleted."); r.put("next", "Run the same call with dry=false to delete them."); return r; }
         Removal.Done done = Removal.apply(store, plan, patron.writer());
         ArrayNode removed = r.putArray("removed"); done.removed().forEach(removed::add);
         r.put("summary", "Deleted " + done.removed().size() + (done.removed().size() == 1 ? " entry." : " entries.") + (stay == 0 ? "" : " " + stay + (stay == 1 ? " claim was kept because another report cites it." : " claims were kept because another report cites them.")) + " This is recorded in the change log.");
         r.put("next", "This cannot be undone. library_changes lists what was deleted.");
+        return r;
+    }
+
+    /**
+     * library_remove for a kept picture: deleted whole when nothing shows it and the library is sure, else replaced, its address showing
+     * the "Image removed" tile, its entry a note of the removal ({@link Removal}): the index row first, then the file, the entry last.
+     * {@code replaced} says which of the two, in the plan and after the act; {@code finished} is in every reply: false only when a part
+     * was not done, or nothing was (the search index busy, another removal running), and the same call then finishes it.
+     */
+    private ObjectNode removePicture(ObjectNode r, Removal.Plan plan, boolean dry, Patrons.Patron patron) {
+        Removal.KeptPicture k = plan.picture();
+        ObjectNode pic = r.putObject("picture");
+        pic.put("file", k.file()); pic.put("file_there", k.fileThere()); pic.put("file_goes", k.fileGoes());
+        ArrayNode shared = pic.putArray("shared_with"); k.sharedWith().forEach(shared::add);
+        ArrayNode shown = pic.putArray("shown_in"); for (Removal.Shown s : k.shownIn()) shown.addObject().put("kind", s.kind()).put("id", s.id());
+        ArrayNode unread = pic.putArray("unreadable"); for (Removal.Shown s : k.unreadable()) unread.addObject().put("kind", s.kind()).put("id", s.id()).put("why", s.why());
+        pic.put("kept_a_moment_ago", k.fresh());
+        pic.put("collection_only", k.collectionOnly());   // a picture only collections hold, named by its gallery address: no entry, always replaced
+        ArrayNode cols = pic.putArray("collections"); k.collections().forEach(cols::add);
+        ArrayNode lists = pic.putArray("lists_rewritten"); for (Removal.Shown s : k.lists()) lists.addObject().put("kind", s.kind()).put("id", s.id());
+        ArrayNode remains = pic.putArray("remains"); k.remains().forEach(remains::add);   // what the removal cannot take away, one sentence each
+        if (dry) {
+            r.put("replaced", !k.clean()); r.put("finished", true);
+            String fileSaid = !k.sharedWith().isEmpty() ? "its file stays, since another entry uses it" : !k.fileThere() ? "its file is not there any more" : "";
+            r.put("summary", k.collectionOnly()
+                    ? "Preview: the picture " + plan.id() + (k.collections().isEmpty() ? "" : ", which only " + (k.collections().size() == 1 ? "the collection " : "the collections ") + String.join(", ", k.collections()) + (k.collections().size() == 1 ? " holds," : " hold,"))
+                      + " would be replaced by an \"Image removed\" picture and its bytes remembered as removed. Nothing was done."
+                    : k.clean()
+                    ? "Preview: the kept picture " + plan.id() + " would be deleted" + (k.fileGoes() ? ", with its file." : "; " + fileSaid + ".") + " Nothing was done."
+                    : "Preview: the kept picture " + plan.id() + " would be replaced by an \"Image removed\" picture, its address kept: " + Removal.whyReplaced(k) + ". Nothing was done.");
+            r.put("next", "Run the same call with dry=false to remove it.");
+            return r;
+        }
+        Removal.Done done = Removal.applyPicture(store, plan, patron.writer());
+        ArrayNode removed = r.putArray("removed"); done.removed().forEach(removed::add);
+        ArrayNode notRemoved = r.putArray("not_removed"); done.notDone().forEach(notRemoved::add);
+        r.put("replaced", done.replaced());
+        r.put("finished", done.finished());
+        if (!done.indexWords().isEmpty()) r.put("index_words", done.indexWords());   // gone, or being_rewritten: written out of the index's files in the background
+        if (done.stop() != Removal.Stop.none) r.put("stopped", done.stop().name());
+        r.put("summary", Removal.summary(plan, done));
+        r.put("next", Removal.next(done));
         return r;
     }
 
@@ -2171,7 +2243,8 @@ public final class LibraryProtocol {
         if (!why.isEmpty()) throw ProtocolError.invalidArgs(why);
         Settings.set(s, value);
         r.put("key", s.key()); r.put("name", s.shortName()); r.put("set", !value.isBlank()); r.put("value", Settings.shown(s, value));
-        r.put("note", value.isBlank() ? s.shortName() + " is unset." : s.shortName() + " is set." + (s.key().equals("RESEARCHZOSHO_JOB_WORKERS") ? " It takes effect at the service's next restart." : ""));
+        r.put("note", value.isBlank() ? s.shortName() + " is unset." : s.shortName() + " is set." + (s.key().equals("RESEARCHZOSHO_JOB_WORKERS") ? " It takes effect at the service's next restart." : "")
+                + (s.key().equals(AgentTools.SETTING) && !value.isBlank() && !AgentTools.saidOf(s.shortName(), value).isEmpty() ? " " + AgentTools.saidOf(s.shortName(), value) : ""));   // a name that is no tool, said (2026-12-05)
         return r;
     }
 
@@ -2622,6 +2695,9 @@ public final class LibraryProtocol {
         String op = args.path("op").asText("read").toLowerCase(Locale.ROOT);
         ObjectNode r = envelope();
         if (op.equals("read") && !args.path("in").asText("").isBlank()) {   // the dossier read in another language: kept when current, else translated now by the library's model
+            // for those who may read, as the dossier itself is: until 2026-12-05 this branch asked nobody, and a caller the library refuses
+            // was given a dossier in translation, on the library's model
+            Patrons.check(store, patron, Patrons.Level.read);
             Translate.Translated t = Translate.dossierIn(store, reqStr(args, "subject"), args.path("in").asText(), Translate.DRIVE.get());
             r.put("subject", t.subject()); r.put("language", t.lang()); r.put("markdown", t.markdown()); r.put("fresh", t.fresh()); r.put("summary", t.summary());
             return r;
@@ -3887,6 +3963,9 @@ public final class LibraryProtocol {
             a.put("delta_of", deltaOf);
             if (title.isEmpty()) a.put("title", Acquisitions.compress("What is new since " + deltaOf + ": " + question, 160));
         }
+        // filed as an MCP task (2026-12-05): the run keeps its task's own part, made with the secure random source, from the moment it is filed
+        String taskPart = RunTasks.filingPart();
+        if (taskPart != null) a.put(RunTasks.PART, taskPart);
         // a program's same ask filed again while the first still waits or runs — a retry after a timeout, or a program that lost the id —
         // is that run. A person asking again at the terminal or on the page means it: that is a new run, asked its questions again
         if (offer == null && Way.PROGRAM.where().equals(way.where())) {
@@ -3974,9 +4053,14 @@ public final class LibraryProtocol {
      */
     public ObjectNode quick(JsonNode args) throws IOException {
         Patrons.Patron patron = Patrons.Patron.from(args);
-        Patrons.check(store, patron, Patrons.Level.write);
-        return quick(args, patron, (e, question, limits) -> QuickAnswer.live(store, question, e, limits));
+        if (!Vouching.freeFor("library_quick")) Patrons.check(store, patron, Patrons.Level.write);   // a caller with no account: its statement gave it this tool (0.8.7)
+        QuickAnswer.PartsFor given = QUICK_PARTS;
+        return quick(args, patron, given != null ? given : (e, question, limits) -> QuickAnswer.live(store, question, e, limits));
     }
+
+    /** The parts of library_quick and library_verify called through the protocol; tests set these, and null means the library's own. */
+    static volatile QuickAnswer.PartsFor QUICK_PARTS;
+    static volatile Verify.PartsFor VERIFY_PARTS;
 
     /**
      * library_verify: a draft the caller wrote, checked against the pages it cites, statement by statement, by the report check's discipline
@@ -3985,8 +4069,9 @@ public final class LibraryProtocol {
      */
     public ObjectNode verify(JsonNode args) throws IOException {
         Patrons.Patron patron = Patrons.Patron.from(args);
-        Patrons.check(store, patron, Patrons.Level.write);
-        return verify(args, patron, (e, limits) -> Verify.live(store, e, limits));
+        if (!Vouching.freeFor("library_verify")) Patrons.check(store, patron, Patrons.Level.write);   // a caller with no account: its statement gave it this tool (0.8.7)
+        Verify.PartsFor given = VERIFY_PARTS;
+        return verify(args, patron, given != null ? given : (e, limits) -> Verify.live(store, e, limits));
     }
 
     /** library_verify with the parts given (a test's stand-ins). */
@@ -4003,7 +4088,8 @@ public final class LibraryProtocol {
         ObjectNode q = QuickAnswer.call(store, args, patron, parts, e -> QuickAnswer.Limits.configured(QuickAnswer.DEFAULT_SOURCES, CiteCheck.hosted(e.drive())));
         ObjectNode r = envelope();
         r.setAll(q);
-        store.circulate("quick-answer", patron.label() + " :: " + Acquisitions.compress(q.path("question").asText(), 120));
+        // a caller with no account leaves nothing of its question in the shared library's log (0.8.7): who, and nothing of what
+        store.circulate("quick-answer", Vouching.free() != null ? patron.label() : patron.label() + " :: " + Acquisitions.compress(q.path("question").asText(), 120));
         return r;
     }
 
@@ -4300,14 +4386,19 @@ public final class LibraryProtocol {
         r.put("version", Version.string());
         counts.put("subject", (int) Related.counts(store).size());
         r.put("last_updated", lastUpdated());
+        String unfinished = IndexRewrites.unfinishedSaid(store);   // a removal of a kept picture begun and not finished, its program gone, and how it is finished (2026-12-07)
+        if (!unfinished.isEmpty()) r.put("removals_unfinished", unfinished);
         // on | asleep | stopped | starting | not answering | off | not looked at yet — a silent words-only library is the failure this names. Said from the last look, which
         // is made off the request (at start, then once a minute): the status made it itself and waited five to ten seconds with the server down
         SearchByMeaning.Standing meaning = SearchByMeaning.standing();
         r.put("search_by_meaning", meaning.state());
         if (meaning.lookedAt() != null) r.put("search_by_meaning_looked_at", meaning.lookedAt().toString());
         ModelsAwake.Rest rest = meaning.rest();   // asleep since, or the start that failed and why: a sleeping server is not a broken one
-        if (rest != null && (rest.asleep() || rest.failed())) r.put("search_by_meaning_since", Instant.ofEpochMilli(rest.at()).toString());
-        if (rest != null && rest.asleep() && meaning.state().equals(SearchByMeaning.ASLEEP)) r.put("search_by_meaning_idle_minutes", rest.minutes());
+        if (rest != null && (rest.asleep() || rest.failed()) && rest.at() > 0) r.put("search_by_meaning_since", Instant.ofEpochMilli(rest.at()).toString());   // a model server does not say when it stopped one
+        if (rest != null && rest.asleep() && meaning.state().equals(SearchByMeaning.ASLEEP)) {
+            if (ModelsAwake.Rest.LIBRARY.equals(rest.by()) || rest.minutes() > 0) r.put("search_by_meaning_idle_minutes", rest.minutes());   // another machine's idle time only when it or its install says it
+            r.put("search_by_meaning_stopped_by", rest.by());   // the library, the model server that runs it on demand, or the helpers machine that serves it (2026-12-04)
+        }
         if (rest != null && rest.failed() && meaning.state().equals("not answering")) r.put("search_by_meaning_why", rest.why());
         // the search index's reports (0.8.5): by question and section, how many still of an older form, how many wait for their sections' vectors
         IndexUpkeep.Standing ix = IndexUpkeep.standing(store);

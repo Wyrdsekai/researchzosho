@@ -389,7 +389,12 @@ public final class Help {
                 case "off" -> c.t("Search by meaning is off.");
                 case "not answering" -> st.has("search_by_meaning_why") ? c.t("Search by meaning is not answering: the library started its server at {0} for a search and it did not come up ({1}).", ModelsAwake.HH_MM.format(Instant.parse(st.path("search_by_meaning_since").asText())), st.path("search_by_meaning_why").asText()) : c.t("Search by meaning is not answering.");
                 case SearchByMeaning.NOT_YET -> c.t("Whether search by meaning answers is not known yet: the library asks when it starts and once a minute after that.");
-                case SearchByMeaning.ASLEEP -> c.t("Search by meaning is asleep: the library stopped its server after {0} minutes without a search, and the next search starts it again.", st.path("search_by_meaning_idle_minutes").asText(String.valueOf(ModelsAwake.embedIdleMinutes())));
+                case SearchByMeaning.ASLEEP -> ModelsAwake.Rest.HELPERS.equals(st.path("search_by_meaning_stopped_by").asText())
+                        ? (st.has("search_by_meaning_idle_minutes") ? c.t("Search by meaning is asleep: the helpers machine stopped the embeddings server after {0} minutes without use, and the next search starts it again.", st.path("search_by_meaning_idle_minutes").asText())
+                            : c.t("Search by meaning is asleep: the helpers machine is not running the embeddings server now, and the next search starts it."))
+                        : !ModelsAwake.Rest.MODEL_SERVER.equals(st.path("search_by_meaning_stopped_by").asText()) ? c.t("Search by meaning is asleep: the library stopped its server after {0} minutes without a search, and the next search starts it again.", st.path("search_by_meaning_idle_minutes").asText(String.valueOf(ModelsAwake.embedIdleMinutes())))
+                        : st.has("search_by_meaning_idle_minutes") ? c.t("Search by meaning is asleep: the model server stopped the embeddings server after {0} idle minutes, and the next search starts it again.", st.path("search_by_meaning_idle_minutes").asText())
+                        : c.t("Search by meaning is asleep: the model server is not running the embeddings server now, and the next search starts it.");
                 case SearchByMeaning.STARTING -> c.t("Search by meaning is starting: the library is starting its server for a search.");
                 case SearchByMeaning.STOPPED -> c.t("Search by meaning is stopped: its server is not running, and the next search starts it.");
                 default -> "";

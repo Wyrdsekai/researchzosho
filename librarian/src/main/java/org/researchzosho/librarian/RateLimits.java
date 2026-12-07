@@ -47,7 +47,13 @@ final class RateLimits {
         CHANGES("changes", true, "20 per hour"),
         ADDRESS("address", false, "120 per minute"),
         API("api", false, "120 per minute, burst 30"),
-        PAGES("pages", false, "300 per minute");
+        PAGES("pages", false, "300 per minute"),
+        /** Free calls from one address (0.8.7): counted where a free call's use starts ({@link FreeCalls}), never by {@link #take}. */
+        FREE("free", true, "5 per day"),
+        /** Free calls from every address together. */
+        FREE_TOTAL("free_total", true, "200 per day"),
+        /** Apps registered by request from one address (2026-12-05, AppSignIn): counted when one is kept, never by {@link #take}. */
+        REGISTER("register", true, "30 per hour");
 
         final String word, standard;
         final boolean stored;
@@ -110,6 +116,8 @@ final class RateLimits {
             case CHANGES -> Pages.t("Too many changes to this account's password and keys. Try again in {0}.", in);
             case ADDRESS -> Pages.t("Too many requests from this address. Try again in {0}.", in);
             case API, PAGES -> Pages.t("Too many requests from this account. Try again in {0}.", in);
+            case FREE, FREE_TOTAL -> Pages.t("Too many requests from this address. Try again in {0}.", in);   // never asked: a free call is told FreeCalls' sentences
+            case REGISTER -> Pages.t("Too many new apps from this address. Try again in {0}.", in);   // registered by asking, or a description fetched (2026-12-05)
         };
     }
 
@@ -229,7 +237,7 @@ final class RateLimits {
     }
 
     /** The longest window of the limits the store counts, and a day at least: older counts hold nothing back. */
-    private static long longest() {
+    static long longest() {
         long w = 86_400_000L;
         for (Limit l : Limit.values()) if (l.stored) { Rule r = rule(l); if (r != null) w = Math.max(w, r.periodMs()); }
         return w;

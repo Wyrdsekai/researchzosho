@@ -355,8 +355,13 @@ once a minute after that, so it answers at once even when the server is down. An
 is stopped after its idle minutes without a search (five unless set) and started again by the next one (that search goes by words); the status says
 `asleep` then, not `not answering`; `stopped` when its container is not running and nothing says why (an upgrade from before
 0.8.4, a restart of the machine, a stop by hand), and the next search starts it too; a start that failed says so, with what the
-server said last. After starting one, run `researchzosho rebuild` to index the
-library with it. The nightly housekeeping would do that the next night.
+server said last. An embeddings server that `researchzosho model install` put beside the model is started by the model server
+when it is asked for and stopped after its idle minutes; the status says `asleep` then too, and the next search has the library
+start it and wait for it in the background, so the model server keeps it (that search goes by words). An embeddings server that
+a helpers machine serves (`researchzosho helpers serve`) is stopped there after its idle minutes and started again by the next
+search, which waits up to a minute for it; the status says `asleep` then too, as that machine says it. The library's looks at it, and at the
+other helpers there, do not count as a use and start nothing. After starting one, run
+`researchzosho rebuild` to index the library with it. The nightly housekeeping would do that the next night.
 
 When the embeddings server's address changes, `researchzosho refresh` asks the new one for one sentence's vector and
 compares it with the one kept beside the index. The same vectors mean the same model, and the index is kept. Another
@@ -623,7 +628,7 @@ more.
 A quick answer takes at most 90 seconds on a model of your own and 50 on a hosted one (OpenRouter,
 Anthropic, OpenAI, Bedrock and the like). When that time runs out, it answers with the statements it
 has checked. `--seconds 120` gives one answer up to 120 seconds (5 to 300), and
-`researchzosho settings set quick.seconds 120` changes the limit for every answer. `--model <name>`
+`researchzosho settings set quick.seconds 120` changes the limit for every answer (5 to 300 too). `--model <name>`
 runs it on a named model, as `research ask` does. `--json` prints the whole result, as a program gets
 it from `library_quick`, with how long each step took and the tokens the model read and wrote.
 Connected to a library on another computer (`researchzosho connect`), `quick` asks that library.
@@ -631,6 +636,17 @@ When the time runs out, the last line gives the command again with twice the sec
 
 Each quick answer adds one line to the spending ledger, and `researchzosho spend` lists quick
 answers as a use of their own.
+
+Ctrl-C stops a quick answer or a draft check at the terminal, and the stop button beside the waiting
+line stops one in the chat on the web and on the phone page. Nothing more is searched, read or asked
+of the model, and what it spent by then is on the ledger. A program that asks for one over HTTP, or
+over MCP at the library's web address, stops it by closing the connection: while the call works, the
+library sends a space every two seconds ahead of the answer, and once a space can no longer be sent
+it stops the call the same way, a few seconds after the program gave up. Ctrl-C at a terminal
+connected to a library on another computer stops the call there in the same way. One asked over MCP
+through a local pipe (`researchzosho mcp` on the library's own computer) stops when the program sends
+the cancel message MCP gives for it. A program that asks over MCP with a progress token is told each
+stage of the call as it begins (searching, reading, checking the pages, writing, checking each statement).
 
 In the chat, on the web, on the phone page and in `researchzosho chat`, tick Quick answer beside
 Send, or start the line with `/quick` or `quick:`. Each statement of the answer is marked ✓, and a
@@ -659,7 +675,7 @@ takes a draft into the library.
 
 A check takes at most 90 seconds on a model of your own and 50 on a hosted one. `--seconds 120` gives
 one check up to 120 seconds (5 to 300), and `researchzosho settings set verify.seconds 120` changes
-the limit for every check. It reads at most 12 pages and checks at most 40 statements at a time. `--model <name>`
+the limit for every check (5 to 300 too). It reads at most 12 pages and checks at most 40 statements at a time. `--model <name>`
 runs it on a named model. Each check adds one line to the spending ledger, and `researchzosho spend`
 lists draft checks as a use of their own. Connected to a library on another computer, `verify` asks
 that library, and the draft is sent to it.
@@ -1279,6 +1295,8 @@ researchzosho remove I-0007-recommend-five-science-fiction                 # the
 researchzosho remove I-0007-recommend-five-science-fiction --report-only   # the report; the claims stay
 researchzosho remove I-0007-recommend-five-science-fiction --claims-only   # the claims; the report stays
 researchzosho remove F-0081-the-fifth-season-jemisin                       # one claim
+researchzosho remove 2026-11-08-3f2a9c1e7b40.md                            # one kept picture, by its id as the shelves show it
+researchzosho remove /images/collections/J-0002/9c41d07be2a35f18.jpg       # a picture of a collection, by its gallery address
 ```
 
 Rules:
@@ -1286,6 +1304,39 @@ Rules:
 - A claim that another report also lists or cites is not removed. The plan names it.
 - `--claims-only` also drops the removed ids from the report's list of claims.
 - Pages fetched from the web during the run are not removed. Other claims may cite them.
+- A kept picture that nothing shows is deleted: its entry, its row in the search index, and its file unless another entry uses it.
+- A kept picture that something still shows is replaced instead: a report or a claim that cites it, a conversation with it under
+  a reply, a document on the shelves, a picture collection that holds it, a run that is still going (or may be: a job left in the
+  list while the library's service is down), a file or folder of the library that cannot be read, or a picture kept or used less
+  than a minute ago. Its address then shows an "Image removed" picture, in the same format, wherever it is shown; its entry
+  becomes a short note of the removal, without the picture's title or address; the search finds it no more and the Pictures
+  page lists it no more. The library does not keep or collect that picture again: a run or a collection that meets it passes it
+  over. The plan says which of the two will happen, and why (a conversation by its id and the day it began, a reader's with its
+  folder).
+- What a removal takes away, what it replaces, and what it cannot reach. It takes away the entry (or makes it a note), the row
+  and its words in the search index and its files, and the picture's title and address from the conversations' lists of pictures
+  found. It
+  replaces the picture's file and every collection's small copy of it with the "Image removed" picture, and a collection's row
+  for it keeps its place in the gallery without its title, address, page or judgment. A picture that only collections hold is
+  removed by its address in the gallery, `/images/collections/<job>/<file>`: it is always replaced, and its bytes are remembered
+  as removed. It cannot reach the nightly backups made before it, which keep the picture until they are replaced, a week later;
+  the text of the reports and claims that showed it, which still name its title and address until you edit or remove them; and
+  the runs' traces, which go as newer runs are traced. The plan and the summary name each of these that holds it.
+- A picture's row in the search index goes first, at once: no search finds it from then on. If another program is writing the
+  index (a rebuild takes minutes), the command waits five seconds, does nothing, and says to run it again later. Two removals run
+  one after the other; one that waits five seconds for another does nothing and says so.
+- Its words also leave the index's own files. On a small part of the index that is done in the same call. On a large one it takes
+  a minute or more, so it is done afterwards, in the background, one removal at a time, and the summary says so. A record of it is
+  kept in `catalog/index-rewrites` until it is done; if the library's service or the command stops first, the service finishes it
+  when it next starts, or the next removal does. If the command stops before the removal itself is done, the picture is not shown
+  or kept meanwhile, `researchzosho status` says so, and the next command that writes to the library, the service's next start, or
+  `remove` of it again finishes it, as a replacement. The command line waits for it, ten minutes at most, and says when it is done; Ctrl-C leaves
+  it to the service. Searches answer as usual meanwhile, and other writes to the index of the same program go through at once.
+  Writers that open their own index writer (a run's report row, the vectors, the articles, any other program) wait while a rewrite
+  runs, up to a minute or two on a large library, and none of them fails. A removal made while another program writes a removed
+  picture's words out of the index does not wait for it: it does nothing and says to run it again in a minute or two.
+- If a picture's removal stops part-way, for example because a folder may not be changed, the command says what was not done.
+  Run the same command again once that is put right; it finishes the rest.
 - The command prints the plan and asks `y/N`. `--yes` skips the question.
 - Each removal is written to the changes log, so anyone who cited the id can see it is gone.
 - There is no undo.
@@ -2297,7 +2348,7 @@ over the candidates of a word search) is the seam behind it.
 **Exports.** A report's PDF and Word file embed a kept picture where the report shows it, scaled to the column, with
 its caption under it: the picture's words and the page it came from. A picture the library does not hold, or one the
 writer cannot read (WebP), is left as that caption in its place. The Markdown export keeps the picture lines as they
-are.
+are. Each picture goes in at the size it is kept, so a report with many large pictures makes a large file.
 
 **Pictures in the documents you read in.** When you add an EPUB, a PDF or a Word file (the Add page, the chat, the
 command line, `library_add`, a registered folder), its pictures are kept too: each under `catalog/images/` with an
@@ -2347,9 +2398,11 @@ person|place|object] [--concept "<aspect>"] [--count N] [--keep]`, and `research
 likeness or on a label naming them, that picture becomes the reference for the rest of the search and for the run's
 later searches for the same person: the candidates after it are judged beside it, for the same person, and the log says
 so ("6 judged against "Valerios Stais" (4 of them beside the picture kept as …)"); the reference line of such a picture
-reads judged "the same person (…) as the picture kept as <id>". A picture already on the shelves whose own entry says
-it shows a thing or a place (the mechanism's fragments, kept for "Antikythera") is left out of such a pass without a
-call, and the trace says so (`skipped`). A worker's `image_judge` takes an optional `reference`, a kept picture's
+reads judged "the same person (…) as the picture kept as <id>". Which names are people is the run's model's to say, when
+it chooses the names to look for, and the log marks them ("looked for: Valerios Stais (a person) and Antikythera"); a
+place, a product or anything else is judged picture by picture, each on its own. A picture already on the shelves
+whose own entry says it shows a thing or a place (the mechanism's fragments, kept for "Antikythera") is left out of
+such a pass without a call, and the trace says so (`skipped`). A worker's `image_judge` takes an optional `reference`, a kept picture's
 entry, for the same. A likeness helper of its own (an image embedding ranking the candidates of a word
 search) can come later behind the same seam; the judging is the seeing model's own for now.
 
@@ -2403,15 +2456,11 @@ standing in. Without the helper everything works as before and the reply says "n
 model's reading alone". facenet-pytorch was not taken: its code is MIT but its weights
 were trained on VGGFace2, a dataset licensed for non-commercial research.
 
-**In the chat.** When your words ask about a thing a picture can show — a mechanism, a place, an object, a person by
-name, a process with a known diagram, read by the same rules as a report's sub-questions — the library, once the
-model's reply is written, asks for one picture of that thing: the shelves first, then the web, judged under the
-shows-rule in your words' connection, and places it under the reply with its line and a sentence that says why it is
-there ("Picture: Antikythera mechanism gear train, judged "a diagram of the gear train": yes — … (kept as …)"). At
-most one a reply; none when the reply carries a picture already, when your words asked for pictures (that is the
-pictures turn above), when the turn started or offered a research run, or when a question is about the models or a
-translation. The reply's own words are untouched; one search and at most six judge calls. Japanese questions are read
-too ("ピンとスロット機構の仕組みは？" asks for ピンとスロット機構の図).
+**In the chat.** Once a reply is saved and in front of you, the chat's model is asked in one more short call whether you
+would want to see something beside it, a map, a diagram, a portrait or a photograph of something your own words name,
+and most replies get none. When it names one, the library looks for it (the shelves first, then the web, one search and
+at most six judge calls) and adds it under the reply with a line that says why it is there; nothing is asked when the
+reply carries a picture already, when your words asked for pictures, or when the turn started or offered a research run.
 
 **What comes next.** Pictures inside a report's own question (a picture sent with a research ask), and the helper's
 measure calibrated for things that are not faces.
@@ -3119,8 +3168,11 @@ the next start of the library's service (on a machine that runs only the model, 
 install` given again). Then it is tried: the guard has to answer in its own form, and the model has to
 answer with the guard loaded beside it; otherwise the guard is taken out again and `model status` says why.
 Work that reads pages keeps the guard loaded while it runs, as it does the model. The library finds
-the guard on its model server by itself, and on the helpers machine, which passes `/guard` on to the model
-server there. `page_guard_drive off` turns it off. Where the model is hosted,
+the guard on its model server by itself, and on the helpers machine when that machine answers and lists it
+(it passes `/guard` on to the model server there). `page_guard_drive off` turns it off. `researchzosho
+status` says which guard screens the pages, or why none does; when a machine that could serve one does
+not answer, it says that this is not known. `model status` says what this machine's own model server has,
+and `helpers status` where the library's guard is. Where the model is hosted,
 `model install --guard` sets up the guard alone on this machine's card; a machine with no card gets none.
 On macOS and Windows the guard runs on llama.cpp's own build, as the embeddings model does. Whether the
 pinned build answers in the guard's form there has not been tried yet; where it does not, the install's
@@ -3159,7 +3211,10 @@ to `http://127.0.0.1:8211`. What runs behind the proxy depends on the machine:
   when it does not hold. `model status` says which way it is and why. `model_network` set to `open`
   chooses the earlier way; it takes effect when `model install` is given again, and so does the change
   of an install from before 0.8.1.
-- `--gpu <index>` picks a card on a Linux machine with several.
+- On macOS, on Windows, and on a Linux install set up the earlier way, the install also ends with a first
+  answer from the model. A model that gives none is a failed install: it says why, and leaves nothing set up.
+- `--gpu <index or UUID>` picks a card on a Linux machine with several. The model is sized by that card's
+  free memory.
 - `--file <gguf>` serves a model file you already have.
 - `--share` makes the proxy answer on every interface, so other machines can use this one.
 
@@ -4254,11 +4309,37 @@ Or through the service, with a token so that submissions carry a name:
 ```
 researchzosho reader allow did:key:me write "my name"
 researchzosho reader token did:key:me
-claude mcp add --transport http --scope user librarian http://127.0.0.1:4649/rpc --header "Authorization: Bearer <token>"
-gemini mcp add -s user -t http librarian http://127.0.0.1:4649/rpc -H "Authorization: Bearer <token>"
+claude mcp add --transport http --scope user librarian http://127.0.0.1:4649/mcp --header "Authorization: Bearer <token>"
+gemini mcp add -s user -t http librarian http://127.0.0.1:4649/mcp -H "Authorization: Bearer <token>"
 ```
 
-The tools are: ask, search, get, read, established, submit, research, quick, verify, sharpen, explain, job,
+`/mcp` is the address for an assistant. It shows the assistant seven tools: `library_quick` (a cited answer from the web in
+seconds), `library_verify` (a draft checked against the pages it cites), `library_research` (a research run started, its cost
+said first), `library_job` (how a run is doing and its result), `library_job_stop` (stop a run), `library_get` (a report read in
+full) and `library_ask` (what your library already holds on a question). There each tool either reads or changes something,
+never both: `library_job` only reads, and `library_ask` only reads, so a question your library holds nothing on is not added to
+its open questions from there. `/rpc` at the same address is the same server with every tool: give it to a
+program that needs them all. `researchzosho settings set mcp_agent_tools "<tools, with commas>"` changes the seven, and
+`researchzosho status` says where each address is. Every tool says in its listing what it does: whether it only reads, whether it
+can delete or replace something, whether asking again changes anything more, and whether it reaches beyond the library.
+
+**Research in the background.** An assistant whose app runs MCP tasks (Claude Code is one) is handed a research run as a task. The
+app waits for the run and gives the report to the assistant when it is done, so the assistant does not have to keep asking after it.
+While the run works, the app shows how far it has got. If the run has a question for you, such as which of several things you meant,
+the app asks you in a form. Stopping the task in the app stops the run, and what it had read stays in your library. An assistant whose
+app does not run tasks follows the run as before, with `library_job`.
+
+**The skill.** `plugins/researchzosho/skills/researchzosho/SKILL.md` tells an assistant when to use each of these tools: the
+quick answer first, the draft check before it gives you something it wrote from the web, a research run with its cost said to
+you first, and what your library already holds before it searches. An assistant whose app takes skills from the server it
+connects to (Claude Code is one) gets the skill with the connection, at `/mcp`, at `/rpc` or from `researchzosho mcp`, and needs
+nothing installed. `researchzosho settings set mcp_skill off` stops that. If you change the tools at `/mcp` so that one the skill
+names is missing, `/mcp` hands over no skill, and `researchzosho status` says so. Otherwise, install the plugin or copy the
+folder. In Claude Code, `/plugin install researchzosho --marketplace Wyrdsekai/researchzosho` installs the skill together with a library on your own
+computer (through `npx @wyrdsekai/researchzosho-mcp`). Codex and other assistants that read Agent Skills take the same folder:
+copy `skills/researchzosho` into `.agents/skills/` in a project or in your home folder, and connect the assistant as above.
+
+Over stdio and at `/rpc` the tools are: ask, search, get, read, established, submit, research, quick, verify, sharpen, explain, job,
 map, perspectives, frontier, subjects, status and changes. [LIBRARY_PROTOCOL.md](LIBRARY_PROTOCOL.md)
 describes each one. Since 0.7.0 a program also has `library_look` (a video's frames and transcript read for what you
 ask of it), `library_records` (the public records of an address), `library_board` (an employer's own careers board) and

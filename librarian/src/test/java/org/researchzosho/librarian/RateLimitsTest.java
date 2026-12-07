@@ -207,6 +207,11 @@ class RateLimitsTest {
         assertEquals(-32008, env.path("error").path("code").asInt()); assertEquals("rate_limited", env.path("error").path("data").path("code").asText());
         assertTrue(env.path("error").path("message").asText().startsWith("Too many requests from this account. Try again in "), mcp.body());
         assertTrue(env.path("error").path("data").path("retry_after").asLong() >= 1 && retryAfter(mcp) >= 1);
+        // the agents' MCP address is told it the same way (2026-12-05)
+        HttpResponse<String> agents = post(one.url(), AgentTools.PATH, program, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"library_quick\",\"arguments\":{}}}");
+        JsonNode agentsEnv = M.readTree(agents.body());
+        assertEquals(200, agents.statusCode(), agents.body()); assertEquals(8, agentsEnv.path("id").asInt());
+        assertEquals(-32008, agentsEnv.path("error").path("code").asInt(), agents.body()); assertEquals("rate_limited", agentsEnv.path("error").path("data").path("code").asText());
         System.out.println("[limits] the API, " + api.total() + " of 16 in " + api.ms() + " ms (" + api.ok()[0] + " + " + api.ok()[1] + "); a program is told " + no.statusCode() + ", Retry-After " + wait + ": " + no.body() + "\n[limits] an MCP call is told " + mcp.statusCode() + ": " + mcp.body());
 
         // ---- a browser: the pages, 10 of 16, and a refused page says so on a page of its own ----

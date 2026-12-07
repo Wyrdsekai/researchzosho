@@ -11,6 +11,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.security.PublicKey;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -28,6 +29,29 @@ public final class Vouching {
     private final Statement.Keys keys;
     /** The statement of the request this thread is serving, for the calls the library makes back to the service in the caller's name. */
     static final ThreadLocal<String> CURRENT = new ThreadLocal<>();
+
+    /**
+     * What a caller with no account may use (0.8.7): the tools its checked statement names, and where it signs in. Set at the library's
+     * door from that statement alone, for the request's own thread (never inherited by a thread the call starts), taken off where
+     * {@link #CURRENT} is; never read from a request's arguments.
+     */
+    record Free(List<String> tools, String signIn, String address, boolean listsAll) {
+        /** The same, the caller's address not said (a test's). */
+        Free(List<String> tools, String signIn) { this(tools, signIn, ""); }
+        /** The same, apps not signing in at the service: the list of tools is the free ones (2026-12-05). */
+        Free(List<String> tools, String signIn, String address) { this(tools, signIn, address, false); }
+        /** Whether the request goes on: a free tool's route, or the MCP address, whose own door holds it to these tools. */
+        boolean opens(String method, String path) { return FreeCalls.opens(tools, method, path); }
+    }
+
+    /** The request this thread serves, when it is a caller with no account's; null otherwise. */
+    static final ThreadLocal<Free> FREE = new ThreadLocal<>();
+
+    /** What the caller with no account this thread serves may use; null when the request is not such a caller's. */
+    static Free free() { return FREE.get(); }
+
+    /** Whether the request this thread serves is a caller with no account's, and may use this tool. */
+    static boolean freeFor(String tool) { Free f = FREE.get(); return f != null && f.tools().contains(tool); }
 
     /** A library under the service at this address; its keys are read from the service's own key file. */
     public Vouching(String service) { this(service, service); }
@@ -57,11 +81,16 @@ public final class Vouching {
     /** The person a checked statement vouches for. The service's own statement vouches for no person. */
     Patrons.Patron patron(LibraryStore store, Statement.Claims c) throws IOException {
         if (c.via().equals(Statement.SERVICE)) throw new IOException("The account service's own statement opens only its own calls.");
+        if (c.free()) {   // a caller with no account: noted nowhere, so no level of this library is its; the tools that keep nothing, and those alone
+            for (String t : c.tools()) if (!FreeCalls.KEEP_NOTHING.contains(t)) throw new IOException("The statement of a caller with no account names a tool that keeps something.");
+            return new Patrons.Patron(FreeCalls.DID, FreeCalls.NAME, FreeCalls.RUNTIME);
+        }
         String did = Hosted.DID + c.sub();
         boolean keeper = c.lvl().equals(Statement.KEEPER);
         Patrons.Level level = c.lvl().equals(Statement.READ) ? Patrons.Level.read : Patrons.Level.write;
         Hosted.note(store, did, new Hosted.Vouch(level, keeper, c.sub(), c.name()));
-        String runtime = c.via().equals(Statement.KEY_READ) ? Patrons.KEY_READ : c.via().equals(Statement.KEY) ? Patrons.KEY : "proxy";
+        // an assistant's app (2026-12-05) is a key here: its read-only connection reads only, as a read key does
+        String runtime = c.via().equals(Statement.KEY_READ) || c.via().equals(Statement.APP_READ) ? Patrons.KEY_READ : c.via().equals(Statement.KEY) || c.via().equals(Statement.APP) ? Patrons.KEY : "proxy";
         return new Patrons.Patron(did, c.name(), runtime);
     }
 

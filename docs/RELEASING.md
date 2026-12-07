@@ -16,8 +16,9 @@ published and builds nothing.
 | `@wyrdsekai/researchzosho-mcp@X.Y.Z` on npm | the release workflow, from `npm/` |
 | `io.github.Wyrdsekai/researchzosho` in the MCP Registry | the release workflow, from `server.json` |
 
-The version lives in `build.gradle.kts`; `npm/package.json`, `server.json` and `docker-compose.yml`
-must name the same one, and `release-build.sh` refuses to build when they do not. The workflow
+The version lives in `build.gradle.kts`; `npm/package.json`, `server.json`, `docker-compose.yml` and the
+assistants' plugin (`plugins/researchzosho/.claude-plugin/plugin.json`) must name the same one, and
+`release-build.sh` refuses to build when they do not. The workflow
 checks them against the tag again.
 
 ## Build and check

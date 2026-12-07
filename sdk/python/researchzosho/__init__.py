@@ -5,7 +5,10 @@ LibraryError with the protocol's stable code.
 """
 from __future__ import annotations
 
+import http.client
 import json
+import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -16,9 +19,16 @@ CONTRACT = "1.0"
 
 __all__ = ["Librarian", "LibraryError", "CONTRACT"]
 
+# What a quick answer or a draft check that did not end with an answer says (0.8.7)
+_STOPPED = "Stopped: the connection was closed, which stops the call at the library."
+_BROKE_OFF = "The library's answer broke off before it was complete: the call failed after it had begun. Ask again."
+_BLANK = "The library sent no answer, only blanks: the call failed after it had begun. Ask again."
+
 
 class LibraryError(Exception):
-    """A protocol error: .code is stable (not_found, forbidden, no_sources, invalid_args, unavailable, declined, confirm)."""
+    """A protocol error: .code is stable (not_found, forbidden, no_sources, invalid_args, unavailable, declined, confirm,
+    rate_limited). One code is the client's own: "stopped", a quick answer or a draft check whose stop event was set, which
+    closed its connection and so stopped the call at the library."""
 
     def __init__(self, code: str, message: str, status: int = 0, error: Optional[Dict[str, Any]] = None):
         super().__init__(message)
@@ -252,6 +262,121 @@ class Librarian:
             body["setup"] = True
         return self._post("translate", body)
 
+    # ---- the two calls an agent waits on: a quick answer and a draft check (0.8.7) ----
+
+    #: The most seconds a quick answer or a draft check may ask for: the protocol takes 5 to 300.
+    _MOST_SECONDS = 300
+    #: How much longer than such a call's own seconds the client waits for its answer: a minute. A test shortens it.
+    _beyond = 60.0
+
+    def quick(self, question: str, sources: Optional[int] = None, seconds: Optional[int] = None,
+              model: Optional[str] = None, allow: Optional[List[str]] = None, locale: Optional[str] = None,
+              stop: Optional[threading.Event] = None) -> Dict[str, Any]:
+        """A quick answer from the web, checked (library_quick): up to three searches, up to `sources` pages read
+        (1 to 8; the library's own 5 when left out), and a short answer whose every statement was read against the
+        page it cites. Nothing is kept on the shelves. Returns the library's JSON as a dict, whose shape is published
+        as a JSON Schema (schemas/library_quick.json beside LIBRARY_PROTOCOL.md): "answer" holds only the statements
+        that stood, "claims" every statement with its "check", "sources" the pages read, "deeper" the research run to
+        file when the answer is thin, and "said", when present, why nothing was answered.
+
+        model: one of the library's models by name, or "auto". allow: ["self-harm"] only when the person said yes
+        after being shown the help that the error confirm gave. locale: a language tag such as "es-MX", for that help.
+        Each argument is sent as it is given and the library refuses one out of range (LibraryError, invalid_args).
+
+        Waiting: the call answers within its own ceiling, `seconds` (5 to 300) when given, else the library's (50
+        seconds on a hosted model and 90 on any other, unless the library's keeper set another). While it works the
+        library writes a space every two seconds, so this client's own timeout is not used for it. Instead the
+        client waits at most the call's seconds and one minute more, or 300 seconds (the most a call may ask for)
+        and one minute more when seconds is left out, counted from the moment it sends the call. When that time has
+        passed it closes the connection, which stops the call at the library, and raises LibraryError with the code
+        "unavailable", status 0 and a sentence that says so.
+
+        Stopping: pass a threading.Event as `stop` and set it from any other thread: the client closes the
+        connection at once (it looks at the event ten times a second), which stops the call at the library within
+        seconds, and raises LibraryError with the code "stopped". Ctrl-C works too when the call runs on the main
+        thread: KeyboardInterrupt is raised and the connection is closed on its way out. Nothing else stops a call
+        that is under way: Future.cancel() of a thread pool's task returns False and leaves it running, and
+        cancelling an asyncio task that waits on it in a thread (asyncio.to_thread) leaves the thread waiting, until
+        the call ends, its deadline passes or its stop event is set.
+
+        Errors: a refusal is a LibraryError with the library's code, its HTTP status and its data in .error, as for
+        every call: forbidden, with error["sign_in"] where a caller with no account signs in; rate_limited (429), with
+        error["retry_after"], the seconds to wait; confirm (422), with the help to show the person. An answer that
+        breaks off after it has begun, or that holds nothing but blanks, is a call that failed in the library or on
+        the way: LibraryError "unavailable" with the status that came (200) and a sentence that says so."""
+        body: Dict[str, Any] = {"question": question}
+        if sources is not None:
+            body["sources"] = sources
+        if seconds is not None:
+            body["seconds"] = seconds
+        if model and model.strip():
+            body["model"] = model.strip()
+        if allow:
+            body["allow"] = list(allow)
+        if locale and locale.strip():
+            body["locale"] = locale.strip()
+        return self._waited("quick", body, seconds, stop)
+
+    def verify(self, text: str, sources: Optional[List[Union[str, Dict[str, Any]]]] = None,
+               seconds: Optional[int] = None, model: Optional[str] = None,
+               stop: Optional[threading.Event] = None) -> Dict[str, Any]:
+        """A draft checked against the pages it cites (library_verify): each statement read against the text of the
+        page it cites, by the same check as a quick answer's. Nothing is searched and nothing is kept on the shelves.
+        text: the draft with its citations as written ([n] numbers, a source list at its end, an address in round
+        brackets, a markdown link). sources: the addresses its [n] refer to, numbered from 1 in their order, or
+        {"n", "url"} dicts; left out, the draft's own source list. Returns the library's JSON as a dict, whose shape
+        is published as a JSON Schema (schemas/library_verify.json beside LIBRARY_PROTOCOL.md): "claims" every
+        statement with its "check" and, for a supported one, "quote", the passage of its page that shows it;
+        "sources" each page with whether it was read and why not; "said", when present, why nothing was checked.
+
+        Waiting, stopping and errors are as for quick(): the client waits at most the call's seconds and one minute
+        more (300 seconds and one minute more when seconds is left out), then closes the connection; setting `stop`
+        closes it at once; either way the library stops the check."""
+        body: Dict[str, Any] = {"text": text}
+        if sources:
+            body["sources"] = list(sources)
+        if seconds is not None:
+            body["seconds"] = seconds
+        if model and model.strip():
+            body["model"] = model.strip()
+        return self._waited("verify", body, seconds, stop)
+
+    def _waited(self, route: str, args: Dict[str, Any], seconds: Any, stop: Optional[threading.Event]) -> Dict[str, Any]:
+        """A call that answers within its own seconds after spaces the library writes while it works: waited for that
+        long and a minute more from the moment it is sent, whatever this client's timeout. At that time, and when the
+        stop event is set, its connection is shut, which the library sees at its next space and stops the call."""
+        body = dict(args)
+        body["patron"] = {"runtime": self.runtime}   # the did comes from the token, never asserted here
+        req = urllib.request.Request(f"{self.base_url}/v1/{route}", data=json.dumps(body).encode("utf-8"),
+                                     headers=self._headers(), method="POST")
+        given = seconds if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds > 0 else None
+        within = (given if given is not None else self._MOST_SECONDS) + self._beyond
+        call = _Call()
+        over = threading.Event()
+        threading.Thread(target=call.watch, args=(time.monotonic() + within, stop, over),
+                         name="researchzosho-wait", daemon=True).start()
+        try:
+            handlers = [_Plain(call)] + ([_Secure(call)] if _Secure is not None else [])
+            try:
+                with urllib.request.build_opener(*handlers).open(req, timeout=max(within, 1)) as res:
+                    status = res.status
+                    try:
+                        data = res.read()
+                    except (http.client.HTTPException, OSError, ValueError):
+                        raise call.ended(within, given, self._beyond) or LibraryError("unavailable", _BROKE_OFF, status) from None
+            except urllib.error.HTTPError as e:
+                raise call.ended(within, given, self._beyond) or _refusal(e) from None
+            except (http.client.HTTPException, OSError, ValueError):   # URLError among them: no answer came
+                raise call.ended(within, given, self._beyond) or LibraryError(
+                    "unavailable", f"The library at {self.base_url} did not answer: nothing answers there, "
+                                   f"or the connection closed before an answer came.") from None
+        finally:
+            over.set()
+        cut = call.ended(within, given, self._beyond)
+        if cut is not None:   # shut as the last bytes came: the call was stopped, whatever was read
+            raise cut
+        return _parsed(data, status)
+
     # ---- plumbing ----
 
     def _headers(self) -> Dict[str, str]:
@@ -277,12 +402,125 @@ class Librarian:
     def _send(self, req: urllib.request.Request) -> Dict[str, Any]:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as res:
-                return json.loads(res.read().decode("utf-8"))
+                return _answer(res)
         except urllib.error.HTTPError as e:
-            try:
-                err = json.loads(e.read().decode("utf-8")).get("error", {})
-            except Exception:
-                err = {}
-            raise LibraryError(err.get("code", "unavailable"), err.get("message", str(e)), e.code, err) from None
+            raise _refusal(e) from None
         except urllib.error.URLError as e:
             raise LibraryError("unavailable", f"The Librarian did not answer at {self.base_url}: {e.reason}") from None
+        except (http.client.HTTPException, OSError) as e:
+            # the connection closed, or the time limit passed, before the head of an answer came: the client's own error, as above
+            raise LibraryError("unavailable", f"The Librarian did not answer at {self.base_url}: {e or type(e).__name__}") from None
+
+
+def _refusal(e: urllib.error.HTTPError) -> LibraryError:
+    """A refusal as the library sent it: its code, its message, its status and its data."""
+    try:
+        err = json.loads(e.read().decode("utf-8")).get("error", {})
+    except Exception:
+        err = {}
+    return LibraryError(err.get("code", "unavailable"), err.get("message", str(e)), e.code, err)
+
+
+def _answer(res: http.client.HTTPResponse) -> Dict[str, Any]:
+    """An answer read whole and parsed; one that breaks off, or is no JSON, as the client's own error."""
+    try:
+        data = res.read()
+    except (http.client.HTTPException, OSError, ValueError):
+        raise LibraryError("unavailable", _BROKE_OFF, res.status) from None
+    return _parsed(data, res.status)
+
+
+def _parsed(data: bytes, status: int) -> Dict[str, Any]:
+    text = data.decode("utf-8", errors="replace")
+    if not text.strip():   # nothing, or blanks alone: a call that failed after its head went out
+        raise LibraryError("unavailable", _BLANK, status)
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise LibraryError("unavailable", "The Librarian answered with something that is not JSON.", status) from None
+
+
+class _Call:
+    """One quick answer or draft check under way: the connections it made, and why the client cut it short (its
+    deadline, its stop event). Shutting a connection's socket wakes the read that waits on it at once, and the library
+    finds the connection gone at its next space."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._socks: List[socket.socket] = []
+        self.why: Optional[str] = None
+
+    def made(self, sock: socket.socket) -> None:
+        with self._lock:
+            self._socks.append(sock)
+            cut = self.why is not None
+        if cut:
+            _shut(sock)
+
+    def cut(self, why: str) -> None:
+        with self._lock:
+            if self.why is not None:
+                return
+            self.why = why
+            socks = list(self._socks)
+        for s in socks:
+            _shut(s)
+
+    def watch(self, deadline: float, stop: Optional[threading.Event], over: threading.Event) -> None:
+        """The deadline and the stop event, watched until the call is over."""
+        while not over.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                self.cut("deadline")
+                return
+            if stop is not None and stop.is_set():
+                self.cut("stop")
+                return
+            over.wait(min(left, 0.1) if stop is not None else left)
+
+    def ended(self, within: float, given: Any, beyond: float) -> Optional[LibraryError]:
+        """The client's own error when it cut the call short; None when it did not."""
+        if self.why == "stop":
+            return LibraryError("stopped", _STOPPED, 0)
+        if self.why == "deadline":
+            said = f"the call's {given:g} seconds" if given is not None else f"the {Librarian._MOST_SECONDS} seconds a call may take at most"
+            return LibraryError("unavailable", f"No answer came within {within:g} seconds ({said} and {beyond:g} more), so the connection "
+                                               f"was closed, which stops the call at the library.", 0)
+        return None
+
+
+def _shut(sock: socket.socket) -> None:
+    try:   # the plain socket's own shutdown, under TLS too: it ends the read that waits on it without unwrapping the TLS
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    except (OSError, ValueError):
+        pass
+
+
+def _kept(cls: Any, call: _Call) -> Any:
+    """The connection class urllib would use, made to hand its socket to the call once it is connected."""
+    class Kept(cls):  # type: ignore[misc, valid-type]
+        def connect(self) -> None:
+            super().connect()
+            call.made(self.sock)
+    return Kept
+
+
+class _Plain(urllib.request.HTTPHandler):
+    def __init__(self, call: _Call) -> None:
+        super().__init__()
+        self._call = call
+
+    def do_open(self, http_class: Any, req: Any, **kw: Any) -> Any:
+        return super().do_open(_kept(http_class, self._call), req, **kw)
+
+
+if hasattr(urllib.request, "HTTPSHandler"):
+    class _Secure(urllib.request.HTTPSHandler):  # type: ignore[no-redef]
+        def __init__(self, call: _Call) -> None:
+            super().__init__()
+            self._call = call
+
+        def do_open(self, http_class: Any, req: Any, **kw: Any) -> Any:
+            return super().do_open(_kept(http_class, self._call), req, **kw)
+else:   # a Python built without ssl
+    _Secure = None  # type: ignore[assignment, misc]

@@ -14,8 +14,8 @@ bin/researchzosho help
 ```
 
 `bin/researchzosho` builds on first use and again whenever a source file changes, so there is no
-separate build step to remember. On Windows it is `bin\researchzosho.cmd`. The Python client's live
-tests need a running service: `python -m pytest sdk/python/tests`.
+separate build step to remember. On Windows it is `bin\researchzosho.cmd`. The Python client's tests
+run from its own folder: `cd sdk/python && python -m pytest tests`. Its live tests need a running service and are skipped without one.
 
 ## The one thing that must not break
 

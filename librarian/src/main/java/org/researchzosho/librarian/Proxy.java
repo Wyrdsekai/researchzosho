@@ -1,11 +1,13 @@
 package org.researchzosho.librarian;
 
+import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import org.researchzosho.Config;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
+import java.util.List;
 
 /**
  * The proxy in front of the library (0.7.0). In the cloud the main port sits behind a reverse proxy or a load balancer that ends TLS
@@ -33,6 +35,15 @@ public final class Proxy {
     }
 
     static boolean proxied(HttpExchange x) { return Boolean.TRUE.equals(x.getAttribute(PROXIED)); }
+
+    /** The headers a router adds to a request it passes on. A library's own call to its account service carries none of them. */
+    static final List<String> FORWARDING = List.of("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded", "X-Real-IP", "Via");
+
+    /** Whether a request says a router passed it on: it carries one of the headers a router adds, whatever its value. */
+    static boolean forwarded(Headers h) {
+        for (String n : FORWARDING) if (h.containsKey(n)) return true;
+        return false;
+    }
 
     /** Whether an address is in the list: addresses and networks, separated by commas or spaces. */
     static boolean trusted(InetAddress a, String list) {

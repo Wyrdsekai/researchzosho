@@ -61,6 +61,7 @@ import org.researchzosho.Version;
 import org.researchzosho.drive.Declined;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.function.Supplier;
 /**
  * The library in a browser: plain pages the daemon renders itself, no scripts, no build step. Open
@@ -75,6 +76,8 @@ final class Pages {
     static final String COOKIE = "rz_token";
     /** The address being served on this thread, so the rail can mark the page it is on; null outside a request. */
     static final ThreadLocal<String> PATH = new ThreadLocal<>();
+    /** The library this request reads: a picture drawn on a page is told as a removed one by its file ({@link #removedPicture}). */
+    static final ThreadLocal<LibraryStore> STORE = new ThreadLocal<>();
     /** The page's own address with its query, less the language switch's, for the switch's links. */
     static final ThreadLocal<String> HREF = new ThreadLocal<>();
     /** The cookie a visitor who asked to be let in carries: the request's id and claim secret, until the owner answers. */
@@ -107,6 +110,7 @@ final class Pages {
     static void handle(HttpExchange x, LibrarianDaemon d, LibraryStore store, Patrons.Patron patron, Map<String, String> q, Map<String, String> form) throws IOException {
         String path = x.getRequestURI().getPath();
         String method = x.getRequestMethod();
+        if (patron != null && FreeCalls.DID.equals(patron.did()) || Vouching.free() != null) throw ProtocolError.forbidden("A page needs an account.");   // a caller with no account gets no page: the door refused it already (0.8.7)
         // a request a page's own tag makes by itself (a picture, a script, a style, a frame's content) is answered only where the library
         // keeps such things: a page is not a picture, and a tag that names one as its source is asked nothing (0.8.1)
         if (asAPartOfAPage(x) && !(path.startsWith("/images/") || path.equals(FOUND_PATH))) { sendPlain(x, 404, "This address is a page of the library, not a file a page loads."); return; }
@@ -118,6 +122,7 @@ final class Pages {
             return;
         }
         PATH.set(path);
+        STORE.set(store);
         HERE.set(OwnPage.here(x)[0]);
         String rest = withoutLang(x.getRequestURI().getRawQuery());
         HREF.set(path + (rest.isEmpty() ? "" : "?" + rest));
@@ -400,7 +405,7 @@ final class Pages {
             }
             send(x, status, page(store, patron, "forbidden".equals(e.code) ? t("Not allowed") : "not_found".equals(e.code) ? t("Not found") : t("Something went wrong"), "<p class=\"err\">" + esc(e.getMessage()) + hint + "</p>"));
         }
-        finally { PATH.remove(); HREF.remove(); HERE.remove(); READER.remove(); Chrome.clear(); }
+        finally { PATH.remove(); STORE.remove(); HREF.remove(); HERE.remove(); READER.remove(); Chrome.clear(); }
     }
 
     /** Where the language switch's form posts: the one address that keeps a language for the browser. */
@@ -3138,19 +3143,63 @@ final class Pages {
         store.circulate("download", patron.label() + " :: exports/" + name);
     }
 
-    /** /images/&lt;file&gt;: a picture kept under catalog/images/ ({@link Images}), shown in the page rather than downloaded, to anyone who may read the library. */
+    /**
+     * /images/&lt;file&gt;: a picture kept under catalog/images/ ({@link Images}), shown in the page rather than downloaded, to anyone who
+     * may read the library; and a collection's small copy, /images/collections/&lt;job&gt;/&lt;file&gt;. The phone's /m/images/ is the same.
+     * Served with a validator made from the bytes as they are now and a rule that has the browser ask again before it shows its copy
+     * (2026-12-06): an unchanged picture answers 304 and is not sent again, and one replaced by "Image removed" is shown at once.
+     */
     static void imageFile(HttpExchange x, LibraryStore store, Patrons.Patron patron, String name) throws IOException {
         Patrons.check(store, patron, Patrons.Level.read);
         String[] in = name.startsWith("collections/") ? name.split("/", -1) : null;   // a collection's small copy: collections/<job>/<file>
         Path p = in != null ? (in.length == 3 ? Collection.file(store, in[1], in[2]) : null) : Images.kept(store, name);
         if (in != null) name = in[in.length - 1];
         if (p == null) throw ProtocolError.notFound("No picture is kept under the name " + name + ". Pictures are kept with researchzosho images find … --keep, or \"keep them\" in the chat.");
-        byte[] bytes = Files.readAllBytes(p);
-        x.getResponseHeaders().set("Content-Type", Images.contentType(name));
+        Images.removedAddress(store, p);   // a removed picture's address whose file is not a known tile is given the current one first
+        BasicFileAttributes a = Files.readAttributes(p, BasicFileAttributes.class);
+        String tag = validator(a);   // from what the file system says of the file: a 304 reads nothing of it
+        x.getResponseHeaders().set("ETag", tag);
+        x.getResponseHeaders().set("Cache-Control", "private, no-cache");
         x.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
-        x.getResponseHeaders().set("Cache-Control", "private, max-age=86400");
+        if (unchanged(x.getRequestHeaders().getFirst("If-None-Match"), tag)) { x.sendResponseHeaders(304, -1); x.close(); return; }
+        String type;
+        try (InputStream head = Files.newInputStream(p)) { type = Images.contentType(typeOf(head.readNBytes(16), name)); }   // the type the bytes are, which a removed picture's tile shares with its name
+        x.getResponseHeaders().set("Content-Type", type);
+        if ("HEAD".equals(x.getRequestMethod())) {   // as a GET, without its body: its length said, nothing read past the type
+            x.getResponseHeaders().set("Content-Length", Long.toString(a.size()));
+            x.sendResponseHeaders(200, -1);
+            x.close();
+            return;
+        }
+        byte[] bytes = Files.readAllBytes(p);
         x.sendResponseHeaders(200, bytes.length);
         try (OutputStream os = x.getResponseBody()) { os.write(bytes); }
+    }
+
+    /** A file's type by its first bytes, else by its name's extension. */
+    private static String typeOf(byte[] head, String name) { String ext = Images.extension(null, head); return ext == null ? name : "f." + ext; }
+
+    /**
+     * A served picture's validator (2026-12-06, the fifth review): its size, the moment it was last changed (to the nanosecond the file
+     * system keeps) and the file's own key where the system gives one (on Linux and macOS its device and inode, which a replacement
+     * written beside and moved over changes even within the same moment), so asking whether it changed reads none of it.
+     */
+    static String validator(BasicFileAttributes a) {
+        Object key = a.fileKey();
+        String k = key == null ? "0" : Images.sha256(key.toString().getBytes(StandardCharsets.UTF_8)).substring(0, 8);
+        return "\"" + Long.toHexString(a.size()) + "-" + Long.toHexString(a.lastModifiedTime().to(TimeUnit.NANOSECONDS)) + "-" + k + "\"";
+    }
+
+    /** Whether a request's If-None-Match names this validator: one of its list, weak or strong, or "*". */
+    static boolean unchanged(String ifNoneMatch, String tag) {
+        if (ifNoneMatch == null || ifNoneMatch.isBlank()) return false;
+        for (String t : ifNoneMatch.split(",")) {
+            String v = t.strip();
+            if (v.equals("*")) return true;
+            if (v.startsWith("W/")) v = v.substring(2);
+            if (v.equals(tag)) return true;
+        }
+        return false;
     }
 
     /**
@@ -3663,7 +3712,7 @@ final class Pages {
 
     /** A picture at reading size: the whole column wide at most, the picture itself a link that opens the whole file in a new tab, its title under it. */
     static String figure(String alt, String src) {
-        String a = esc(alt == null ? "" : alt.strip()), s = esc(src);
+        String a = esc(removedPicture(src) ? t("Image removed") : alt == null ? "" : alt.strip()), s = esc(src);
         return "<figure class=\"fig\"><a href=\"" + s + "\" target=\"_blank\" rel=\"noopener noreferrer\"><img class=\"figure\" src=\"" + (src.startsWith("/") ? s : esc(found(src))) + "\" alt=\"" + a + "\" loading=\"lazy\" referrerpolicy=\"no-referrer\"></a>"
                 + (a.isEmpty() ? "" : "<figcaption>" + a + "</figcaption>") + "</figure>";
     }
@@ -3738,6 +3787,16 @@ final class Pages {
      * itself, in the name of whoever has the page open, and any other path of the library is a page (0.8.1: a picture a model wrote
      * at /logout signed the reader out, and one at a dossier's address filed a translation).
      */
+    /**
+     * Whether a path of this library is a removed picture's address: its file holds the "Image removed" tile ({@link RemovedTile}), so a
+     * page says the words as text in its own language, where the tile's own are English (2026-12-06). False with no library at hand.
+     */
+    static boolean removedPicture(String src) {
+        LibraryStore store = STORE.get();
+        if (store == null || src == null || !src.startsWith("/images/")) return false;
+        try { return RemovedTile.is(Images.kept(store, src.substring("/images/".length()))); } catch (IOException | RuntimeException e) { return false; }
+    }
+
     static boolean keptPicturePath(String path) {
         if (path == null || !path.startsWith("/images/") || path.indexOf('?') >= 0 || path.indexOf('#') >= 0 || path.indexOf('\\') >= 0 || path.indexOf('&') >= 0) return false;
         String[] parts = path.substring("/images/".length()).split("/", -1);
@@ -3851,7 +3910,7 @@ final class Pages {
             String rep;
             // a picture of this library is drawn; one at an address on the web is a link to it, shown and never loaded: a report's, a claim's or a
             // job's text is written by a model a page could steer, and a picture's address can carry what it read (round F, the second review)
-            if (m.group(2) != null) rep = keptPicturePath(m.group(2)) ? "<img class=\"thumb\" src=\"" + m.group(2) + "\" alt=\"" + m.group(1) + "\" loading=\"lazy\" referrerpolicy=\"no-referrer\">"
+            if (m.group(2) != null) rep = keptPicturePath(m.group(2)) ? "<img class=\"thumb\" src=\"" + m.group(2) + "\" alt=\"" + (removedPicture(m.group(2)) ? esc(t("Image removed")) : m.group(1)) + "\" loading=\"lazy\" referrerpolicy=\"no-referrer\">"
                     : m.group(2).startsWith("/") || !linkable(m.group(2)) ? m.group()   // a path of the library that is no kept picture's, or an address that leads into this library: the words as written (0.8.1)
                     : "<a href=\"" + m.group(2) + "\" rel=\"noreferrer\">" + (m.group(1).isBlank() ? m.group(2) : m.group(1)) + "</a>" + leadsTo(m.group(1).isBlank() ? m.group(2) : m.group(1), m.group(2));
             else if (m.group(4) != null) rep = !linkable(m.group(4)) ? m.group()   // leads into this library, and not to something held for reading: the words as written
@@ -4062,10 +4121,22 @@ final class Pages {
         volatile boolean done, stop, streamed;
         final long since = System.currentTimeMillis();
         synchronized void add(String piece) { text.append(piece); streamed = true; }
+        /** The reply as it was saved, every line of the library's own in it: the live view shows it while the picture under it is asked for. */
+        synchronized void saved(String reply) { text.setLength(0); text.append(reply); streamed = true; }
         synchronized String text() { return text.toString(); }
     }
 
     static final Map<String, Live> LIVE = new ConcurrentHashMap<>();
+
+    /**
+     * The page's and the phone's live view of a conversation's turn ({@link #LIVE}), given the reply the moment it is saved, every line of
+     * the library's own in it: shown while the picture under it is asked for, until the turn's answer replaces it (2026-12-06).
+     */
+    static Librarian withLiveView(Librarian lib, String sessionId) {
+        Live live = LIVE.get(sessionId);
+        if (live != null && !live.done) lib.whenSaved(live::saved);
+        return lib;
+    }
 
     /** What a library brought back from its copy says of it, in the person's language. */
     static String broughtBackSaid(JsonNode back) {
@@ -4206,6 +4277,8 @@ final class Pages {
             + "var t=view.querySelector('.chat');if(t&&src.type!=='hidden'){var w=document.createElement('div');conv.classList.remove('empty');w.className='turn you echo';w.innerHTML='<div class=\"who\"></div><div class=\"say\"><p></p></div>';w.querySelector('.who').textContent='You'+(asCheck&&form.dataset.saidCheck?' \\u00b7 '+form.dataset.saidCheck:asQuick&&form.dataset.saidQuick?' \\u00b7 '+form.dataset.saidQuick:'');w.querySelector('p').textContent=words;if(file){var a=document.createElement('p');a.className='att';a.innerHTML='<b></b> ';a.appendChild(document.createTextNode('going onto the shelves'));a.querySelector('b').textContent='@'+file;w.querySelector('.say').appendChild(a)}t.appendChild(w)}"
             + "var th=document.createElement('p');th.className='thinking';th.textContent='The Librarian is thinking\\u2026 this can take a while. You can type the next thing meanwhile.';if(asCheck&&form.dataset.waitCheck)th.textContent=form.dataset.waitCheck;else if(asQuick&&form.dataset.waitQuick)th.textContent=form.dataset.waitQuick;else if(f.getAttribute('data-wait'))th.textContent=f.getAttribute('data-wait');(box()||view).appendChild(th);end();"
             + "var sid=f.querySelector('input[name=session]')?f.querySelector('input[name=session]').value:'',lv=null,lt=null;function liveOff(){if(lt)clearTimeout(lt);lt=null}"
+            // a quick answer and a draft check write nothing as they go, so their stop is beside their waiting line (2026-12-04)
+            + "if(asQuick||asCheck||f.getAttribute('data-wait')){var qs=document.createElement('button');qs.type='button';qs.className='stop';qs.textContent='stop';qs.addEventListener('click',function(){this.disabled=true;this.textContent='stopping\\u2026';fetch('/chat',{method:'POST',body:'op=stop&session='+encodeURIComponent(sid),credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'}})});th.appendChild(document.createTextNode(' '));th.appendChild(qs)}"
             + "function live(){lt=setTimeout(function(){fetch('/chat/live?session='+encodeURIComponent(sid),{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){if(!busy)return;if(j.text){if(!lv){lv=document.createElement('div');lv.className='turn lib live';lv.innerHTML='<div class=\"mark model\"><b></b></div><div class=\"say\"><p></p></div><p class=\"att\"><button type=\"button\" class=\"stop\"></button></p>';lv.querySelector('.mark b').textContent='Being written';lv.querySelector('.stop').textContent='stop';lv.querySelector('.stop').addEventListener('click',function(){this.disabled=true;this.textContent='stopping\\u2026';fetch('/chat',{method:'POST',body:'op=stop&session='+encodeURIComponent(sid),credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'}})});th.replaceWith(lv)}var ps=lv.querySelector('.say p');ps.textContent=j.text;var c=document.createElement('span');c.className='caret';ps.appendChild(c);end()}if(!j.done)live()}).catch(function(){live()})},700)}"
             + "live();"
             + "fetch('/chat',file?{method:'POST',body:fd,credentials:'same-origin'}:{method:'POST',body:fd,credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'}}).then(function(r){if(r.status===429)return r.json().then(function(j){var e=new Error('429');e.said=j&&j.error&&j.error.message;throw e});if(!r.ok)throw new Error(String(r.status));return r.text()})"
@@ -4668,7 +4741,7 @@ final class Pages {
         };
         String answer = phone ? phoneCommand(words) : ChatCommands.reply(store, patron, "web:" + s.id, words, !Librarian.stillWaiting(store, s).isEmpty(), front);
         if (answer != null) { chatReplied(s.gone() && opened[0] != null ? opened[0] : s, words, answer); return opened[0] != null ? opened[0] : s; }   // /delete of this conversation: the exchange goes into the fresh one the page goes to
-        new Librarian(store, d.chatDrive(s), patron, s).say(words, typed);
+        withLiveView(new Librarian(store, d.chatDrive(s), patron, s), s.id).say(words, typed);
         return s;
     }
 
@@ -4751,7 +4824,7 @@ final class Pages {
                     // a path of the library that is no kept picture's is left as the words it is: a browser asks for a picture's address by
                     // itself, in the name of whoever has the page open, and a page of the library is no picture (0.8.1)
                     m.appendReplacement(small, Matcher.quoteReplacement(own || shown
-                            ? "<img class=\"thumb\" src=\"" + (own ? src : esc(found(web))) + "\" alt=\"" + m.group(1) + "\" loading=\"lazy\" referrerpolicy=\"no-referrer\">"
+                            ? "<img class=\"thumb\" src=\"" + (own ? src : esc(found(web))) + "\" alt=\"" + (own && removedPicture(src) ? esc(t("Image removed")) : m.group(1)) + "\" loading=\"lazy\" referrerpolicy=\"no-referrer\">"
                             : src.startsWith("/") || !linkable(src) ? m.group()
                             : "<a href=\"" + src + "\" rel=\"noreferrer\">" + (m.group(1).isBlank() ? src : m.group(1)) + "</a>"));
                 }
@@ -5085,12 +5158,15 @@ final class Pages {
         try (OutputStream os = x.getResponseBody()) { os.write(bytes); }
     }
 
+    /** Request attribute: the page is the account service's own (its sign-in, join, account, proof and operator's pages), shown inside no other page (2026-12-05). */
+    static final String NO_FRAMES = "rz.noframes";
+
     static void send(HttpExchange x, int status, String page) throws IOException {
         String html = Hosted.shown(page);   // a hosted library shows its people no path of the service's machine
         byte[] bytes = html.getBytes(StandardCharsets.UTF_8);
         x.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
         x.getResponseHeaders().set("Cache-Control", "no-store");   // every page is the library as it is now; a browser must never show an old one (a denial kept showing after access opened, 2026-10-09)
-        x.getResponseHeaders().set("Content-Security-Policy", POLICY);
+        x.getResponseHeaders().set("Content-Security-Policy", Boolean.TRUE.equals(x.getAttribute(NO_FRAMES)) ? POLICY + "; frame-ancestors 'none'" : POLICY);
         x.sendResponseHeaders(status, bytes.length);
         try (OutputStream os = x.getResponseBody()) { os.write(bytes); }
     }

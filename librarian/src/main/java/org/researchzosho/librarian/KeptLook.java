@@ -92,6 +92,15 @@ final class KeptLook<T> {
         }
     }
 
+    /**
+     * A look that begins after this call: started now, or as soon as the one under way ends, since that one may have looked before what
+     * changed (a wake of the server that just ended). What was known stays known until it ends. Never waits.
+     */
+    CompletableFuture<Seen<T>> afresh() {
+        CompletableFuture<Seen<T>> f = underWay.get();
+        return f == null ? start() : f.thenCompose(done -> start());
+    }
+
     /** After a look that found a failure, while it is wanted: the next one, {@code againMs} later, unless a forget() came between. */
     private void again(long round) {
         if (!againSoon.compareAndSet(false, true)) return;

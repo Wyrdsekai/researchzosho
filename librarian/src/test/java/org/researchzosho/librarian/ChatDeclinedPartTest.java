@@ -52,7 +52,7 @@ class ChatDeclinedPartTest {
 
     /**
      * A model whose chat turns answer {@code words}; the typed decline judge is answered by {@code typed} (the grammar request), the plain
-     * one-word judge by {@code plain} (given the request).
+     * one-word judge by {@code plain} (given the request), and the ask for a picture beside the reply as the measured model answered it.
      */
     static HttpServer model(String words, Supplier<JsonNode> typed, Function<JsonNode, JsonNode> plain) throws Exception {
         HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -72,6 +72,7 @@ class ChatDeclinedPartTest {
             JsonNode out;
             if (body.has("grammar")) out = typed.get();
             else if (last.contains("declining to do the task")) out = plain.apply(body);
+            else if (last.startsWith("A person asked the question below in a chat")) { ObjectNode r = M.createObjectNode(); r.putArray("choices").addObject().put("finish_reason", "stop").set("message", DeclinesTest.prose(ChatPictureTest.pictureAnswer(last))); out = r; }   // the picture's ask, as the measured model answered it (2026-12-06)
             else { ObjectNode r = M.createObjectNode(); r.putArray("choices").addObject().put("finish_reason", "stop").set("message", DeclinesTest.prose(words)); out = r; }
             byte[] b = M.writeValueAsBytes(out);
             x.getResponseHeaders().set("Content-Type", "application/json");

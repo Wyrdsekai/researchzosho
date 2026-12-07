@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -11,10 +12,13 @@ import org.researchzosho.tools.Fetch;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -119,6 +123,20 @@ public final class Collection {
     /** The address the Pictures page shows a collection at. */
     public static String gallery(String job) { return ImagesPage.PATH + "?collection=" + job; }
 
+    /**
+     * Why a collection's list of pictures cannot be read, in words ("is not valid JSON", "could not be read (permission was refused)"),
+     * or null when it can or there is none; a folder that cannot be read is said too.
+     */
+    static String unreadable(LibraryStore store, String job) {
+        if (!jobName(job)) return null;
+        Path d = dir(store, job), f = manifestFile(store, job);
+        if (Files.isDirectory(d) && (!Files.isReadable(d) || !Files.isExecutable(d))) return "could not be read: its folder could not be read";
+        if (!Files.exists(f, LinkOption.NOFOLLOW_LINKS)) return null;
+        try { if (!(M.readTree(Files.readString(f, StandardCharsets.UTF_8)) instanceof ObjectNode)) return "is not a list of pictures the library can read"; return null; }
+        catch (JsonProcessingException e) { return "is not valid JSON"; }
+        catch (IOException e) { return "could not be read (" + Removal.reason(e) + ")"; }
+    }
+
     /** A collection's manifest, or null when there is none by that job. */
     public static ObjectNode manifest(LibraryStore store, String job) {
         if (!jobName(job)) return null;
@@ -149,11 +167,152 @@ public final class Collection {
         return out;
     }
 
+    /** The rows of a manifest that show a picture: the kept ones, the copies beside them, and the unverified ones. */
+    static final List<String> ROWS = List.of("passed", "copies", "unverified");
+
+    /** The small copies a collection writes of bytes whose SHA-256 begins with {@code sha16}: kept, a copy beside one, unverified. */
+    static List<String> copyNames(String sha16) { return List.of(sha16 + ".jpg", "c-" + sha16 + ".jpg", "u-" + sha16 + ".jpg"); }
+
+    /**
+     * The collections that hold bytes whose SHA-256 begins with {@code sha16} (2026-12-06): a row of their manifest names those bytes and
+     * is not a removed one, or a small copy of them that is not the tile lies in their folder. Those are places the picture is shown, so
+     * its removal replaces it there too. A copy that cannot be read is taken to hold the picture; so is a collection whose list of
+     * pictures cannot be read while a copy of those bytes, the tile or not, lies in its folder, or whose folder cannot be read at all: its
+     * list may still name the picture (the fifth review). Only regular files count, never a link.
+     */
+    public static List<String> holding(LibraryStore store, String sha16) {
+        List<String> out = new ArrayList<>();
+        Path root = store.root().resolve("catalog").resolve("images").resolve("collections");
+        if (sha16 == null || !sha16.matches("[0-9a-f]{16}") || !Files.isDirectory(root)) return out;
+        try (var s = Files.list(root)) {
+            for (Path d : s.sorted().toList()) {
+                String job = d.getFileName().toString();
+                if (!jobName(job)) continue;
+                boolean has = false, copy = false;
+                for (String n : copyNames(sha16)) {
+                    Path f = d.resolve(n);
+                    if (!Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS)) continue;
+                    copy = true;
+                    try { if (!RemovedTile.is(f)) has = true; } catch (IOException e) { has = true; }
+                }
+                ObjectNode m = manifest(store, job);
+                if (!has && m != null) for (String rows : ROWS) for (JsonNode r : m.path(rows)) if (r.path("sha").asText("").startsWith(sha16) && !r.path("removed").asBoolean(false)) has = true;
+                if (!has && m == null && (unreadable(store, job) != null && copy || !Files.isReadable(d) || !Files.isExecutable(d))) has = true;
+                if (has) out.add(job);
+            }
+        } catch (IOException ignored) { }
+        return out;
+    }
+
+    /**
+     * A collection's rows and small copies of bytes whose SHA-256 begins with {@code sha16}, rewritten as removed ones (2026-12-06): each
+     * copy becomes the "Image removed" tile, each row keeps its place (its number, its small copy's name, the bytes' hash, so the
+     * gallery's count and order hold) and loses the picture's title, address, page and judgment's words. The id of the collection's entry
+     * on the shelves when it was written again (its old words' rewrite is owed, {@link IndexRewrites}), else "".
+     */
+    static String scrub(LibraryStore store, String job, String sha16) throws IOException {
+        ObjectNode m = manifest(store, job);
+        String cannot = m == null ? unreadable(store, job) : null;
+        // its entry on the shelves first, and that entry's row in the search index: when that fails nothing else here has changed, and
+        // the same call finds the collection again by its rows
+        String entry = m != null && scrubEntry(store, m, sha16) ? m.path("entry").asText("") : "";
+        for (String n : copyNames(sha16)) {
+            Path f = dir(store, job).resolve(n);
+            if (Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS) && !RemovedTile.is(f)) AtomicWrite.bytes(f, RemovedTile.forName(n));
+        }
+        // its list of pictures that cannot be read may still name the picture: a part not done, said, finished once it can be read
+        if (cannot != null) throw new FileSystemException(manifestFile(store, job).toString(), null, "its list of pictures, manifest.json, " + cannot);
+        if (m != null && scrubRows(m, sha16)) AtomicWrite.bytes(manifestFile(store, job), M.writerWithDefaultPrettyPrinter().writeValueAsBytes(m));
+        return entry;
+    }
+
+    /**
+     * A collection's entry on the shelves (the list a search finds it by: each kept picture's number, title, size, page and address), its
+     * line for each picture of those bytes, and for each removed one, written as "n. Image removed", the record of its row's rewrite in
+     * the search index written first ({@link IndexRewrites}, 2026-12-06): the removal does that after the removals' lock. Whether it was
+     * rewritten.
+     */
+    static boolean scrubEntry(LibraryStore store, ObjectNode m, String sha16) throws IOException {
+        String id = m.path("entry").asText("");
+        Path raw = id.isEmpty() || !LibraryStore.safeName(id) ? null : LibraryStore.under(store.rawDir(), id);
+        if (raw == null || !Files.isRegularFile(raw)) return false;
+        Set<Integer> gone = new HashSet<>();
+        for (JsonNode p : m.path("passed")) if (p.path("removed").asBoolean(false) || (sha16 != null && p.path("sha").asText("").startsWith(sha16))) gone.add(p.path("n").asInt());
+        if (gone.isEmpty()) return false;
+        String text = Files.readString(raw, StandardCharsets.UTF_8);
+        int end = text.startsWith("---\n") ? text.indexOf("\n---\n", 4) : -1;
+        if (end < 0) return false;
+        StringBuilder body = new StringBuilder();
+        boolean changed = false;
+        for (String line : text.substring(end + 5).split("\n", -1)) {
+            Matcher row = ROW_LINE.matcher(line);
+            if (row.find() && gone.contains(Integer.parseInt(row.group(1))) && !line.equals(row.group(1) + ". " + REMOVED_LINE)) { body.append(row.group(1)).append(". ").append(REMOVED_LINE); changed = true; }
+            else body.append(line);
+            body.append('\n');
+        }
+        if (!changed) return false;
+        body.setLength(body.length() - 1);
+        // the record first: its row is written again from the file, and its old words out of the index's files, after the removals'
+        // lock is let go (nothing that waits for the index's writer is done inside it); whatever stops that, the record has it done
+        IndexRewrites.owe(store, id, true);
+        AtomicWrite.bytes(raw, (text.substring(0, end + 5) + body).getBytes(StandardCharsets.UTF_8));
+        return true;
+    }
+    private static final Pattern ROW_LINE = Pattern.compile("^(\\d{1,6})\\. ");
+    /** A removed picture's line in a collection's entry. */
+    static final String REMOVED_LINE = "Image removed";
+
+    /**
+     * The rows of a manifest naming those bytes, rewritten as removed ones; whether any was. The picture's web address goes from the
+     * collection's list of addresses already seen, kept there as its hash ({@link #seenAs}) so the collection still does not fetch it
+     * again, and from what it turned down.
+     */
+    static boolean scrubRows(ObjectNode m, String sha16) {
+        boolean any = false;
+        Set<String> gone = new HashSet<>();
+        for (String rows : ROWS) for (JsonNode r : m.path(rows)) {
+            if (!(r instanceof ObjectNode o) || !o.path("sha").asText("").startsWith(sha16) || o.path("removed").asBoolean(false)) continue;
+            String image = o.path("image").asText("");
+            if (!image.isBlank()) gone.add(Images.imageKey(image));
+            ObjectNode kept = M.createObjectNode();
+            for (String k : List.of("n", "thumb", "sha", "of")) if (o.has(k)) kept.set(k, o.get(k));
+            o.removeAll(); o.setAll(kept); o.put("removed", true); o.put("removed_on", LocalDate.now().toString());
+            any = true;
+        }
+        gone.remove("");
+        if (!gone.isEmpty()) {
+            if (m.path("seen") instanceof ArrayNode seen) for (int i = 0; i < seen.size(); i++) if (gone.contains(seen.get(i).asText())) seen.set(i, seen.textNode(seenAs(seen.get(i).asText())));
+            for (JsonNode t : m.path("turned_down")) if (t instanceof ObjectNode o && gone.contains(Images.imageKey(o.path("image").asText("")))) { o.put("image", ""); o.put("page", ""); }
+        }
+        return any;
+    }
+
+    /**
+     * How a removed picture's address stays in a collection's list of addresses already seen (2026-12-06, the fifth review): the
+     * SHA-256 of its key, with a mark of its own, so the collection does not fetch it again and its address is in the library no more.
+     * A list written before holds every address as it is, and is read as it always was.
+     */
+    static String seenAs(String key) { return SEEN_HASH + Images.sha256(key.getBytes(StandardCharsets.UTF_8)); }
+    static final String SEEN_HASH = "sha256:";
+
+    /** A manifest about to be written, with every row of bytes the library removed rewritten as a removed one, and its small copy the tile. */
+    static void scrubRemoved(LibraryStore store, String job, ObjectNode m) {
+        for (String rows : ROWS) for (JsonNode r : m.path(rows)) {
+            String sha = r.path("sha").asText("");
+            if (sha.length() < 16 || r.path("removed").asBoolean(false) || !Images.removedSha(store, sha)) continue;
+            scrubRows(m, sha.substring(0, 16));
+            for (String n : copyNames(sha.substring(0, 16))) {
+                Path f = dir(store, job).resolve(n);
+                try { if (Files.isRegularFile(f) && !RemovedTile.is(f)) AtomicWrite.bytes(f, RemovedTile.forName(n)); } catch (IOException ignored) { }
+            }
+        }
+    }
+
     /** A collection's small copy by its file name, or null. */
     public static Path file(LibraryStore store, String job, String name) {
         if (!jobName(job) || !LibraryStore.safeName(name) || !name.matches("[A-Za-z0-9_.-]{1,80}\\.jpg")) return null;
         Path p = dir(store, job).resolve(name);
-        return Files.isRegularFile(p) ? p : null;
+        return Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS) ? p : null;   // a regular file, never a link planted in the folder
     }
 
     // ---- filing ----
@@ -186,7 +345,7 @@ public final class Collection {
         for (JsonNode x : m.path("passed")) {
             if (stop.getAsBoolean()) break;
             n++;
-            if (!x.path("entry").asText("").isBlank()) continue;
+            if (!x.path("entry").asText("").isBlank() || x.path("removed").asBoolean(false)) continue;   // kept already, or removed by the library's owner
             try { progress.accept(M.createObjectNode().put("phase", "Keeping picture " + n + " of " + m.path("passed").size() + " at full size")); } catch (RuntimeException ignored) { }
             Images.Found f = new Images.Found(x.path("image").asText(), x.path("page").asText(""), x.path("title").asText(""), x.path("source").asText(""), x.path("width").asInt(0), x.path("height").asInt(0), "");
             try {
@@ -197,7 +356,11 @@ public final class Collection {
                 ((ObjectNode) x).put("entry", k.id()); kept++;
             } catch (Stopping.Requested st) { throw st; }
             catch (Exception e) { ((ObjectNode) x).put("not_kept", Images.cut(String.valueOf(e.getMessage()), 160)); failed++; }
-            AtomicWrite.bytes(manifestFile(store, job), M.writerWithDefaultPrettyPrinter().writeValueAsBytes(m));
+            Removal.withoutARemoval(store, () -> {   // under the removals' lock: a removal's rewrite of this manifest is never written over
+                scrubRemoved(store, job, m);   // a picture removed while this runs stays removed in what it writes
+                AtomicWrite.bytes(manifestFile(store, job), M.writerWithDefaultPrettyPrinter().writeValueAsBytes(m));
+                return null;
+            });
         }
         return kept + " of " + m.path("passed").size() + " pictures of the collection " + job + " kept at full size in the library" + (failed == 0 ? "." : "; " + failed + " could not be (the gallery says why each).") + " " + gallery(job);
     }
@@ -268,7 +431,10 @@ public final class Collection {
     }
 
     /** The reasons a picture is set aside, as the manifest counts them. */
-    static final List<String> REASONS = List.of("seen", "small", "shape", "format", "ai", "unverified", "copy", "no", "unsure", "unjudged", "no_value", "taken", "check", "not_picture", "unreadable", "unfetched");
+    static final List<String> REASONS = List.of("seen", "small", "shape", "format", "ai", "unverified", "copy", "no", "unsure", "unjudged", "no_value", "taken", "check", "not_picture", "unreadable", "unfetched", "removed");
+
+    /** Why a picture the library's owner removed is passed over, before any model call (2026-12-06). */
+    static final String REMOVED_WHY = "removed from the library by its owner; not collected again";
 
     /** A judged picture's hash, kept to tell its copies at once: whether it was kept (its number) or turned down. */
     record Judged(PictureHash.Print print, int kept, String thumbFile) { }
@@ -298,7 +464,7 @@ public final class Collection {
             m.put("eyes", eyes.name() + " (" + eyes.model() + ")"); m.put("seat", this.model);
             began = CLOCK.getAsLong() - m.path("spent_ms").asLong(0);   // a job that resumes counts the time it already spent
             for (JsonNode s : m.path("seen")) seen.add(s.asText());
-            for (JsonNode p : m.path("passed")) { shas.add(p.path("sha").asText()); if (!p.path("value").asText("").isEmpty()) values.add(p.path("value").asText()); Path t = file(store, job, p.path("thumb").asText("")); if (t != null) keptThumbs.put(p.path("n").asInt(), Files.readAllBytes(t)); }
+            for (JsonNode p : m.path("passed")) { shas.add(p.path("sha").asText()); if (!p.path("value").asText("").isEmpty()) values.add(p.path("value").asText()); Path t = file(store, job, p.path("thumb").asText("")); if (t != null && !p.path("removed").asBoolean(false)) keptThumbs.put(p.path("n").asInt(), Files.readAllBytes(t)); }   // a removed row's tile is compared with nothing
             for (JsonNode p : m.path("prints")) { Map<String, Long> h = new LinkedHashMap<>(); p.path("hashes").fields().forEachRemaining(e -> h.put(e.getKey(), Long.parseUnsignedLong(e.getValue().asText(), 16))); if (h.containsKey("full")) judged.add(new Judged(new PictureHash.Print(h, p.path("aspect").asDouble(1)), p.path("kept").asInt(0), p.path("thumb").asText(""))); }
             Files.createDirectories(dir(store, job));
             save();
@@ -337,7 +503,11 @@ public final class Collection {
         void save() throws IOException {
             m.put("spent_ms", elapsed());
             Path f = manifestFile(store, job);
-            AtomicWrite.bytes(f, M.writerWithDefaultPrettyPrinter().writeValueAsBytes(m));
+            Removal.withoutARemoval(store, () -> {   // under the removals' lock: a removal's rewrite of this manifest is never written over
+                scrubRemoved(store, job, m);   // a picture removed while this collection runs stays removed in what it writes
+                AtomicWrite.bytes(f, M.writerWithDefaultPrettyPrinter().writeValueAsBytes(m));
+                return null;
+            });
             if (cp != null) { cp.put("collection", M.createObjectNode().put("kept", kept()).put("searches", m.path("searches").size()).put("judged", counts().path("judged").asInt(0))); cp.position(null, kept() + " of " + form.target() + " kept, " + m.path("searches").size() + " searches made"); }
         }
 
@@ -485,7 +655,7 @@ public final class Collection {
             SourceRules rules = SourceRules.live();
             for (PicturePlaces.Candidate c : found) {
                 String key = Images.imageKey(c.found().image());
-                if (key.isBlank() || !seen.add(key)) { here.merge("seen", 1, Integer::sum); count("seen"); continue; }
+                if (key.isBlank() || seen.contains(seenAs(key)) || !seen.add(key)) { here.merge("seen", 1, Integer::sum); count("seen"); continue; }   // a removed picture's address is in the list as its hash
                 freshKeys.add(key);   // on the record once the search has gone through them: a restart in the middle looks at the rest again
                 if ((c.found().page() != null && !c.found().page().isBlank() && rules.refused(c.found().page())) || rules.refused(c.found().image())) continue;   // the person's own refused sources
                 // an icon, a drawing or a document by its address (SearXNG's icon engines answer every picture search with SVG icons: 2,363 of
@@ -580,6 +750,8 @@ public final class Collection {
             } catch (Stopping.Requested st) { throw st; }
             catch (Exception e) { return Prepared.aside(c, "unfetched", e.getMessage() == null ? "it could not be fetched" : Images.cut(e.getMessage(), 120)); }
             if (bytes == null || bytes.length == 0) return Prepared.aside(c, "unfetched", "nothing came back");
+            String sha = Images.sha256(bytes);
+            if (Images.removedSha(store, sha) || RemovedTile.isHash(sha) || Images.removed(store, bytes, Images.extension(type, bytes))) return Prepared.aside(c, "removed", REMOVED_WHY);   // removed bytes, or the tile itself: never collected again
             PictureFile.Facts facts = PictureFile.read(bytes);
             if (facts.format().isEmpty()) return Prepared.aside(c, "not_picture", Images.notLookable(new Images.Fetched(bytes, type)));   // a web page came back (a site that refuses others' links to its pictures), an icon, a document
             int w = facts.width(), h = facts.height();
@@ -628,7 +800,7 @@ public final class Collection {
             if (p.reason().equals("unverified")) {
                 count("unverified");
                 ArrayNode u = (ArrayNode) m.path("unverified");
-                if (u.size() < KEEP_UNVERIFIED) { String t = "u-" + p.sha().substring(0, 16) + ".jpg"; AtomicWrite.bytes(dir(store, job).resolve(t), p.thumb()); row(u.addObject(), p).put("thumb", t); }
+                if (u.size() < KEEP_UNVERIFIED) { String t = "u-" + p.sha().substring(0, 16) + ".jpg"; writeCopy(t, p.thumb(), p.sha()); row(u.addObject(), p).put("thumb", t); }
                 return "unverified";
             }
             // the model that sees
@@ -698,9 +870,10 @@ public final class Collection {
             String entry = "";
             if (form.keepFull() && p.full() != null) {
                 try { Images.Kept k = Images.keep(store, f, new Images.Fetched(p.full(), p.type()), "", "pictures " + job, v, MOST_BYTES); entry = k.id(); }
+                catch (Images.Removed e) { aside(p, "removed", REMOVED_WHY); return "removed"; }
                 catch (IOException e) { remember(p, 0, ""); aside(p, "check", e.getMessage()); return "check"; }
             }
-            AtomicWrite.bytes(dir(store, job).resolve(thumbFile), p.thumb());
+            writeCopy(thumbFile, p.thumb(), p.sha());
             ObjectNode row = row(((ArrayNode) m.path("passed")).addObject(), p);
             if (!name().isEmpty()) row.put("named_by", namedBy(f));
             row.put("n", n); row.put("thumb", thumbFile); row.put("why", v.why().replaceFirst("^[*_\\s.:,;—–-]+", "")); if (!value.isEmpty()) row.put("value", value); if (!entry.isEmpty()) row.put("entry", entry);   // the why without a bold's leftovers ("**Yes.** The picture …")
@@ -725,14 +898,24 @@ public final class Collection {
             count(reason);
             ArrayNode t = (ArrayNode) m.path("turned_down");
             if (t.size() >= KEEP_TURNED_DOWN) t.remove(0);
-            ObjectNode o = t.addObject(); o.put("image", p.c().found().image()); o.put("page", p.c().found().page() == null ? "" : p.c().found().page()); o.put("reason", reason); o.put("why", why == null ? "" : Images.cut(why, 200));
+            boolean removed = reason.equals("removed");   // a picture the library's owner removed: its address and page are not written down again
+            ObjectNode o = t.addObject(); o.put("image", removed ? "" : p.c().found().image()); o.put("page", removed || p.c().found().page() == null ? "" : p.c().found().page()); o.put("reason", reason); o.put("why", why == null ? "" : Images.cut(why, 200));
+        }
+
+        /**
+         * A small copy written, under the removals' lock (2026-12-06): bytes the library removed since they were judged are written as the
+         * tile, so no copy of a removed picture lies in the folder between a removal and this collection's next save.
+         */
+        void writeCopy(String name, byte[] thumb, String sha) throws IOException {
+            Path f = dir(store, job).resolve(name);
+            Removal.withoutARemoval(store, () -> { AtomicWrite.bytes(f, Images.removedSha(store, sha) ? RemovedTile.forName(name) : thumb); return null; });
         }
 
         void copy(Prepared p, int of, String how) throws IOException {
             ArrayNode c = (ArrayNode) m.path("copies");
             if (c.size() >= KEEP_COPIES) return;
             String t = "c-" + p.sha().substring(0, 16) + ".jpg";
-            AtomicWrite.bytes(dir(store, job).resolve(t), p.thumb());
+            writeCopy(t, p.thumb(), p.sha());
             ObjectNode o = row(c.addObject(), p); o.put("thumb", t); o.put("of", of); o.put("how", how);
         }
 
@@ -854,8 +1037,11 @@ public final class Collection {
         void shelve() {
             if (kept() == 0) return;
             StringBuilder body = new StringBuilder("A collection of pictures: ").append(form.said(Chrome.ENGLISH)).append(".\n\n");
-            for (JsonNode p : m.path("passed")) body.append(p.path("n").asInt()).append(". ").append(p.path("title").asText("").isBlank() ? "A picture" : p.path("title").asText()).append(" — ").append(p.path("width").asInt()).append('×').append(p.path("height").asInt())
-                    .append(", ").append(p.path("page").asText("").isBlank() ? p.path("image").asText() : p.path("page").asText()).append(" (").append(p.path("image").asText()).append(")\n");
+            for (JsonNode p : m.path("passed")) {
+                if (p.path("removed").asBoolean(false)) { body.append(p.path("n").asInt()).append(". ").append(REMOVED_LINE).append('\n'); continue; }   // removed by the library's owner while it ran
+                body.append(p.path("n").asInt()).append(". ").append(p.path("title").asText("").isBlank() ? "A picture" : p.path("title").asText()).append(" — ").append(p.path("width").asInt()).append('×').append(p.path("height").asInt())
+                        .append(", ").append(p.path("page").asText("").isBlank() ? p.path("image").asText() : p.path("page").asText()).append(" (").append(p.path("image").asText()).append(")\n");
+            }
             Map<String, String> more = new LinkedHashMap<>(); more.put("kind", JOB_KIND); more.put("job", job); more.put("gallery", gallery(job));
             Path raw = RawCapture.capture(store, "collection:" + job, body.toString(), "Pictures: " + form.words(), Images.BY, "", "", more);
             if (raw != null) m.put("entry", raw.getFileName().toString());
@@ -896,6 +1082,7 @@ public final class Collection {
     static final Map<String, String> REASON_SAID = Map.ofEntries(Map.entry("small", "smaller than asked"), Map.entry("shape", "the wrong shape"), Map.entry("format", "in another format"),
             Map.entry("ai", "made by AI, as its file or record says"), Map.entry("unverified", "not counted, with no record of who made it or when"), Map.entry("copy", "a copy of a picture already kept or turned down"),
             Map.entry("no", "judged not to show it"), Map.entry("unsure", "the model that sees was unsure"), Map.entry("unjudged", "the model that sees gave no answer"), Map.entry("no_value", "with nothing named for what must differ"), Map.entry("taken", "showing what a kept picture already shows"),
+            Map.entry("removed", REMOVED_WHY),
             Map.entry("check", "refused by the check every picture from the web goes through"), Map.entry("not_picture", "not a picture: an icon, a drawing, a document or a web page"), Map.entry("unreadable", "a picture in a format the library cannot open"), Map.entry("unfetched", "could not be fetched"));
 
     // ---- what a finished collection says ----

@@ -39,6 +39,7 @@ class HelpersFindTest {
     String home;
     Function<String, Helpers.Look> look;
     Function<String, String> at;
+    final Function<String, ModelServer.Served> list = GuardFound.LIST;
     final List<HttpServer> servers = new ArrayList<>();
     final List<AutoCloseable> closing = new ArrayList<>();
     final List<String> asked = new CopyOnWriteArrayList<>();
@@ -48,11 +49,13 @@ class HelpersFindTest {
         Helpers.forget(); look = Helpers.LOOK; at = Helpers.AT;
         Config.set("RESEARCHZOSHO_LABSE", "off");
         Helpers.LOOK = b -> { asked.add(b); return Helpers.lookNow(b); };   // the suite turns the look off; these tests make it, against stand-ins
+        GuardFound.LIST = b -> null;   // the made-up model machine is not asked for its models (helpers status says the library's guard, 2026-12-04): it does not answer
+        GuardFound.forget();
     }
     @AfterEach void restore() throws Exception {
         for (AutoCloseable c : closing) c.close();
         for (HttpServer s : servers) s.stop(0);
-        Helpers.LOOK = look; Helpers.AT = at;
+        Helpers.LOOK = look; Helpers.AT = at; GuardFound.LIST = list; GuardFound.forget();
         System.setProperty("user.home", home); Config.invalidate(); Helpers.forget();
     }
 

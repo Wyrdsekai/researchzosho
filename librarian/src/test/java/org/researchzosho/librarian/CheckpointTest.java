@@ -184,6 +184,66 @@ class CheckpointTest {
         assertFalse(Files.exists(Checkpoint.dir(store, "J-0008")));
     }
 
+    /**
+     * A kept answer is given back only to the ask it answered (2026-12-06): one-message classify calls all have one shape, and a run that an
+     * update gave a new such call handed it the answer kept for the call after it. The place that asks names its ask, and the name is part
+     * of what the kept answer is found by. A record kept with no name, as every record was before names, is not given to a named ask: that
+     * ask is made, and the lane goes on with the model from there. A call that names no ask is found by its shape, as before.
+     */
+    @Test void aKeptAnswerIsGivenBackOnlyToTheAskItAnswered(@TempDir Path tmp) throws Exception {
+        LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
+        AtomicInteger asked = new AtomicInteger();
+        Researcher.Drive model = new Researcher.Drive() {
+            @Override public ObjectNode chat(ArrayNode m, ArrayNode t, int x, String c) { return M.createObjectNode().put("content", "answer " + asked.incrementAndGet()); }
+            @Override public String classify(ArrayNode m, int x) { return "said " + asked.incrementAndGet(); }
+            @Override public int contextWindow() { return 8000; }
+        };
+        ArrayNode one = M.createArrayNode(); one.addObject().put("role", "user").put("content", "a short ask");
+        // a run of the build before the update: a plan and a critic, named
+        Checkpoint a = Checkpoint.open(store, "J-0010", "research", "q");
+        Researcher.Drive seat = a.seat(model);
+        try (var lane = Checkpoint.lane("run")) {
+            try (var n = Checkpoint.asking("plan")) { assertEquals("said 1", seat.classify(one, 10)); }
+            try (var n = Checkpoint.asking("critic")) { assertEquals("said 2", seat.classify(one, 10)); }
+        }
+        a.close();
+        assertTrue(Checkpoint.lines(store, "J-0010").stream().anyMatch(l -> l.contains("\"ask\":\"critic\"") && l.contains("|ask:critic")), "kept with its name");
+        // the same asks, taken up: given back
+        Checkpoint b = Checkpoint.open(store, "J-0010", "research", "q");
+        Researcher.Drive same = b.seat(model);
+        try (var lane = Checkpoint.lane("run")) {
+            try (var n = Checkpoint.asking("plan")) { assertEquals("said 1", same.classify(one, 10)); }
+            try (var n = Checkpoint.asking("critic")) { assertEquals("said 2", same.classify(one, 10)); }
+        }
+        b.close();
+        // an update put a new ask between them: it is not handed the critic's answer, and from it the lane goes on with the model
+        Checkpoint c = Checkpoint.open(store, "J-0010", "research", "q");
+        Researcher.Drive updated = c.seat(model);
+        try (var lane = Checkpoint.lane("run")) {
+            try (var n = Checkpoint.asking("plan")) { assertEquals("said 1", updated.classify(one, 10)); }
+            try (var n = Checkpoint.asking("picture-names")) { assertEquals("said 3", updated.classify(one, 10), "a new ask is asked, not given the critic's kept answer"); }
+            try (var n = Checkpoint.asking("critic")) { assertEquals("said 4", updated.classify(one, 10), "the lane goes on with the model from there"); }
+        }
+        c.close();
+        // a record in the old form, with no name: a named ask is not given it; an ask with no name is, as before
+        Checkpoint old = Checkpoint.open(store, "J-0011", "research", "q");
+        Researcher.Drive before = old.seat(model);
+        try (var lane = Checkpoint.lane("run")) { assertEquals("said 5", before.classify(one, 10)); assertEquals("said 6", before.classify(one, 10)); }
+        old.close();
+        Checkpoint unnamed = Checkpoint.open(store, "J-0011", "research", "q");
+        Researcher.Drive asBefore = unnamed.seat(model);
+        try (var lane = Checkpoint.lane("run")) { assertEquals("said 5", asBefore.classify(one, 10), "a call that names no ask: found by its shape, as before"); }
+        unnamed.close();
+        Checkpoint taken = Checkpoint.open(store, "J-0011", "research", "q");
+        Researcher.Drive after = taken.seat(model);
+        try (var lane = Checkpoint.lane("run")) {
+            try (var n = Checkpoint.asking("format")) { assertEquals("said 7", after.classify(one, 10), "a kept answer with no name is not given to a named ask"); }
+            assertEquals("said 8", after.classify(one, 10), "and the lane goes on with the model from there");
+        }
+        taken.close();
+        assertEquals(Checkpoint.fingerprint("classify", one, null, null), Checkpoint.fingerprint("classify", one, null, null, null), "no name: the fingerprint as it always was");
+    }
+
     @Test void aSeatGivesItsCallsBackInOrderUntilTheJobGoesAnotherWay(@TempDir Path tmp) throws Exception {
         LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
         AtomicInteger asked = new AtomicInteger();
