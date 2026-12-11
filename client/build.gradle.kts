@@ -84,7 +84,13 @@ signing {
     sign(publishing.publications["maven"])
 }
 
+// The suite's scratch home is emptied before every run by Gradle's own delete: a link in that folder is removed as a link and never gone
+// through (followSymlinks is false), so a folder a test linked to from there, which may be the person's, keeps its files. Kotlin's
+// File.deleteRecursively(), which stood here until 0.8.7, goes through a link to a folder and deletes what is behind it.
+val emptyTestHome = tasks.register<Delete>("emptyTestHome") { delete(layout.buildDirectory.dir("test-home")) }
+
 tasks.test {
+    dependsOn(emptyTestHome)
     useJUnitPlatform()
     // a failed test's own message and where it was raised go into the log: the public CI keeps no report, and "at X.java:131" alone was a
     // failure nobody could read (0.8.1's first runs there)
@@ -105,7 +111,7 @@ tasks.test {
     // emptied at every run's start: a run stopped in the middle of a test never reaches its @AfterEach, and what that test had set in
     // its fork's home (a setting, a lock, a pid record) was found by the next run's fork of the same number (2026-11-26: the nights
     // left off by a stopped run turned AccountsCliTest red in the next whole run). ForkHomeTest pins that each fork starts empty.
-    doFirst { testHome.deleteRecursively(); testHome.mkdirs() }
+    doFirst { testHome.mkdirs() }   // emptied before the run by emptyTestHome (above tasks.test)
     systemProperty("user.home", testHome.path)
     environment("RESEARCHZOSHO_DRIVE", "http://127.0.0.1:1")
     // and, as in the librarian's suite, no command of the machine is run and the machine's own LaBSE is a port where nothing listens: a

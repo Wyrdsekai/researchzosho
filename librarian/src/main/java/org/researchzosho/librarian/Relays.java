@@ -7,6 +7,7 @@ import java.net.InetSocketAddress;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
@@ -19,8 +20,12 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import jdk.net.ExtendedSocketOptions;
 import jdk.net.UnixDomainPrincipal;
+import org.researchzosho.files.KeyFile;
+import org.researchzosho.files.KeyProblem;
+import org.researchzosho.files.LibraryKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -164,6 +169,46 @@ final class Relays implements Closeable {
     }
 
     static void quietly(Closeable c) { try { if (c != null) c.close(); } catch (IOException ignored) { } }
+
+    // ---- an encrypted library's key, from its node to its container (stage 3) ----
+
+    /** The node's socket a library in a container takes its key from, once, in its own sockets' folder. */
+    static final String KEY = "key.sock";
+
+    /**
+     * The node's side: a socket at {@code sock} that gives the hand-over {@code hand} (40 bytes) once, to the library's own process alone
+     * (the kernel says who connects: SO_PEERCRED, the owner of its folder under the library's own group); then the socket is gone. A
+     * connection of anyone else's is closed with nothing written, and said once in the log. Docker's daemon never carries the key: the
+     * kernel joins the two ends. The caller closes what is returned when the start ends, given or not, and zeroes {@code hand}.
+     */
+    static Relays keyDoor(Path sock, Peer peer, byte[] hand) throws IOException {
+        Relays door = new Relays();
+        AtomicBoolean given = new AtomicBoolean();
+        door.unix(sock, c -> {
+            try {
+                UnixDomainPrincipal p = c.getOption(ExtendedSocketOptions.SO_PEERCRED);
+                if (p == null || !peer.user().equals(p.user()) || !peer.group().equals(p.group())) {
+                    if (REFUSED_SAID.add(sock + "key" + (p == null ? "" : p.user().getName() + ":" + p.group().getName())))
+                        LOG.warn("A process that is not the library's own ({}) asked for its key at {}; it was given nothing.", p == null ? "unknown" : p.user().getName() + ":" + p.group().getName(), sock);
+                    return;
+                }
+                if (!given.compareAndSet(false, true)) return;
+                ByteBuffer b = ByteBuffer.wrap(hand);
+                while (b.hasRemaining()) c.write(b);
+            } finally {
+                quietly(c);
+                if (given.get()) door.close();   // once: the socket is gone, and no second process is given it
+            }
+        });
+        return door;
+    }
+
+    /** The library's side: its key from its node's socket in {@code dir}, once; a plain sentence when it does not come whole. */
+    static LibraryKey keyFrom(Path dir) throws IOException {
+        try (SocketChannel c = unixAt(dir.resolve(KEY))) { return KeyFile.readHandOver(Channels.newInputStream(c)); }
+        catch (KeyProblem p) { throw p; }
+        catch (IOException e) { throw new KeyProblem("The library's key did not come from its node (" + e.getMessage() + "), so the library did not start."); }
+    }
 
     /** Every listener closed, and the Unix sockets it made removed. */
     @Override public void close() {

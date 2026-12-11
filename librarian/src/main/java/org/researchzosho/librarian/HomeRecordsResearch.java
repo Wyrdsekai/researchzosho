@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import org.researchzosho.tools.Outbound;
 import org.researchzosho.tools.Fetch;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -82,7 +83,7 @@ public final class HomeRecordsResearch {
         Path f = file(store, county, state);
         try {
             if (Files.isRegularFile(f)) {
-                JsonNode j = M.readTree(f.toFile());
+                JsonNode j = JsonFiles.read(M, f);
                 LocalDate at = LocalDate.parse(j.path("at").asText("2000-01-01"));
                 List<Source> kept = read(j.path("sources"));
                 // an answer kept by a version before 0.8.1 may hold addresses a model wrote of its own: it is asked again, not used
@@ -128,7 +129,7 @@ public final class HomeRecordsResearch {
             ObjectNode o = M.createObjectNode().put("county", county).put("state", state).put("city", city).put("at", at).put("took_seconds", took).put("note", note).put("answer_chars", answerChars).put("expanded", true).put(GIVEN_ONLY, true);
             ArrayNode a = o.putArray("sources");
             for (Source s : sources) a.addObject().put("url", s.url()).put("kind", s.kind()).put("site", s.site()).put("id", s.id());
-            M.writerWithDefaultPrettyPrinter().writeValue(f.toFile(), o);
+            JsonFiles.write(M.writerWithDefaultPrettyPrinter(), f, o);
         } catch (IOException ignored) { }
     }
 

@@ -10,7 +10,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 import java.io.ByteArrayOutputStream;
-import java.io.RandomAccessFile;
+import java.io.EOFException;
+import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
 import java.util.ArrayDeque;
 /**
  * The changes feed — recall notices for patrons. A patron cites "F-0412 in lib_…" and must be
@@ -105,16 +107,17 @@ public final class Changes {
         List<Change> out = new ArrayList<>();
         if (!Files.exists(f) || limit <= 0) return out;
         ArrayDeque<String> lines = new ArrayDeque<>();
-        try (RandomAccessFile raf = new RandomAccessFile(f.toFile(), "r")) {
-            long pos = raf.length();
+        try (SeekableByteChannel ch = Files.newByteChannel(f, StandardOpenOption.READ)) {   // by position, so the log may lie in the file layer
+            long pos = ch.size();
             StringBuilder cur = new StringBuilder();
             byte[] buf = new byte[65536];
             ByteArrayOutputStream pending = new ByteArrayOutputStream();
             while (pos > 0 && lines.size() < limit) {
                 int n = (int) Math.min(buf.length, pos);
                 pos -= n;
-                raf.seek(pos);
-                raf.readFully(buf, 0, n);
+                ch.position(pos);
+                ByteBuffer bb = ByteBuffer.wrap(buf, 0, n);
+                while (bb.hasRemaining()) if (ch.read(bb) < 0) throw new EOFException("the changes log ended while its end was read: " + f.getFileName());
                 byte[] chunk = new byte[n + pending.size()];
                 System.arraycopy(buf, 0, chunk, 0, n);
                 System.arraycopy(pending.toByteArray(), 0, chunk, n, pending.size());

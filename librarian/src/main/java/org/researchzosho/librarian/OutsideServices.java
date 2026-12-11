@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import org.researchzosho.drive.DriveClient;
 import org.researchzosho.tools.Outbound;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -193,7 +194,7 @@ public final class OutsideServices {
         try {
             Path f = file(store);
             if (!Files.isRegularFile(f)) return out;
-            JsonNode j = M.readTree(f.toFile());
+            JsonNode j = JsonFiles.read(M, f);
             j.fields().forEachRemaining(e -> out.put(e.getKey(), new Result(e.getKey(), e.getValue().hasNonNull("accepted") ? e.getValue().path("accepted").asBoolean() : null, e.getValue().path("said").asText(""), e.getValue().path("at").asText(""))));
         } catch (IOException | RuntimeException ignored) { }
         return out;

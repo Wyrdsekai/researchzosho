@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -122,7 +123,7 @@ class CareerCutTest {
 
     static void recordPlace(LibraryStore store, Career.Seeker s, String where) throws Exception {
         Path f = s.dir(store).resolve("record.json");
-        ObjectNode r = (ObjectNode) new ObjectMapper().readTree(f.toFile());
+        ObjectNode r = (ObjectNode) JsonFiles.read(new ObjectMapper(), f);
         r.put("location", where);
         Files.writeString(f, r.toString());
     }
@@ -329,7 +330,7 @@ class CareerCutTest {
             assertEquals(c.titlesNot(), CareerCut.kept(store, s).titlesNot(), "as saved");
             // a cut the model wrote before this check, read back: healed; the person's own, read back: as they set it
             Path f = s.dir(store).resolve("search").resolve("cut.json");
-            ObjectNode j = (ObjectNode) new ObjectMapper().readTree(f.toFile());
+            ObjectNode j = (ObjectNode) JsonFiles.read(new ObjectMapper(), f);
             j.set("titles_not", new ObjectMapper().createArrayNode().add("UX").add("Graphic"));
             Files.writeString(f, j.toString());
             assertEquals(List.of("Graphic"), CareerCut.kept(store, s).titlesNot());

@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.researchzosho.Config;
 
@@ -63,13 +64,14 @@ public final class Hosted {
     private record Folders(List<Pattern> upload, List<Pattern> inside, List<Pattern> bare) {
         static Folders of(Path root) {
             // the service keeps a library as <folder>/library with its settings folder, temporary folder and home beside it (LibraryPlaces)
-            Path folder = root.getFileName() != null && root.getFileName().toString().equals(LibraryPlaces.LIBRARY) && root.getParent() != null ? root.getParent() : root;
+            boolean inFolder = root.getFileName() != null && root.getFileName().toString().equals(LibraryPlaces.LIBRARY) && root.getParent() != null;
+            Path folder = inFolder ? Layer.besideRoot(root).getParent() : root;   // the folder round a library: beside it, plain
             List<String> temporary = new ArrayList<>(List.of(LibraryPlaces.tmp(folder).toString()));
             String own = Path.of(System.getProperty("java.io.tmpdir", "/tmp")).toAbsolutePath().normalize().toString();
             if (!temporary.contains(own)) temporary.add(own);
             List<Pattern> upload = new ArrayList<>(), inside = new ArrayList<>(), bare = new ArrayList<>();
             for (String t : temporary) for (String sep : new String[]{"/", "%2F"}) upload.add(Pattern.compile(Pattern.quote(as(t, sep)) + Pattern.quote(sep + Uploads.DIR) + "[A-Za-z0-9._-]*" + Pattern.quote(sep)));
-            for (String f : root.equals(folder) ? List.of(root.toString()) : List.of(root.toString(), folder.toString())) for (String sep : new String[]{"/", "%2F"}) {
+            for (String f : inFolder ? List.of(root.toString(), folder.toString()) : List.of(root.toString())) for (String sep : new String[]{"/", "%2F"}) {
                 inside.add(Pattern.compile(Pattern.quote(as(f, sep) + sep)));
                 bare.add(Pattern.compile(Pattern.quote(as(f, sep))));
             }
@@ -165,7 +167,7 @@ public final class Hosted {
 
     /** The settings that are the library's own: how its reports are written and what its nights do. Every other setting is the service's. */
     static final Set<String> OWN_SETTINGS = Set.of("RESEARCHZOSHO_LANGUAGE", ReportOptions.LENGTH_SETTING, ReportOptions.CITATIONS_SETTING, Translation.NOTES_SETTING, Settings.MARKET,
-            "RESEARCHZOSHO_EXPLORER_PER_NIGHT", "RESEARCHZOSHO_EXPLORER_TONIGHT", "RESEARCHZOSHO_EXPLORER_TYPES", ResearchSettings.PAUSE);
+            "RESEARCHZOSHO_EXPLORER_PER_NIGHT", "RESEARCHZOSHO_EXPLORER_TONIGHT", "RESEARCHZOSHO_EXPLORER_TYPES", ResearchSettings.PAUSE, PersonEncryption.SETTING);
 
     /** Whether a hosted library may write this setting (its key as the settings file normalises it). */
     public static boolean ownSetting(String key) { return key != null && OWN_SETTINGS.contains(key); }

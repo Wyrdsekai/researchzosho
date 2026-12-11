@@ -25,6 +25,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -143,6 +145,7 @@ public final class AccountService {
         s.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         s.start();
         if (a.spending instanceof PluginSpending p) a.outbox = p.sender(at + "/" + ProcessHandle.current().pid());   // what was spent, sent on to the plug-in in order
+        a.notices = UseNotices.start(store, a.issuer, at + "/" + ProcessHandle.current().pid());   // each use's end, to the address accounts_notices names (2026-12-09)
         a.sweeper = Thread.ofPlatform().daemon().name("uses-sweep").start(() -> a.sweepUses(at + "/" + ProcessHandle.current().pid()));
         a.settings = ServiceSettings.publishing(store);   // what the nodes count and cap by, from this service's settings (BILL 10)
         return a;
@@ -189,6 +192,7 @@ public final class AccountService {
     /** Stops the service and the libraries it started. */
     public void stop() {
         if (outbox != null) outbox.stop();
+        UseNotices.stop(notices);
         if (sweeper != null) sweeper.interrupt();
         if (settings != null) settings.interrupt();
         server.stop(0); runner.stopAll(); client.close();
@@ -199,6 +203,7 @@ public final class AccountService {
 
     private Oidc.Shared pending;
     private PluginSpending.Sender outbox;
+    private UseNotices.Sender notices;
     private Thread sweeper, settings;
 
     /** Every few minutes, in one process of the service: the uses nobody will end closed, and what was counted late told ({@link Uses#sweep}). */
@@ -233,6 +238,8 @@ public final class AccountService {
             boolean says = auth != null && !auth.isBlank() || Pages.cookie(x, COOKIE) != null;
             RateLimits.Refused over = says ? null : limits.take(RateLimits.Limit.ADDRESS, RateLimits.ofAddress(x));
             if (over != null) { tooMany(x, null, path, method, over); return; }
+            // a program of whoever runs the service, with an operator key (2026-12-09): its own routes, its own limit, and no library
+            if (OperatorApi.own(path)) { OperatorApi.handle(this, x, path, method, says); return; }
             Who who;
             try { who = identify(x); }
             catch (ProtocolError e) {
@@ -258,6 +265,14 @@ public final class AccountService {
                 if (who == null) { json(x, 403, error("forbidden", nobodySaid())); return; }
                 Chrome.here(Chrome.choose(null, null, query(x).get(Chrome.QUERY), Pages.cookie(x, Chrome.COOKIE), x.getRequestHeaders().getFirst("Accept-Language")));
                 try { json(x, 200, AccountPages.monthJson(store, who.account())); } finally { Chrome.clear(); }
+                return;
+            }
+            if (path.equals(AccountUses.ROUTE)) {   // the uses of the account's libraries, paged (2026-12-09), beside its month
+                if (who == null) { json(x, 403, error("forbidden", nobodySaid())); return; }
+                x.getRequestBody().close();
+                Map<String, String> q = query(x);
+                Chrome.here(Chrome.choose(null, null, q.get(Chrome.QUERY), Pages.cookie(x, Chrome.COOKIE), x.getRequestHeaders().getFirst("Accept-Language")));
+                try { json(x, 200, AccountUses.page(store, who.account(), q)); } finally { Chrome.clear(); }
                 return;
             }
             if (path.equals(ARCHIVE) && method.equals("GET")) { archive(x, who); return; }   // a library to take home (stage 4): the service's to answer, never a library's
@@ -288,6 +303,7 @@ public final class AccountService {
         if (auth != null && auth.regionMatches(true, 0, "Bearer ", 0, 7) && !(AppSignIn.own(x.getRequestURI().getPath()) && AppSignIn.on())) {
             // at an MCP address, while apps sign in here, a bearer that is not a key is an app's token, good or not (2026-12-05)
             String bearer = auth.substring(7).strip();
+            if (bearer.startsWith(OperatorApi.PREFIX)) throw ProtocolError.forbidden(OperatorApi.OPENS_NO_LIBRARY);   // good or not: it is no key of a library's (2026-12-09)
             if (!bearer.startsWith(ApiKeys.PREFIX) && AppSignIn.mcp(x.getRequestURI().getPath()) && AppSignIn.on()) return AppSignIn.who(this, x, bearer);
             AccountStore.Key k = store.resolveKey(bearer);
             AccountStore.Account a = k == null ? null : store.account(k.account());
@@ -340,8 +356,9 @@ public final class AccountService {
             throw ProtocolError.forbidden("This account has no library it may open.");
         }
         if (!lib.active()) {   // taken out of service: being moved or brought back for a minute, or removed or let go for good
-            boolean moving = lib.state().equals("moving");
-            String said = moving ? Pages.t("The library {0} is being moved. Ask again in a minute.", lib.title()) : Pages.t("The library {0} is no longer served here.", lib.title());
+            boolean moving = lib.state().equals("moving") || lib.state().equals("converting");   // or encrypted or opened again in place (stage 4b), with how far it has come
+            String said = lib.state().equals("converting") ? ServiceEncryption.busySaid(store, lib)
+                    : moving ? Pages.t("The library {0} is being moved. Ask again in a minute.", lib.title()) : Pages.t("The library {0} is no longer served here.", lib.title());
             if (who.browser() && method.equals("GET")) { if (!moving) store.sessionLibrary(who.session(), ""); x.getRequestBody().close(); Pages.redirect(x, noted("/account", said, who.session())); return; }
             throw moving ? ProtocolError.unavailable(said) : ProtocolError.forbidden(said);
         }
@@ -360,7 +377,8 @@ public final class AccountService {
         boolean byItself = method.equals("GET") && path.equals(Held.RUNS_STRIP);
         AccountStore.Signing signing = store.signing();
         // the statement names the start of the library it is made for: a start that has been replaced does not answer it
-        passOn(x, lib, method, byItself, who, epoch -> Statement.sign(signing.key(), signing.kid(), Statement.Claims.now(issuer, lib.id(), who.account().id(), who.account().name(), level, who.via()).epoch(epoch)));
+        // and the key or the app's connection the caller came with, by its id: a use started under it is written down as made with it (2026-12-09)
+        passOn(x, lib, method, byItself, who, epoch -> Statement.sign(signing.key(), signing.kid(), Statement.Claims.now(issuer, lib.id(), who.account().id(), who.account().name(), level, who.via()).epoch(epoch).by(who.key() == null ? "" : who.key().id())));
     }
 
     /**
@@ -525,18 +543,26 @@ public final class AccountService {
             String named = query(x).getOrDefault("library", "");
             AccountStore.Library lib = who.key() == null && !named.isEmpty() ? store.library(named) : libraryOf(who);
             if (lib == null || !lib.active() || !lib.owner().equals(who.account().id())) throw ProtocolError.forbidden(Pages.t("Only the person who keeps a library takes it home."));
-            LazyBody out = new LazyBody(x, "application/zip");
-            x.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + LibraryArchive.fileName(lib) + "\"");
-            x.getResponseHeaders().set("Cache-Control", "no-store");
-            try { runner.archive(lib, out, address()); out.flush(); }
-            catch (IOException | RuntimeException e) {
-                if (out.started()) { LOG.warn("The archive of the library {} ended short: {}", lib.id(), e.toString()); return; }   // begun: it ends short, which the person's download shows
-                x.getResponseHeaders().remove("Content-Disposition");
-                if (e instanceof Node.Packing) x.getResponseHeaders().set("Retry-After", "60");
-                throw e instanceof ProtocolError pe ? pe : ProtocolError.unavailable(e.getMessage());
-            }
-            AccountActs.audit(store, AccountActs.By.of(who, x), "library_archived", who.account().id(), lib.id(), null);
+            sendArchive(x, lib, AccountActs.By.of(who, x));
         } finally { Chrome.clear(); }
+    }
+
+    /**
+     * A library's archive, streamed as it is made, and written to the audit log once it is all sent: for its keeper, and for a program of
+     * the operator's (OperatorApi). Refused before anything is sent, it says why in the protocol's form; begun, it ends short.
+     */
+    void sendArchive(HttpExchange x, AccountStore.Library lib, AccountActs.By by) throws IOException {
+        LazyBody out = new LazyBody(x, "application/zip");
+        x.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + LibraryArchive.fileName(lib) + "\"");
+        x.getResponseHeaders().set("Cache-Control", "no-store");
+        try { runner.archive(lib, out, address()); out.flush(); }
+        catch (IOException | RuntimeException e) {
+            if (out.started()) { LOG.warn("The archive of the library {} ended short: {}", lib.id(), e.toString()); return; }   // begun: it ends short, which the person's download shows
+            x.getResponseHeaders().remove("Content-Disposition");
+            if (e instanceof Node.Packing) x.getResponseHeaders().set("Retry-After", "60");
+            throw e instanceof ProtocolError pe ? pe : ProtocolError.unavailable(e.getMessage());
+        }
+        AccountActs.audit(store, by, "library_archived", lib.owner(), lib.id(), null);
     }
 
     // ---- accounts and libraries made ----
@@ -551,11 +577,24 @@ public final class AccountService {
 
     static Made newAccount(AccountStore store, Path root, String name, String mail, boolean admin, String by) throws IOException { return newAccount(store, root, name, mail, admin, by, true); }
 
-    static Made newAccount(AccountStore store, Path root, String name, String mail, boolean admin, String by, boolean withLibrary) throws IOException {
+    static Made newAccount(AccountStore store, Path root, String name, String mail, boolean admin, String by, boolean withLibrary) throws IOException { return newAccount(store, root, name, mail, admin, by, withLibrary, ""); }
+
+    /** The same, with a reference of the program's own that made it ({@code ref}, "" for none; OperatorApi). */
+    static Made newAccount(AccountStore store, Path root, String name, String mail, boolean admin, String by, boolean withLibrary, String ref) throws IOException {
         if (withLibrary && onNodes(store) && Nodes.liveIn(store).isEmpty()) throw new IOException(Pages.t("No machine of this service answers now. Ask again in a minute."));   // its library is made on a node: none answers, no account
-        AccountStore.Account a = store.createAccount(name, mail, admin);
-        AccountStore.Library lib = withLibrary ? newLibrary(store, root, a, a.name()) : null;
-        return new Made(a, lib, store.newInvite(a.id(), by, JOIN_DAYS));
+        AccountStore.Account a = store.createAccount(name, mail, admin, ref);
+        String code;
+        AccountStore.Library lib;
+        // an account whose library could not be made is taken away again, and the failure said: nothing is left half-made, and a second ask
+        // can make it whole (2026-12-09: accounts made at once were left with no library, their refs holding them)
+        try {
+            code = store.newInvite(a.id(), by, JOIN_DAYS);
+            lib = withLibrary ? newLibrary(store, root, a, a.name()) : null;
+        } catch (IOException | RuntimeException e) {
+            try { store.discardAccount(a.id()); } catch (IOException | RuntimeException also) { e.addSuppressed(also); LOG.warn("An account made a moment ago could not be taken away again ({}): {}", a.id(), also.getMessage()); }
+            throw e;
+        }
+        return new Made(a, lib, code);
     }
 
     /**
@@ -575,31 +614,88 @@ public final class AccountService {
      */
     static boolean onNodes(AccountStore store) throws IOException { return !Node.ownOn() && !store.nodes().isEmpty(); }
 
-    /** A new library kept by an account: its folder under the root, made as a library is made, and written down in the store. */
+    /**
+     * How long a make of an account or a library may take at most (a node's make is given a minute): a library name is claimed for this
+     * long while its library is made, and an account with no library yet is taken for one still being made for this long after it was made.
+     */
+    static final long MAKE_MS = 10 * 60_000L;
+
+    /** The claim a library name is taken by in the store while its library is made ({@link AccountStore#duty}), the same kind the scheduler takes. */
+    static final String NAME_CLAIM = "library-name:";
+
+    /**
+     * A new library kept by an account: its name taken, its folder made under the root or on a node, the library made in it, and written
+     * down in the store.
+     *
+     * <p>The name is TAKEN in the store before any folder is made, on this machine's disk and on a node's alike: a claim of the name
+     * ({@link #NAME_CLAIM}) by this call alone, which every process of the service and the command line see, so two makes at once never use
+     * one name, never share a folder, and never leave a folder made for a name another holds (2026-12-09). A name held by another make, or
+     * already a library's, moves to the next number. The claim is let go when the make ends, well or not; once the library's row is written
+     * the name is that row's own (the store holds each name once); a process that dies midway leaves the claim to lapse after
+     * {@link #MAKE_MS}. On this machine's disk the folder is still made with {@code createDirectory}, so a folder left there from before is
+     * never used: the next number is taken.
+     */
     static AccountStore.Library newLibrary(AccountStore store, Path root, AccountStore.Account keeper, String title) throws IOException {
-        String name = freeName(store, keeper);
-        if (onNodes(store)) {   // this machine runs no libraries (accounts_node off) and the service has nodes: one makes it on its own disk, where it will run (stage 4, step 5)
-            String t = title == null || title.isBlank() ? keeper.name() : title.strip();
-            Nodes.Made m = Nodes.make(store, issuer(""), name, t);
-            store.addLibrary(m.id(), name, t, keeper.id(), m.folder());
-            store.libraryHome(m.id(), m.node());   // the node whose disk holds it (ROB 3)
-            return store.library(m.id());
+        String holder = AccountStore.id("mk"), t = title == null || title.isBlank() ? keeper.name() : title.strip();
+        boolean nodes = onNodes(store), encrypted = Encryption.forService();   // decided once for this make, here or on a node
+        for (int n = 1; ; n++) {
+            String name = nameAfter(keeper, n);
+            if (store.libraryByName(name) != null || !store.duty(NAME_CLAIM + name, holder, MAKE_MS)) continue;   // a library's, or another make's now
+            try {
+                if (store.libraryByName(name) != null) continue;   // written down between the look and the claim
+                if (nodes) {   // this machine runs no libraries (accounts_node off) and the service has nodes: one makes it on its own disk, where it will run (stage 4, step 5)
+                    Nodes.Made m = Nodes.make(store, issuer(""), name, t, encrypted);
+                    written(store, m.id(), () -> { store.addLibrary(m.id(), name, t, keeper.id(), m.folder()); store.libraryHome(m.id(), m.node()); });   // the node whose disk holds it (ROB 3)
+                    return store.library(m.id());
+                }
+                Path folder = LibraryPlaces.newFolder(root, name);
+                Files.createDirectories(folder.getParent());
+                try { Files.createDirectory(folder); } catch (FileAlreadyExistsException leftOver) { continue; }   // a folder from before, nobody's library: the next number
+                String keyed = null;
+                try {
+                    // encrypted from its birth: its id first, its key wrapped into the store, its record into its folder, then its files (stage 3)
+                    if (encrypted) { keyed = LibraryStore.newId(); LibraryKeys.make(store, keyed, t, LibraryPlaces.library(folder)); }
+                    LibraryStore ls = new LibraryStore(LibraryPlaces.library(folder));
+                    if (keyed != null) ls.mint(keyed);
+                    ls.init();
+                    ls.setName(t);
+                    String id = ls.identity().id();
+                    written(store, id, () -> { store.addLibrary(id, name, t, keeper.id(), folder.toString()); store.libraryHome(id, Node.at(store, root)); });   // this machine's node, when it runs one
+                    return store.library(id);
+                } catch (IOException | RuntimeException e) {
+                    try { LibraryPlaces.remove(folder); } catch (IOException also) { e.addSuppressed(also); }   // the folder made above is this call's alone
+                    if (keyed != null) { try { LibraryKeys.destroy(store, keyed); } catch (IOException also) { e.addSuppressed(also); } }   // and the key made for it, a fresh id's alone
+                    throw e;
+                }
+            } finally {
+                try { store.dutyGone(NAME_CLAIM + name, holder); } catch (IOException e) { LOG.warn("The claim of the library name {} could not be let go; it lapses by itself: {}", name, e.getMessage()); }
+            }
         }
-        Path folder = LibraryPlaces.newFolder(root, name);
-        LibraryStore ls = new LibraryStore(LibraryPlaces.library(folder));
-        ls.init();
-        String t = title == null || title.isBlank() ? keeper.name() : title.strip();
-        ls.setName(t);
-        store.addLibrary(ls.identity().id(), name, t, keeper.id(), folder.toString());
-        store.libraryHome(ls.identity().id(), Node.at(store, root));   // this machine's node, when it runs one
-        return store.library(ls.identity().id());
+    }
+
+    private interface Writing { void run() throws IOException; }
+
+    /** A new library's row and its home written down; when the second cannot be, the first is taken away again, so no row is left without its folder. */
+    private static void written(AccountStore store, String id, Writing w) throws IOException {
+        try { w.run(); }
+        catch (IOException | RuntimeException e) {
+            try { store.discardLibrary(id); } catch (IOException | RuntimeException also) { e.addSuppressed(also); }
+            throw e;
+        }
     }
 
     /** A short name for a new library of an account's, no other library's: its sign-in name, with a number after it when that is taken. */
     static String freeName(AccountStore store, AccountStore.Account keeper) throws IOException {
-        String base = keeper.login().replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", ""), name = base.isEmpty() ? "library" : base;
-        for (int n = 2; store.libraryByName(name) != null; n++) name = (base.isEmpty() ? "library" : base) + "-" + n;
+        String name = nameAfter(keeper, 1);
+        for (int n = 2; store.libraryByName(name) != null; n++) name = nameAfter(keeper, n);
         return name;
+    }
+
+    /** The {@code n}th name a library of an account's may have: its sign-in name ("library" when none of it is a letter a-z or a digit), then with -2, -3. */
+    static String nameAfter(AccountStore.Account keeper, int n) {
+        String base = keeper.login().replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
+        String b = base.isEmpty() ? "library" : base;
+        return n <= 1 ? b : b + "-" + n;
     }
 
     // ---- the call a library passes on: its people and their keys ----
@@ -723,8 +819,12 @@ public final class AccountService {
         if (!start) {
             if (!keyed(args)) { refused(x, door, "A use is ended by the library that has it."); return; }
             String state = args.path("state").asText("done");
+            if (!Set.of("done", "stopped", "failed").contains(state)) state = "done";
+            // stopped at a cap, as the library says beside the state (2026-12-09); not when the account was suspended or is being deleted,
+            // which stops its work through the same watch
+            if (state.equals("stopped") && ServiceUses.CAP.equals(args.path("why").asText(""))) state = cappedOrStopped(args.path("use").asText(""));
             AccountStore.Use u;
-            try { u = Uses.end(store, spending, args.path("use").asText(""), Set.of("done", "stopped", "failed").contains(state) ? state : "done"); }
+            try { u = Uses.end(store, spending, args.path("use").asText(""), state); }
             catch (IOException e) { LOG.warn("The end of the use {} could not be written: {}", args.path("use").asText(""), e.getMessage()); json(x, 503, error("unavailable", "The end could not be written; tell it again.")); return; }   // the library keeps it, and tells it again
             ObjectNode o = Statement.M.createObjectNode();
             o.put("closed", u != null);
@@ -764,9 +864,33 @@ public final class AccountService {
             String payer = kind.equals(CapsSpending.ADD) || kind.equals(CapsSpending.UPLOAD) ? "operator" : OwnKeys.payerFor(store, account, args.path("entry").asText(""));
             u = Uses.start(store, spending, account, lib.id(), kind, args.path("entry").asText(""), payer,
                     Math.round(args.path("estimate_dollars").asDouble(0) * 1_000_000), args.path("estimate_minutes").asLong(0), args.path("job").asText(""),
-                    Math.round(args.path("next_step_dollars").asDouble(0) * 1_000_000));
+                    Math.round(args.path("next_step_dollars").asDouble(0) * 1_000_000), null, useBy(c, account));
         } finally { Chrome.clear(); }
         useAnswer(x, u);
+    }
+
+    /** A use a library says a cap stopped: {@code capped}, unless its account is not active now (suspended or being deleted): then {@code stopped}. */
+    private String cappedOrStopped(String use) throws IOException {
+        AccountStore.Use u = store.use(use);
+        AccountStore.Account a = u == null ? null : store.account(u.account());
+        return a != null && !a.active() ? "stopped" : "capped";
+    }
+
+    /**
+     * Who made a use, from the statement the service signed for its request (2026-12-09): how the caller came, and for a key or an app's
+     * connection of {@code account}'s, its id and its label as they are now, at the use's start. A key or a connection that is not the
+     * account's (none is, but a statement is read as it says) is written down by how it came alone.
+     */
+    private AccountStore.UseBy useBy(Statement.Claims c, String account) throws IOException {
+        String via = c.via(), id = c.by();
+        if (id.isEmpty()) return new AccountStore.UseBy(via, "", "");
+        if (via.equals(Statement.KEY) || via.equals(Statement.KEY_READ)) {
+            for (AccountStore.Key k : store.keys(account)) if (k.id().equals(id)) return new AccountStore.UseBy(via, id, k.label());
+        } else if (via.equals(Statement.APP) || via.equals(Statement.APP_READ)) {
+            AccountStore.AppConnection a = store.appConnection(id);
+            if (a != null && a.account().equals(account)) return new AccountStore.UseBy(via, id, a.name());
+        }
+        return new AccountStore.UseBy(via, "", "");
     }
 
     /** A use as the library is told it: its id and state, the sentence, the key its end is told with, its ceilings. */
@@ -810,7 +934,8 @@ public final class AccountService {
             if (full != null) { refusedUse(x, full); return; }
             AccountStore.Use u = Uses.start(store, spending, guest.id(), lib.id(), args.path("kind").asText("other"), args.path("entry").asText(""), "operator",
                     Math.round(args.path("estimate_dollars").asDouble(0) * 1_000_000), args.path("estimate_minutes").asLong(0), args.path("job").asText(""),
-                    Math.round(args.path("next_step_dollars").asDouble(0) * 1_000_000), new FreeCalls.Asked(c.addr(), signIn, () -> FreeCalls.take(store, guest.id(), mark, signIn)));
+                    Math.round(args.path("next_step_dollars").asDouble(0) * 1_000_000), new FreeCalls.Asked(c.addr(), signIn, () -> FreeCalls.take(store, guest.id(), mark, signIn)),
+                    new AccountStore.UseBy(Statement.FREE, "", ""));   // a caller with no account: nothing more of it is written down (2026-12-09)
             useAnswer(x, u);
         } finally { Chrome.clear(); }
     }
@@ -874,7 +999,7 @@ public final class AccountService {
      * that is told 429 reports a failed connection, and some drop the body); for a program, the protocol's error. An account's refusal is
      * written to the audit log, at most once a minute.
      */
-    private void tooMany(HttpExchange x, Who who, String path, String method, RateLimits.Refused r) throws IOException {
+    void tooMany(HttpExchange x, Who who, String path, String method, RateLimits.Refused r) throws IOException {
         if (who != null) limits.noted(who.account(), AccountActs.By.of(who, x), r.limit());
         RateLimits.retryAfter(x, r);
         Chrome.here(Chrome.choose(null, null, query(x).get(Chrome.QUERY), Pages.cookie(x, Chrome.COOKIE), x.getRequestHeaders().getFirst("Accept-Language")));

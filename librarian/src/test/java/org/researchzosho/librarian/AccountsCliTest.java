@@ -1,11 +1,14 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Keys;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.researchzosho.Config;
 
+import java.io.IOException;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +26,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * sentence that the computer's own library is safe and how to get back to it.
  */
 class AccountsCliTest {
+    /** What a library's line ends with: under the tests' switch every library is encrypted, and said so (stage 4a). */
+    static final String ENC = Keys.switchEncryptsNew() ? "  encrypted" : "";
+
+    /**
+     * serve's first lines, found by what they say: its line of encryption (said when the service encrypts or keeps an encrypted library,
+     * as every service does under the tests' switch) checked on its own and left out, the others in their order.
+     */
+    static List<String> startedSaid(AccountService svc) throws IOException {
+        List<String> all = AccountsCli.started(svc, "http://127.0.0.1:1");
+        List<String> enc = all.stream().filter(l -> l.startsWith("  Encryption: ")).toList();
+        assertEquals(Keys.switchEncryptsNew() ? 1 : 0, enc.size(), "a line of encryption under the tests' switch alone: " + all);
+        return all.stream().filter(l -> !l.startsWith("  Encryption: ")).toList();
+    }
+
 
     /**
      * The service's settings whose defaults the lines read below are written for: set to their defaults here, never taken from the home as
@@ -85,14 +102,14 @@ class AccountsCliTest {
             assertEquals("No account yet. Make the first one with: researchzosho accounts add \"<your name>\" --admin\n", cli("accounts").out());
             Ran ann = cli("accounts", "add", "Ann Example", "--admin");
             assertTrue(ann.out().startsWith("An account is made for Ann Example, with a library of its own (ann-example).\nSend them this link. It works once, for 7 days; there they choose their password:\nhttp://127.0.0.1:4649/join?code="), ann.out());
-            assertEquals("Ann Example  (runs the service)  (has not chosen a password yet)\n    ann-example  \"Ann Example\"  keeps it\n", cli("accounts").out());
+            assertEquals("Ann Example  (runs the service)  (has not chosen a password yet)\n    ann-example  \"Ann Example\"  keeps it" + ENC + "\n", cli("accounts").out());
             assertTrue(cli("accounts", "link", "Ann Example").out().startsWith("A new link for Ann Example."));
             assertTrue(cli("accounts", "key", "Ann Example", "--read", "a script").out().startsWith("A key of Ann Example for \"Ann Example\", which reads."));
             assertEquals("A library \"Second\" is made (ann-example-2), kept by Ann Example. They open it from their account page.\n", cli("accounts", "library", "Ann Example", "Second").out());
             try (AccountStore store = AccountService.openStore()) {
                 AccountService svc = AccountService.start(store, "127.0.0.1", 0, self -> new ChildLibraries(store, self));
                 try {
-                    List<String> said = AccountsCli.started(svc, "http://127.0.0.1:1");
+                    List<String> said = startedSaid(svc);
                     assertEquals(List.of("The account service is at " + svc.url() + ". People sign in there, and each account has a library of its own.",
                             "  1 account, 2 libraries, kept under " + AccountService.root() + ".",
                             "  New accounts: you make them (researchzosho accounts add \"<name>\" prints the link to send).",
@@ -122,7 +139,7 @@ class AccountsCliTest {
         assertTrue(lines.get(2).matches("http://127\\.0\\.0\\.1:4649/join\\?code=[A-Za-z0-9_-]{20,}"), lines.get(2));
         assertEquals(0, run("add", "Ben Example", "--mail", "ben@example.org").code());
         assertEquals(1, run("add", "ann example").code(), "a name is taken once");
-        assertEquals("Ann Example  (runs the service)  (has not chosen a password yet)\n    ann-example  \"Ann Example\"  keeps it\nBen Example <ben@example.org>  (has not chosen a password yet)\n    ben-example  \"Ben Example\"  keeps it\n", run("list").out());
+        assertEquals("Ann Example  (runs the service)  (has not chosen a password yet)\n    ann-example  \"Ann Example\"  keeps it" + ENC + "\nBen Example <ben@example.org>  (has not chosen a password yet)\n    ben-example  \"Ben Example\"  keeps it" + ENC + "\n", run("list").out());
         Ran link = run("link", "Ben Example");
         assertTrue(link.out().startsWith("A new link for Ben Example. It works once, for 7 days, and the one before it no longer opens:\nhttp://127.0.0.1:4649/join?code="), link.out());
         assertEquals("A library \"Harbour history\" is made (ann-example-2), kept by Ann Example. They open it from their account page.\n", run("library", "Ann Example", "Harbour", "history").out());
@@ -148,7 +165,7 @@ class AccountsCliTest {
         try (AccountStore store = AccountService.openStore()) {
             AccountService svc = AccountService.start(store, "127.0.0.1", 0, self -> new ChildLibraries(store, self));
             try {
-                List<String> said = AccountsCli.started(svc, "http://127.0.0.1:1");
+                List<String> said = startedSaid(svc);
                 assertEquals("The account service is at " + svc.url() + ". People sign in there, and each account has a library of its own.", said.get(0));
                 assertEquals("  2 accounts, 3 libraries, kept under " + AccountService.root() + ".", said.get(1));   // Ben's account waits for its day, with its library
                 assertEquals("  New accounts: you make them (researchzosho accounts add \"<name>\" prints the link to send).", said.get(2));
@@ -159,13 +176,13 @@ class AccountsCliTest {
                 assertTrue(said.get(7).startsWith("  missing: No model answers at http://127.0.0.1:1."), said.get(7));
                 assertEquals(8, said.size(), said.toString());
                 Config.set(LibraryPlaces.COPIES, tmp.resolve("copies").toString());
-                try { assertEquals("  Copies: in " + tmp.resolve("copies").toAbsolutePath().normalize() + ", brought up to date when a library goes to sleep, after each job, and every 10 minutes when something changed.", AccountsCli.started(svc, "http://127.0.0.1:1").get(5)); }
+                try { assertEquals("  Copies: in " + tmp.resolve("copies").toAbsolutePath().normalize() + ", brought up to date when a library goes to sleep, after each job, and every 10 minutes when something changed.", startedSaid(svc).get(5)); }
                 finally { Config.set(LibraryPlaces.COPIES, ""); }
                 Node.SLEEP_AFTER_MS = 60_000L;
-                try { assertTrue(AccountsCli.started(svc, "http://127.0.0.1:1").get(4).startsWith("  Libraries: one with nothing to do for a minute is stopped, and the next request starts it again."), "one minute is a minute"); }
+                try { assertTrue(startedSaid(svc).get(4).startsWith("  Libraries: one with nothing to do for a minute is stopped, and the next request starts it again."), "one minute is a minute"); }
                 finally { Node.SLEEP_AFTER_MS = null; }
                 Node.SLEEP_AFTER_MS = 0L;
-                try { assertTrue(AccountsCli.started(svc, "http://127.0.0.1:1").get(4).startsWith("  Libraries: none is ever stopped for having nothing to do (accounts_sleep_after is off)."), "and off is said as off"); }
+                try { assertTrue(startedSaid(svc).get(4).startsWith("  Libraries: none is ever stopped for having nothing to do (accounts_sleep_after is off)."), "and off is said as off"); }
                 finally { Node.SLEEP_AFTER_MS = null; }
             } finally { svc.stop(); }
         }

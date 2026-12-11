@@ -38,6 +38,12 @@ public interface ChatIo extends AutoCloseable {
 
     @Override void close();
 
+    /**
+     * The history kept from now on in {@code file}, read again from there; null: none kept (the library is being encrypted or opened, and the
+     * chat writes nothing into it meanwhile, stage 4b).
+     */
+    default void historyAt(Path file) { }
+
     /** Where the history is kept: in the library, beside the conversations. */
     static Path historyFile(LibraryStore store) { return store.root().resolve("catalog").resolve("chat").resolve("history"); }
 
@@ -92,7 +98,15 @@ public interface ChatIo extends AutoCloseable {
             catch (RuntimeException e) { terminal.writer().println(shown); terminal.writer().flush(); }
         }
 
+        @Override public void historyAt(Path file) {
+            if (file == null) { reader.setVariable(LineReader.DISABLE_HISTORY, true); return; }
+            reader.setVariable(LineReader.HISTORY_FILE, file);
+            try { reader.getHistory().attach(reader); } catch (RuntimeException ignored) { }
+            reader.setVariable(LineReader.DISABLE_HISTORY, false);
+        }
+
         @Override public void close() {
+            if (Boolean.TRUE.equals(reader.getVariable(LineReader.DISABLE_HISTORY))) { try { terminal.close(); } catch (IOException ignored) { } return; }   // stepped aside: nothing written into the library
             try { reader.getHistory().save(); } catch (IOException | RuntimeException ignored) { }
             try { terminal.close(); } catch (IOException ignored) { }
         }

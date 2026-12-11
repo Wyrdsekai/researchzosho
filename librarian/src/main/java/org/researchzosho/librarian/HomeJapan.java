@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -444,7 +445,7 @@ public final class HomeJapan {
         Path dir = store.root().resolve("catalog").resolve("home-cache"), f = dir.resolve("jp-near-" + CareerSources.id(town.toLowerCase(Locale.ROOT) + "|" + pref + "|" + km) + ".json");
         try {
             if (Files.isRegularFile(f)) {
-                JsonNode j = M.readTree(f.toFile());
+                JsonNode j = JsonFiles.read(M, f);
                 if (LocalDate.parse(j.path("at").asText("2000-01-01")).plusDays(31).isAfter(LocalDate.now())) return new Lookup(j.path("where").asText(""), j.path("ja").asText(""), j.path("en").asText(""), j.path("code").asText(""), j.path("lat").asDouble(0), j.path("lon").asDouble(0), HomeCut.list(j.path("towns")));
             }
         } catch (IOException | RuntimeException stale) { /* looked up again */ }
@@ -456,7 +457,7 @@ public final class HomeJapan {
             Files.createDirectories(dir);
             ObjectNode o = M.createObjectNode().put("town", town).put("pref", pref).put("km", km).put("at", LocalDate.now().toString()).put("where", l.where()).put("ja", l.ja()).put("en", l.en()).put("code", l.code()).put("lat", l.lat()).put("lon", l.lon());
             HomeCut.put(o, "towns", l.towns());
-            M.writerWithDefaultPrettyPrinter().writeValue(f.toFile(), o);
+            JsonFiles.write(M.writerWithDefaultPrettyPrinter(), f, o);
         } catch (IOException ignored) { }
         return l;
     }

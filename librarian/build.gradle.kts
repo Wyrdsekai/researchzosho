@@ -1,3 +1,7 @@
+import java.security.SecureRandom
+import java.time.Instant
+import java.util.HexFormat
+
 val jacksonVersion: String by extra
 
 plugins {
@@ -43,7 +47,26 @@ dependencies {
     // HTTP: java.net.http, no dependency. The daemon: com.sun.net.httpserver, no dependency.
 }
 
-tasks.test {
+// The suite's scratch home is emptied before every run by Gradle's own delete: a link in that folder is removed as a link and never gone
+// through (followSymlinks is false), so a folder a test linked to from there, which may be the person's, keeps its files. Kotlin's
+// File.deleteRecursively(), which stood here until 0.8.7, goes through a link to a folder and deletes what is behind it.
+val emptyTestHome = tasks.register<Delete>("emptyTestHome") { delete(layout.buildDirectory.dir("test-home")) }
+
+// The file layer (org.researchzosho.files): every test runs with each library's root through the layer, in strict mode, where a step out of
+// the layer fails the test that made it: a path of the layer given to the old file API, compared with a plain path, or a plain path the
+// program uses inside a library's root (Strict). Java's own file system is the layer's plain world for that (StrictDefaultProvider), which
+// is how a plain path's silent comparison with a path of the layer is seen; and what a library process a test starts finds is written
+// into the same folder, which the run reads at its end. -Player=plain runs the tests as the program runs today, every root plain.
+val layerStrict = layout.buildDirectory.dir("layer-strict").get().asFile
+val layerPlain = providers.gradleProperty("layer").orNull == "plain"
+// -Player=encrypted: strict mode, and every library's root encrypted (stage 2 of the file layer, SealSwitch), each under a key of its own
+// from a secret made for this run alone; after each test every file on disk under an encrypted root must be one the layer wrote (SealGuard).
+// The plain set is not run after it. Production has no way to this: the property is the test task's.
+val layerEncrypted = providers.gradleProperty("layer").orNull == "encrypted"
+
+/** What every run of the suite is given; {@code home} names its scratch home under the build folder, {@code emptied} the task that empties it. */
+fun Test.suite(home: String, emptied: TaskProvider<Delete>) {
+    dependsOn(emptied)
     useJUnitPlatform()
     // Two tiers (0.8.5). -Ptier=one, the public CI's command, leaves out the classes of gates-only-tests.txt: the tests that start a
     // real program, open a raw socket, sleep or measure real time, which a shared runner fails now and then for no fault of the
@@ -75,11 +98,11 @@ tasks.test {
 
     // and it must never WRITE it either: every test runs with a scratch user.home under the build folder
     // (the settings tests set and cleared keys in the developer's real config file until 0.6.0)
-    val testHome = layout.buildDirectory.dir("test-home").get().asFile
+    val testHome = layout.buildDirectory.dir(home).get().asFile
     // emptied at every run's start: a run stopped in the middle of a test never reaches its @AfterEach, and what that test had set in
     // its fork's home (a setting, a lock, a pid record) was found by the next run's fork of the same number (2026-11-26: the nights
     // left off by a stopped run turned AccountsCliTest red in the next whole run). ForkHomeTest pins that each fork starts empty.
-    doFirst { testHome.deleteRecursively(); testHome.mkdirs() }
+    doFirst { testHome.mkdirs() }   // emptied before the run by emptyTestHome (above tasks.test)
     // and the libraries a stopped run left running are ended: a test that starts libraries in processes of their own (ChildLibraries) and is
     // stopped in its middle leaves them running, their parent gone, each holding its port and its folder (2026-11-26: three after three
     // stopped workers). Such a process is known by what it carries: this tree's test classes on its class path, which only a test JVM and
@@ -133,6 +156,14 @@ tasks.test {
     environment("RESEARCHZOSHO_FALLBACK_SEARCH_DEFAULT", "off")
     // and the settings folder follows user.home, which each test sets: a developer's RESEARCHZOSHO_HOME never reaches the suite
     environment("RESEARCHZOSHO_HOME", "")
+    // and the install count reads the person's DO_NOT_TRACK, which is not of the program's kind, so it is emptied here (0.8.8)
+    environment("DO_NOT_TRACK", "")
+    // and the AWS sign-in of the machine that runs the suite is never used (0.8.8): the aws command is a program that is not there, the
+    // machine's own role is not asked for, and none of the developer's AWS variables reaches a test or a process it starts. A test of
+    // Amazon Bedrock stands in its own identity (StandInAws). AwsSuiteGuardTest pins it.
+    environment("RESEARCHZOSHO_AWS_CLI", "researchzosho-suite-has-no-aws-command")
+    environment("AWS_EC2_METADATA_DISABLED", "true")
+    doFirst { environment.keys.filter { it.startsWith("AWS_") && it != "AWS_EC2_METADATA_DISABLED" }.toList().forEach { environment.remove(it) } }
     // one JVM runs three hundred classes whose statics accumulate; Gradle's default 512 MB heap ran out on the 4800×3000 picture test once (2026-10-09)
     maxHeapSize = "2g"
     systemProperty("user.home", testHome.path)
@@ -170,6 +201,71 @@ tasks.test {
     // InstalledLauncherTest runs the start scripts an install ships
     dependsOn("startScripts", "zoshoScript")
     systemProperty("launchers.dirs", listOf("scripts", "scripts-zosho").joinToString(File.pathSeparator) { layout.buildDirectory.dir(it).get().asFile.path })
+}
+
+// The classes whose road is another when a library's root is plain, as the program runs today (the index memory-mapped, an outside program
+// given the files themselves, a record's path read back without a layer): run plain as well, by testPlain, after the strict run of every
+// class. In a home of their own: the strict run's fork homes are not empty by then.
+val emptyPlainTestHome = tasks.register<Delete>("emptyPlainTestHome") { delete(layout.buildDirectory.dir("test-home-plain")) }
+val plainLines = file("plain-tests.txt").readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+val plainTests = plainLines.map { it.split(Regex("\\s+"))[0] }
+// the classes that cannot run in strict mode at all (a Unix socket's address needs Java's own file system): plain only
+val plainOnly = plainLines.filter { it.endsWith(" plain-only") }.map { it.split(Regex("\\s+"))[0] }
+val testPlain = tasks.register<Test>("testPlain") {
+    description = "Runs the classes of plain-tests.txt with every library's root plain, as the program runs today."
+    group = "verification"
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    suite("test-home-plain", emptyPlainTestHome)
+    filter { plainTests.forEach { includeTestsMatching(it) }; isFailOnNoMatchingTests = false }
+    shouldRunAfter(tasks.test)
+}
+// a run of some classes alone (--tests) is not followed by the plain ones
+val someTestsOnly = gradle.startParameter.taskRequests.any { r -> r.args.any { it == "--tests" || it.startsWith("--tests=") } }
+
+tasks.test {
+    suite("test-home", emptyTestHome)
+    if (!layerPlain) {
+        doFirst { layerStrict.deleteRecursively(); layerStrict.mkdirs() }
+        jvmArgs("-Djava.nio.file.spi.DefaultFileSystemProvider=org.researchzosho.files.StrictDefaultProvider", "-Dresearchzosho.layer.strict=" + layerStrict.path)
+        if (layerEncrypted) {
+            jvmArgs("-Dresearchzosho.layer.encrypted=" + HexFormat.of().formatHex(ByteArray(32).also { SecureRandom().nextBytes(it) }))
+            // a step out of the layer in a page's handler leaves its answer unsent, and a test with no time of its own would wait for ever:
+            // here a test fails after five minutes instead, so the run ends and says which
+            systemProperty("junit.jupiter.execution.timeout.default", "5m")
+        }
+        doLast {
+            val found = (layerStrict.listFiles { f -> f.name.startsWith("escapes-") } ?: arrayOf()).flatMap { it.readLines() }.filter { it.isNotBlank() }
+            if (found.isNotEmpty()) throw GradleException("The file layer was stepped out of " + found.size + " time(s), in a test or in a process a test started:\n" + found.distinct().take(40).joinToString("\n"))
+        }
+        filter { plainOnly.forEach { excludeTestsMatching(it) }; isFailOnNoMatchingTests = false }
+        if (!someTestsOnly && !layerEncrypted) finalizedBy(testPlain)
+        // encrypted-later.txt: the tests the encrypted run leaves out (EncryptedLater), each with the stage that lifts it. A whole run
+        // records what it skips (SkipRecord), by kind; at the end of a whole encrypted run, a test it skipped that is neither on the list
+        // nor skipped by the last whole strict run fails the run, so nothing is left out of it unnamed
+        systemProperty("researchzosho.encrypted.later", file("encrypted-later.txt").path)
+        systemProperty("researchzosho.layer.outside", file("layer-outside.txt").path)
+        inputs.file("encrypted-later.txt").withPropertyName("encryptedLater").withPathSensitivity(PathSensitivity.RELATIVE)
+        if (!someTestsOnly) {
+            val skips = layout.buildDirectory.dir("test-skips").get().asFile
+            val kind = if (layerEncrypted) "encrypted" else "strict"
+            systemProperty("researchzosho.test.skips", skips.path)
+            doFirst {
+                skips.mkdirs()
+                (skips.listFiles { f -> f.name.startsWith("$kind-") } ?: arrayOf()).forEach { it.delete() }
+                if (!layerEncrypted) File(skips, "strict-whole-run.txt").writeText("a whole strict run began at " + Instant.now() + "\n")
+            }
+            if (layerEncrypted) doLast {
+                fun recorded(k: String) = (skips.listFiles { f -> f.name.startsWith("$k-") && f.name != "strict-whole-run.txt" } ?: arrayOf())
+                    .flatMap { it.readLines() }.filter { it.isNotBlank() }.map { it.substringBefore('\t') }.toSet()
+                if (!File(skips, "strict-whole-run.txt").exists())
+                    throw GradleException("No whole strict run of this tree has recorded what it skips, so what the encrypted run skipped cannot be checked: run the suite once without -Player, then this.")
+                val later = file("encrypted-later.txt").readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.map { it.substringBefore('|').trim() }.toSet()
+                val unnamed = recorded("encrypted") - later - recorded("strict")
+                if (unnamed.isNotEmpty()) throw GradleException("Skipped with every root encrypted, and neither on encrypted-later.txt nor skipped by the strict run:\n" + unnamed.sorted().joinToString("\n"))
+            }
+        }
+    }
 }
 
 tasks.jar {

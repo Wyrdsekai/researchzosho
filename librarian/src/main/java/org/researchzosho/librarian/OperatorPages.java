@@ -1,6 +1,7 @@
 package org.researchzosho.librarian;
 
 import com.sun.net.httpserver.HttpExchange;
+import org.researchzosho.files.Layer;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -108,6 +109,7 @@ final class OperatorPages {
         for (AccountStore.Placement p : store.placements()) where.put(p.id(), p);
         Map<String, String> names = new HashMap<>();
         List<AccountStore.Library> all = store.libraries(), out = new ArrayList<>();
+        boolean shown = Encryption.shown(store);   // off with no encrypted library: as before
         for (AccountStore.Library l : all) names.computeIfAbsent(l.owner(), k -> { try { AccountStore.Account a = store.account(k); return a == null ? k : a.name(); } catch (IOException e) { return k; } });
         b.append("<table class=\"stack libraries\"><thead><tr><th>").append(t("library")).append("</th><th>").append(t("keeper")).append("</th><th>").append(t("where")).append("</th><th>").append(t("size"))
          .append("</th><th>").append(t("copy")).append("</th><th></th></tr></thead><tbody>\n");
@@ -120,6 +122,7 @@ final class OperatorPages {
             Map<String, String> id = Map.of("library", l.id());
             b.append("<tr><td data-l=\"").append(esc(t("library"))).append("\"><b>").append(esc(l.title())).append("</b> <span class=\"k\">").append(esc(l.name())).append("</span>")
              .append(people > 0 ? "<br><span class=\"k\">" + Chrome.now().n(people, "one person let in", "{0} people let in") + "</span>" : "")
+             .append(shown ? "<br><span class=\"k\">" + esc(said(store, l)) + "</span>" : "")
              .append("</td><td data-l=\"").append(esc(t("keeper"))).append("\">").append(esc(names.getOrDefault(l.owner(), l.owner())))
              .append("</td><td data-l=\"").append(esc(t("where"))).append("\">").append(awake ? t("awake on {0}", esc(p.node())) : t("asleep"))
              .append("</td><td data-l=\"").append(esc(t("size"))).append("\">").append(size == null ? t("not measured yet") : Caps.size((size[1] + 999_999) / 1_000_000))
@@ -135,26 +138,39 @@ final class OperatorPages {
             b.append("<h3>").append(t("Out of service")).append("</h3><table class=\"stack\"><tbody>\n");
             for (AccountStore.Library l : out) {
                 List<AccountStore.Aside> aside = store.asides(l.id());
-                String state = switch (l.state()) { case "removed" -> t("deleted"); case "released" -> t("released"); case "moving" -> t("being moved"); default -> esc(l.state()); };
+                String state = switch (l.state()) { case "removed" -> t("deleted"); case "released" -> t("released"); case "moving" -> t("being moved"); case "converting" -> esc(Encryption.word(store, l)); default -> esc(l.state()); };   // being encrypted or opened, with how far (stage 4b)
                 b.append("<tr><td><b>").append(esc(l.title())).append("</b> <span class=\"k\">").append(esc(names.getOrDefault(l.owner(), l.owner()))).append("</span></td><td>").append(state)
                  .append(aside.isEmpty() ? "" : " · " + t("kept aside until {0}", day(aside.get(aside.size() - 1).until()))).append("</td><td>");
-                if (l.state().equals("removed") && !aside.isEmpty() && (Files.isDirectory(LibraryPlaces.library(Path.of(aside.get(aside.size() - 1).path())))
+                Path setAside = aside.isEmpty() ? null : Layer.asItLies(Path.of(aside.get(aside.size() - 1).path()));   // looked at as it lies: it may be a library's own folder, an encrypted one among them
+                if (l.state().equals("removed") && setAside != null && (Files.isDirectory(LibraryPlaces.library(setAside))
                         || !store.asideNode(aside.get(aside.size() - 1).path()).isEmpty() && !store.asideNode(aside.get(aside.size() - 1).path()).equals(Node.at(store, AccountService.root()))))   // set aside on another machine's disk: taken back there
-                    b.append(ask("library-take", Map.of("path", LibraryPlaces.library(Path.of(aside.get(aside.size() - 1).path())).toString(), "account", l.owner()), t("Take it back")));
+                    b.append(ask("library-take", Map.of("path", LibraryPlaces.library(setAside).toString(), "account", l.owner()), t("Take it back")));
                 b.append("</td></tr>\n");
             }
             b.append("</tbody></table>\n");
         }
         b.append("<form method=\"post\" action=\"").append(AccountPages.OPERATOR).append("\" class=\"stack\"><input type=\"hidden\" name=\"op\" value=\"library-make\"><label>").append(t("Make a library for"))
          .append("<br>").append(accountSelect(store, "account", null)).append("</label><label>").append(t("Its title")).append("<br><input name=\"title\" size=\"40\" maxlength=\"120\"></label><button>").append(t("Make a library")).append("</button></form>");
-        b.append("<form method=\"post\" action=\"").append(AccountPages.OPERATOR).append("\" class=\"stack\"><input type=\"hidden\" name=\"op\" value=\"library-take\"><label>").append(t("Take in a library: its folder, or its archive (.rzlib.zip), on this machine"))
-         .append("<br><input name=\"path\" size=\"50\"></label><label>").append(tc("For", "the account a library is taken in for")).append("<br>").append(accountSelect(store, "account", null)).append("</label><button>").append(t("Take it in")).append("</button></form>");
+        // over the web a library is taken back only from where this service set it aside (the "Take it back" of each one above); any other
+        // folder, or an archive, is taken in at the service's machine with researchzosho accounts take (stage 4b)
     }
 
     static String accountSelect(AccountStore store, String name, String chosen) throws IOException {
         StringBuilder b = new StringBuilder("<select name=\"").append(name).append("\">");
         for (AccountStore.Account a : store.people()) if (a.active()) b.append("<option value=\"").append(esc(a.id())).append("\"").append(a.id().equals(chosen) ? " selected" : "").append(">").append(esc(a.name())).append("</option>");   // never the callers with no account: they keep one library, made for them
         return b.append("</select>").toString();
+    }
+
+    /**
+     * The words of a library's encryption, translated: as accounts and the account's page say them, a library to be encrypted or opened
+     * with what comes next (those words come translated already), never as plain when it is not.
+     */
+    static String said(AccountStore store, AccountStore.Library l) throws IOException {
+        String w = Encryption.word(store, l);
+        if (w.equals(Encryption.ENCRYPTED)) return t(Encryption.ENCRYPTED);
+        if (w.equals(Encryption.NOT_YET)) return t(Encryption.NOT_YET);
+        if (w.equals(Encryption.PLAIN)) return t(Encryption.PLAIN);
+        return w;
     }
 
     /** The machines: each node's address, its folder, its version, its last word, the libraries awake on it and those on its disk. */
@@ -290,7 +306,8 @@ final class OperatorPages {
                 }
                 case "library-take" -> {
                     String path = form.getOrDefault("path", "").strip();
-                    if (path.isEmpty() || !Path.of(path).isAbsolute()) return Result.note(t("Say where it is on this machine, as a whole path."), "libraries");
+                    if (!form.getOrDefault("key_file", "").isBlank()) return Result.note(t(AccountsCli.NO_KEY_FILE), "libraries");
+                    if (AccountsCli.setAsideFor(store, path, a) == null) return Result.note(t(AccountsCli.NOT_SET_ASIDE), "libraries");   // over the web: only what this service set aside for that account (stage 4b)
                     if (a == null || !a.active()) return Result.note(t("That is not an account of this service."), "libraries");
                     if (!yes) return Result.page(confirm(svc, who, t("Take in a library for {0}?", a.name()), t("The library at {0} will be taken in for {1}: moved under the service with its id, its shelves and its jobs, and kept by them. An archive will be unpacked first.", "<code>" + esc(path) + "</code>", "<b>" + esc(a.name()) + "</b>"), op, fields("path", path, "account", a.id()), "", t("Take it in"), "libraries"));
                     AccountStore.Aside back = store.asideAt(Path.of(path).getParent() == null ? path : Path.of(path).getParent().toString());
@@ -300,7 +317,9 @@ final class OperatorPages {
                         AccountStore.Account keeper = store.account(taken.owner());
                         return Result.note(t("The library {0} is taken in, kept by {1}.", taken.title(), keeper == null ? "" : keeper.name()), "libraries");
                     }
-                    AccountsCli.TakenIn in = AccountsCli.takeIn(store, Path.of(path), a, by);
+                    AccountsCli.TakenIn in;
+                    try { in = AccountsCli.takeIn(store, Path.of(path), a, by, AccountService.root(), null); }
+                    catch (IOException e) { return Result.note(t(AccountsCli.NOT_SET_ASIDE), "libraries"); }
                     AccountStore.Account keeper = store.account(in.taken().library().owner());
                     return Result.note(t("The library {0} is taken in, kept by {1}.", in.taken().library().title(), keeper == null ? "" : keeper.name()), "libraries");
                 }

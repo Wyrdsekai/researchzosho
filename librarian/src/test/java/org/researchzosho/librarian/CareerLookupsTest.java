@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -97,7 +98,7 @@ class CareerLookupsTest {
         Found none = CareerSources.openingsByName("Nobody Inc", List.of());
         assertNull(none.feed());
         assertEquals("acme.example", acme.path("site").asText()); assertEquals(40, acme.path("people").path("low").asInt());
-        JsonNode kept = M.readTree(CareerLookups.file(store).toFile());
+        JsonNode kept = JsonFiles.read(M, CareerLookups.file(store));
         assertEquals("lever", kept.path("acme").path("board").path("kind").asText());
         assertEquals(LocalDate.now().toString(), kept.path("acme").path("board").path("at").asText());
         assertEquals("acme.example", kept.path("acme").path("site").asText());
@@ -131,9 +132,9 @@ class CareerLookupsTest {
         Found f = CareerSources.openingsByName("Acme", List.of());
         assertEquals("greenhouse:acme", f.feed().label(), "looked up again at once");
         assertEquals(List.of("Acme careers jobs"), asked);
-        assertEquals("greenhouse", M.readTree(CareerLookups.file(store).toFile()).path("acme").path("board").path("kind").asText(), "and the new board kept");
+        assertEquals("greenhouse", JsonFiles.read(M, CareerLookups.file(store)).path("acme").path("board").path("kind").asText(), "and the new board kept");
 
-        ObjectNode all = (ObjectNode) M.readTree(CareerLookups.file(store).toFile());   // a month and a day later
+        ObjectNode all = (ObjectNode) JsonFiles.read(M, CareerLookups.file(store));   // a month and a day later
         ((ObjectNode) all.get("nobodyinc")).put("board_none", LocalDate.now().minusDays(CareerLookups.BOARD_DAYS + 1).toString());
         Files.writeString(CareerLookups.file(store), M.writeValueAsString(all));
         search();

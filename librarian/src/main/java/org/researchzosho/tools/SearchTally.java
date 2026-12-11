@@ -1,5 +1,7 @@
 package org.researchzosho.tools;
 
+import org.researchzosho.files.Layer;
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -36,7 +38,7 @@ public final class SearchTally {
     /** The tally file; a test points it elsewhere. */
     public static volatile Path override = null;
 
-    static Path file() { return override != null ? override : Config.home().resolve("search-tally.json"); }
+    static Path file() { return override != null ? override : Layer.fileRoot(Config.home().resolve("search-tally.json")); }   // what the library searched: through the file layer when one is asked for (a single file: never encrypted yet, stage 3)
 
     /** One more call through {@code service} this month, charged {@code credits} (0 for a free one). */
     public static synchronized void count(String service, int credits) { count(service, credits, 0); }
@@ -46,7 +48,7 @@ public final class SearchTally {
         countInWork(service, dollars);
         try {
             Path f = file();
-            ObjectNode all = Files.isRegularFile(f) ? (ObjectNode) M.readTree(f.toFile()) : M.createObjectNode();
+            ObjectNode all = Files.isRegularFile(f) ? (ObjectNode) JsonFiles.read(M, f) : M.createObjectNode();
             ObjectNode month = all.has(month()) && all.get(month()).isObject() ? (ObjectNode) all.get(month()) : all.putObject(month());
             ObjectNode s = month.has(service) && month.get(service).isObject() ? (ObjectNode) month.get(service) : month.putObject(service);
             s.put("calls", s.path("calls").asInt(0) + 1).put("credits", s.path("credits").asInt(0) + Math.max(0, credits));
@@ -71,7 +73,7 @@ public final class SearchTally {
         count(service, units, 0);
         try {
             Path f = file();
-            ObjectNode all = Files.isRegularFile(f) ? (ObjectNode) M.readTree(f.toFile()) : M.createObjectNode();
+            ObjectNode all = Files.isRegularFile(f) ? (ObjectNode) JsonFiles.read(M, f) : M.createObjectNode();
             ObjectNode days = all.has("days") && all.get("days").isObject() ? (ObjectNode) all.get("days") : all.putObject("days");
             String today = pacificDay();
             ObjectNode day = days.has(today) && days.get(today).isObject() ? (ObjectNode) days.get(today) : days.putObject(today);
@@ -90,7 +92,7 @@ public final class SearchTally {
         try {
             Path f = file();
             if (!Files.isRegularFile(f)) return 0;
-            return M.readTree(f.toFile()).path("days").path(pacificDay()).path(service).path("units").asInt(0);
+            return JsonFiles.read(M, f).path("days").path(pacificDay()).path(service).path("units").asInt(0);
         } catch (Exception e) { return 0; }
     }
 
@@ -100,7 +102,7 @@ public final class SearchTally {
         try {
             Path f = file();
             if (!Files.isRegularFile(f)) return out;
-            JsonNode month = M.readTree(f.toFile()).path(month());
+            JsonNode month = JsonFiles.read(M, f).path(month());
             month.properties().forEach(e -> out.put(e.getKey(), new int[]{e.getValue().path("calls").asInt(0), e.getValue().path("credits").asInt(0)}));
         } catch (Exception ignored) { }
         return out;
@@ -111,7 +113,7 @@ public final class SearchTally {
         try {
             Path f = file();
             if (!Files.isRegularFile(f)) return 0;
-            return M.readTree(f.toFile()).path(month()).path(service).path("dollars").asDouble(0);
+            return JsonFiles.read(M, f).path(month()).path(service).path("dollars").asDouble(0);
         } catch (Exception e) { return 0; }
     }
 

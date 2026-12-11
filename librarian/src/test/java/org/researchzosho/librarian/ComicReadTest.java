@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -66,7 +67,7 @@ class ComicReadTest {
         assertTrue(ComicStandIn.running().isEmpty() || ComicHelperProcessTest.gone(), "the helper's process ended with the job");
         // a run outside a job keeps nothing and works in a folder of the moment
         Path work = ComicTranslation.workFolder(store, Checkpoint.NONE);
-        assertFalse(work.startsWith(store.root()), work.toString());
+        assertFalse(Layer.under(work, store.root()), work.toString());
         Checkpoint.deleteTree(work);
     }
 

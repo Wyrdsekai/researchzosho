@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -37,7 +38,7 @@ public final class HomeCard {
 
     public static ObjectNode kept(LibraryStore store, Home.Search s, String id) throws IOException {
         Path f = file(store, s, id);
-        return Files.isRegularFile(f) ? (ObjectNode) M.readTree(f.toFile()) : null;
+        return Files.isRegularFile(f) ? (ObjectNode) JsonFiles.read(M, f) : null;
     }
 
     /** The records read and the run filed for one listing. A sentence for the person. */
@@ -82,7 +83,7 @@ public final class HomeCard {
         ObjectNode c = M.createObjectNode().put("id", l.id()).put("job_id", id).put("filed", LocalDate.now().toString()).put("built", "").put("line", l.line());
         c.set("facts", sheet.facts()); c.put("records", sheet.text()); c.put("records_line", sheet.facts().path("records_line").asText(""));
         Files.createDirectories(dir(store, s));
-        M.writerWithDefaultPrettyPrinter().writeValue(file(store, s, l.id()).toFile(), c);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), file(store, s, l.id()), c);
         String records = sheet.facts().path("records_line").asText("");
         if (ja) {
             Home.log(store, s, l.line() + "のカードを" + id + "として作成しました：記録を読み（" + sheet.facts().size() + "項目）、残りはライブラリのモデルによる約" + CARD_MINUTES + "分の調査です。" + (records.isEmpty() ? "" : " " + records));
@@ -104,13 +105,13 @@ public final class HomeCard {
         try (var st = Files.list(d)) {
             for (Path p : st.sorted().toList()) {
                 if (!p.getFileName().toString().endsWith(".json")) continue;
-                ObjectNode c = (ObjectNode) M.readTree(p.toFile());
+                ObjectNode c = (ObjectNode) JsonFiles.read(M, p);
                 String jid = c.path("job_id").asText("");
                 if (!jid.isEmpty() && c.path("built").asText("").isEmpty()) {
                     try {
                         ObjectNode job = new Jobs(store, j -> { throw new IllegalStateException("read only"); }).get(jid);
                         String state = job == null ? "" : job.path("state").asText("");
-                        if (state.equals("done")) { c.put("built", LocalDate.now().toString()); M.writerWithDefaultPrettyPrinter().writeValue(p.toFile(), c); }
+                        if (state.equals("done")) { c.put("built", LocalDate.now().toString()); JsonFiles.write(M.writerWithDefaultPrettyPrinter(), p, c); }
                         else if (!state.isEmpty() && !state.equals("running") && !state.equals("queued") && !state.equals(Jobs.OFFERED)) c.put("failed", state);
                     } catch (IOException ignored) { }
                 }

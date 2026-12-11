@@ -1,5 +1,6 @@
 package org.researchzosho.records;
 
+import org.researchzosho.files.Layer;
 import org.researchzosho.tools.Outbound;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -89,7 +90,7 @@ public final class RecordSources {
     };
 
     /** The owner's file: the same form as the built-in list. An entry with a built-in id replaces it. */
-    public static Path ownFile() { return Config.home().resolve("record-sources.json"); }
+    public static Path ownFile() { return Layer.fileRoot(Config.home().resolve("record-sources.json")); }   // the owner's own: through the file layer when one is asked for (a single file: never encrypted yet, stage 3)
 
     private static volatile List<RecordSource> cached = null;
     private static volatile String cachedFor = "";

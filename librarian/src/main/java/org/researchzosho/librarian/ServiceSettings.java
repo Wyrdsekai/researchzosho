@@ -22,7 +22,10 @@ final class ServiceSettings {
     private static final Logger LOG = LoggerFactory.getLogger(ServiceSettings.class);
 
     /** Settings shared by name. */
-    static final List<String> NAMED = List.of(PluginSpending.SETTING, "RESEARCHZOSHO_DRIVE", "RESEARCHZOSHO_MODEL", AccountService.ADDRESS);   // the address: where a node's gate tells a caller with no account to sign in (0.8.7)
+    static final List<String> NAMED = List.of(PluginSpending.SETTING, "RESEARCHZOSHO_DRIVE", "RESEARCHZOSHO_MODEL", AccountService.ADDRESS,   // the address: where a node's gate tells a caller with no account to sign in (0.8.7)
+            LogWords.SETTING,   // what the logs keep of a person's words, the same on every machine of the service and in every library under it
+            UseNotices.SETTING,   // where each use's end is told, for a process that closes uses with no setting of its own (2026-12-09)
+            Encryption.SETTING);   // whether the libraries made are encrypted, and whether a machine of the service starts without the master key (stage 4a)
     /** The fields of a model entry that are shared: what it is, and what it costs. */
     static final List<String> ENTRY_FIELDS = List.of("DRIVE", "MODEL", "PRICES", "PRICED", "EFFORT", "CAP", "NOTE", "TIER", "SEES");
     /** How often the service writes them, and a node reads them. */

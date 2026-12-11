@@ -18,7 +18,6 @@ import org.apache.lucene.queryparser.classic.QueryParser;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.store.Directory;
-import org.apache.lucene.store.FSDirectory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -58,7 +57,7 @@ class EnglishFieldsUpgradeTest {
                 Finding.Confidence.medium, "model:test", "2026-11-01T10:00:00Z", "2026-11-01", Finding.Volatility.stable, "",
                 List.of(new Finding.Source("https://example.org/a", "n/a", "a page")), List.of(), null, "It still crosses the narrows every summer.\n"));
         Path page = RawCapture.capture(store, "https://example.org/winter-timetable", "In winter the island ferries keep two crossings a day.", "Winter timetable", "test", "");
-        try (Directory dir = FSDirectory.open(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(new CJKAnalyzer()).setOpenMode(IndexWriterConfig.OpenMode.CREATE))) {
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(new CJKAnalyzer()).setOpenMode(IndexWriterConfig.OpenMode.CREATE))) {
             Document c = entry(CLAIM, "finding", "The oldest ferry was built in 1979", "The oldest ferry was built in 1979\ntransport--shipping\nIt still crosses the narrows every summer.");
             c.add(new KnnFloatVectorField("vec", new float[]{0.6f, 0.8f}, VectorSimilarityFunction.COSINE));
             w.addDocument(c);
@@ -102,7 +101,7 @@ class EnglishFieldsUpgradeTest {
         assertEquals(List.of(CLAIM), ids(claims), "after: a word is found by its stem");
         assertEquals("words", claims.get(0).path("match").asText());
         assertEquals(1, p.search(M.readTree("{\"query\":\"ferry\",\"kind\":\"page\"}")).path("hits").size(), "the page that says ferries");
-        try (Directory dir = FSDirectory.open(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
             IndexSearcher s = new IndexSearcher(r);
             int withVectors = 0;
             for (var leaf : r.leaves()) { var v = leaf.reader().getFloatVectorValues("vec"); if (v != null) withVectors += v.size(); }
@@ -140,7 +139,7 @@ class EnglishFieldsUpgradeTest {
                 "## Question\n\nWhich ferries still sail in winter?\n\n## Answer\n\nTwo of the six crossings keep a winter timetable.\n");
         store.write(inv);
         float[] q = {0.6f, 0.8f};
-        try (Directory dir = FSDirectory.open(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(new CJKAnalyzer()).setOpenMode(IndexWriterConfig.OpenMode.CREATE))) {
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(new CJKAnalyzer()).setOpenMode(IndexWriterConfig.OpenMode.CREATE))) {
             Document d = entry(id, "investigation", inv.title(), inv.title() + "\n" + inv.body());   // as 0.8.5 before the English fields wrote it: by question and section, its question's vector by hash
             d.add(new StringField("form", LibrarianIndex.REPORT_FORM, Field.Store.YES));
             d.add(new StoredField("hash", ReportSections.hash(ReportSections.of(inv).asked())));
@@ -153,7 +152,7 @@ class EnglishFieldsUpgradeTest {
         assertEquals(1, idx.convertOld());
         assertEquals(0, model.asked.get(), "no call to the search model");
         assertEquals(0, idx.shape().questionsWaiting(), "the question's vector is carried, not marked as due: " + idx.shape());
-        try (Directory dir = FSDirectory.open(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
             IndexSearcher s = new IndexSearcher(r);
             int doc = s.search(new TermQuery(new Term("id", id)), 1).scoreDocs[0].doc;
             var leaf = r.leaves().get(0).reader();
@@ -173,7 +172,7 @@ class EnglishFieldsUpgradeTest {
         Files.writeString(file, text);
         Path page = RawCapture.link(store, file, text, "Harbour notes", "test", "");
         String name = page.getFileName().toString();
-        try (Directory dir = FSDirectory.open(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(new CJKAnalyzer()).setOpenMode(IndexWriterConfig.OpenMode.CREATE))) {
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(new CJKAnalyzer()).setOpenMode(IndexWriterConfig.OpenMode.CREATE))) {
             w.addDocument(entry(name, "raw", "Harbour notes — file://" + file, "Harbour notes\nfile://" + file));
             Document part = entry(name + "#1", "chunk", "Harbour notes — file://" + file, "From Harbour notes, part 1/1.\n" + text);
             part.add(new StringField("parent", name, Field.Store.YES));
@@ -187,7 +186,7 @@ class EnglishFieldsUpgradeTest {
         assertEquals(1, idx.convertWords(line -> { }));
         assertEquals(0, model.asked.get());
         assertEquals(0, idx.shape().wordsOld(), "the page's own entry is brought over");
-        try (Directory dir = FSDirectory.open(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
             IndexSearcher s = new IndexSearcher(r);
             assertEquals(1, s.count(new TermQuery(new Term("id", name + "#1"))), "its part is kept as it was");
             int withVectors = 0;
@@ -201,7 +200,7 @@ class EnglishFieldsUpgradeTest {
     @Test
     void theStatusSaysHowFarTheWordsAreAndAboutHowLongAndTheLogSaysEachKind(@TempDir Path tmp) throws Exception {
         LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
-        try (Directory dir = FSDirectory.open(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(new CJKAnalyzer()).setOpenMode(IndexWriterConfig.OpenMode.CREATE))) {
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(new CJKAnalyzer()).setOpenMode(IndexWriterConfig.OpenMode.CREATE))) {
             for (int i = 1; i <= 30; i++) {
                 String id = String.format(Locale.ROOT, "F-%04d-ferry-%d", i, i);
                 store.write(new Finding(id, "Ferry " + i + " crosses the narrows", List.of("transport--shipping"), Finding.State.draft, Finding.ClaimType.extraction,

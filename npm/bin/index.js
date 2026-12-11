@@ -36,6 +36,9 @@ const HOME = os.homedir();
 
 function say(message) { process.stderr.write(`${TOOL}-mcp: ${message}\n`); }
 
+/** What the program's check for a newer version sends, and why: said when this launcher installs it, on stderr, where the client keeps it (0.8.8). */
+const NOTICE = 'ResearchZosho checks researchzosho.org for a newer version once a day (sooner only to try again after a check that failed), and when you run researchzosho update. The check sends the version you run and your system (such as Linux on x64). When the site does not answer, and once a week, GitHub is asked for the latest release as well. When ResearchZosho is installed, when it updates, and once a month after that, the check to researchzosho.org also sends a random id made for this install, at most once a day. The site notes the country the request came from and keeps it with the id. It does not keep your IP address: the web server\'s log holds a shortened address, enough for the country, for 14 days. We count installs in use by version, system and country to know which versions and systems to keep supporting, how fast a fix reaches people, and which languages and countries\' sources to work on. Nothing from your library is sent. To turn the count off: researchzosho settings set install_count off (or set DO_NOT_TRACK=1).';
+
 /** The program's start script inside an unpacked release folder. */
 function startScript(dir) { return path.join(dir, 'bin', WIN ? `${TOOL}.bat` : TOOL); }
 function runnable(p) { try { return p && fs.statSync(p).isFile(); } catch (e) { return false; } }
@@ -166,6 +169,7 @@ async function download() {
     process.exit(1);
   }
   say(`installed ${dest}`);
+  process.stderr.write(`\n${NOTICE}\nWhat is kept, and for how long: ${SITE}/privacy.html\n\n`);
   return startScript(path.join(dest, TOOL));
 }
 

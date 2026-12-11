@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -487,7 +488,7 @@ final class TranslateTurn {
         Path raw = RawCapture.find(store, id);
         if (raw == null) return null;
         String[] parts = RawCapture.read(raw);
-        if (parts[0].startsWith("file://")) { Path f = Path.of(parts[0].substring(7)); if (Files.isRegularFile(f)) return f; }
+        if (parts[0].startsWith("file://")) { Path f = Layer.kept(store.root(), parts[0].substring(7)); if (Files.isRegularFile(f)) return f; }
         Path copy = Translation.inbox(store).resolve((parts[1].isBlank() ? "document" : parts[1]).replaceAll("[^A-Za-z0-9._ ()\\-\\p{L}\\p{N}]", "_") + ".md");
         Files.createDirectories(copy.getParent());
         Files.writeString(copy, (parts[1].isBlank() ? "" : "# " + parts[1] + "\n\n") + parts[2], StandardCharsets.UTF_8);
@@ -531,9 +532,9 @@ final class TranslateTurn {
     }
 
     /** Whether a file was attached earlier in this conversation and is still there: an ask may mean it. */
-    static boolean fileInConversation(Librarian.Session session) {
+    static boolean fileInConversation(LibraryStore store, Librarian.Session session) {
         if (session == null) return false;
-        for (int i = session.messages.size() - 1; i >= 0; i--) { JsonNode att = session.messages.get(i).path("att"); if (att.hasNonNull("path") && Files.isRegularFile(Path.of(att.get("path").asText()))) return true; }
+        for (int i = session.messages.size() - 1; i >= 0; i--) { JsonNode att = session.messages.get(i).path("att"); if (att.hasNonNull("path") && Files.isRegularFile(Layer.kept(store.root(), att.get("path").asText()))) return true; }
         return false;
     }
 
@@ -591,7 +592,7 @@ final class TranslateTurn {
         // name, a file with this line or earlier in this conversation, or words that point at a file not here yet ("this file", "the pdf",
         // "notes.md", a path). A question about the world in a translation's words ("how was the Tale of Genji first translated into
         // English?") is the model's, which has the library's tools and can ask: no "Which file?", and no ask kept for the next file
-        if (!fileThere && !fileInConversation(session) && !namesAFile(ask.what()) && !namedOnShelves(store, ask, w)) return null;
+        if (!fileThere && !fileInConversation(store, session) && !namesAFile(ask.what()) && !namedOnShelves(store, ask, w)) return null;
         String name = c.languageName(ask.lang());
         if (!writer) return c.t("Only the person who keeps this library and those who may write to it have documents translated: the translation goes onto the shelves.");
         // words nothing took: the chat's model copies out the part that says how the translation should read; when it cannot be asked, the reply says which words were not used
@@ -684,8 +685,8 @@ final class TranslateTurn {
         String w = what == null ? "" : what.strip();
         boolean thisOne = w.isEmpty() || pointsAtTheFile(w);
         if (session != null) {
-            if (session.att != null && session.att.hasNonNull("path") && (thisOne || session.att.path("name").asText("").equalsIgnoreCase(w))) return Path.of(session.att.get("path").asText());
-            if (thisOne) for (int i = session.messages.size() - 1; i >= 0; i--) { JsonNode att = session.messages.get(i).path("att"); if (att.hasNonNull("path") && Files.isRegularFile(Path.of(att.get("path").asText()))) return Path.of(att.get("path").asText()); }
+            if (session.att != null && session.att.hasNonNull("path") && (thisOne || session.att.path("name").asText("").equalsIgnoreCase(w))) return Layer.kept(store.root(), session.att.get("path").asText());
+            if (thisOne) for (int i = session.messages.size() - 1; i >= 0; i--) { JsonNode att = session.messages.get(i).path("att"); if (att.hasNonNull("path") && Files.isRegularFile(Layer.kept(store.root(), att.get("path").asText()))) return Layer.kept(store.root(), att.get("path").asText()); }
         }
         if (thisOne) return null;
         if (w.matches("^(/|~/|[A-Za-z]:\\\\|\\./|\\.\\./).*") || w.contains("/") || w.contains("\\")) {
@@ -698,7 +699,7 @@ final class TranslateTurn {
         String[] parts = shelved(store, w);
         if (parts == null) return null;
         String title = parts[1], locator = parts[0];
-        if (locator.startsWith("file://")) { Path f = Path.of(locator.substring(7)); if (Files.isRegularFile(f)) return f; }
+        if (locator.startsWith("file://")) { Path f = Layer.kept(store.root(), locator.substring(7)); if (Files.isRegularFile(f)) return f; }
         // the file is gone or was never here: the shelved text, as Markdown, is what there is
         Path copy = Translation.inbox(store).resolve((title.isBlank() ? "document" : title).replaceAll("[^A-Za-z0-9._ ()\\-\\p{L}\\p{N}]", "_") + ".md");
         Files.createDirectories(copy.getParent());

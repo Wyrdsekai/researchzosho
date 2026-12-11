@@ -106,7 +106,22 @@ try {
     }
     Write-Host "researchzosho: installed $dest"
     & "$bin\researchzosho.bat" --version
+    # DO_NOT_TRACK on the install command: the install count is off before the program makes its first check (0.8.8)
+    if ($env:DO_NOT_TRACK -and $env:DO_NOT_TRACK -ne '0') { & "$bin\researchzosho.bat" settings set install_count off }
     Write-Host "`nnext:  researchzosho setup      # a few questions, then your first document and your first answer"
+    # what the program's check for a newer version sends, and why: said here, and by the program itself before it sends anything (0.8.8)
+    Write-Host ""
+    Write-Host 'ResearchZosho checks researchzosho.org for a newer version once a day (sooner only to try again after a check'
+    Write-Host 'that failed), and when you run researchzosho update. The check sends the version you run and your system (such'
+    Write-Host 'as Linux on x64). When the site does not answer, and once a week, GitHub is asked for the latest release as'
+    Write-Host 'well. When ResearchZosho is installed, when it updates, and once a month after that, the check to'
+    Write-Host 'researchzosho.org also sends a random id made for this install, at most once a day. The site notes the country'
+    Write-Host 'the request came from and keeps it with the id. It does not keep your IP address: the web server''s log holds a'
+    Write-Host 'shortened address, enough for the country, for 14 days. We count installs in use by version, system and'
+    Write-Host 'country to know which versions and systems to keep supporting, how fast a fix reaches people, and which'
+    Write-Host 'languages and countries'' sources to work on. Nothing from your library is sent. To turn the count off:'
+    Write-Host 'researchzosho settings set install_count off (or set DO_NOT_TRACK=1).'
+    Write-Host 'What is kept, and for how long: https://researchzosho.org/privacy.html'
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

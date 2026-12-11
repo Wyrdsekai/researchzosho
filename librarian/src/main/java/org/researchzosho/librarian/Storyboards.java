@@ -1,5 +1,8 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.ImageFiles;
+import org.researchzosho.files.KeyProblem;
+import org.researchzosho.files.Layer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -15,7 +18,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -64,36 +69,59 @@ final class Storyboards {
         }
     }
 
-    static Path dir(Path work, String videoId) { return work.resolve("storyboards").resolve(videoId); }
+    /** The start of the name of a folder of the video tools' temporary folder that yt-dlp or ffmpeg works in on a storyboard ({@link Video#scratch}). */
+    static final String SCRATCH = "storyboards-";
+
+    /**
+     * Where a video's storyboard is kept: a part of the home of its own ({@code storyboards}), encrypted where the home's content is: the
+     * sheets show the videos a person looked at. The look's whole storyboard ({@code sheet-NNN.webp}, {@code sheets.json}, or
+     * {@code none.txt}) and the sift's first sheet ({@code first.webp}, {@code first.json}) lie under the video's id. Made when the first file
+     * is kept, never by a look.
+     */
+    static Path dir(Path work, String videoId) { return Layer.part(work.resolve("storyboards"), "storyboards").resolve(videoId); }
+
+    /**
+     * Whether {@code p} is a file kept there: false when it is not; a part with its key missing says the key's sentence, and is never taken
+     * for one that keeps nothing.
+     */
+    static boolean held(Path p) {
+        try { return Files.readAttributes(p, BasicFileAttributes.class).isRegularFile(); }
+        catch (NoSuchFileException none) { return false; }
+        catch (IOException e) { KeyProblem.loud(e); return false; }
+    }
 
     /** The sheets kept for a video in the helper's folder, WebP as they came or PNG from an earlier reading; null when none were kept. */
     static Sheets kept(String videoId, Path work) {
         Path dir = dir(work, videoId), kept = dir.resolve("sheets.json");
-        if (!Files.isRegularFile(kept)) return null;
+        if (!held(kept)) return null;
         try {
             JsonNode o = M.readTree(Files.readString(kept, StandardCharsets.UTF_8));
             List<Path> files = new ArrayList<>();
             for (int i = 0; i < o.path("sheets").asInt(0); i++) for (String ext : new String[]{"webp", "png"}) { Path p = dir.resolve(String.format("sheet-%03d.%s", i, ext)); if (Files.isRegularFile(p)) { files.add(p); break; } }
             return files.isEmpty() ? null : new Sheets(o.path("rows").asInt(1), o.path("columns").asInt(1), o.path("fps").asDouble(0.2), o.path("duration").asDouble(0), files);
-        } catch (IOException | RuntimeException e) { return null; }
+        } catch (IOException | RuntimeException e) { KeyProblem.loud(e); return null; }
     }
 
     /**
      * The sheets of a video: the ones kept, else fetched now through the helper and kept; null when the video has no storyboard, which
-     * is remembered so that it is not asked for again, or when they could not be had this time, which is not.
+     * is remembered so that it is not asked for again, or when they could not be had this time, which is not. yt-dlp writes the storyboard
+     * file and its details by their text, so it writes them into a folder of its own in the video tools' temporary folder; the program reads
+     * them there, keeps the sheets in the storyboards' part through the file layer (the same files in the same place in a plain home, sealed
+     * in an encrypted one), and removes that folder, whatever happened.
      */
     static Sheets fetch(String videoId, Path work, Video.Runner ffmpeg) {
         Sheets have = kept(videoId, work);
         if (have != null) return have;
         Path dir = dir(work, videoId);
-        if (Files.isRegularFile(dir.resolve("none.txt"))) return null;
+        if (held(dir.resolve("none.txt"))) return null;
+        Path out = null;
         try {
-            Files.createDirectories(dir);
-            Path mhtml = dir.resolve("sb.mhtml"), info = dir.resolve("sb.info.json");
-            Video.Result r = Video.ytdlp(List.of("-f", "sb0", "--write-info-json", "--no-playlist", "-o", dir.resolve("sb.%(ext)s").toString(), VideoText.moment(videoId, 0).replace("&t=0s", "")), Duration.ofMinutes(5), Video.readPaceMs);
+            out = Video.scratch(work.resolve("tmp"), SCRATCH);
+            Path mhtml = out.resolve("sb.mhtml"), info = out.resolve("sb.info.json");
+            Video.Result r = Video.ytdlp(List.of("-f", "sb0", "--write-info-json", "--no-playlist", "-o", out.resolve("sb.%(ext)s").toString(), VideoText.moment(videoId, 0).replace("&t=0s", "")), Duration.ofMinutes(5), Video.readPaceMs);
             String said = r.out() == null ? "" : r.out();
             if (r.code() != 0 || !Files.isRegularFile(mhtml) || !Files.isRegularFile(info)) {
-                if (said.contains("Requested format is not available")) Files.writeString(dir.resolve("none.txt"), "YouTube has no storyboard for this video.\n", StandardCharsets.UTF_8);
+                if (said.contains("Requested format is not available")) { Files.createDirectories(dir); Files.writeString(dir.resolve("none.txt"), "YouTube has no storyboard for this video.\n", StandardCharsets.UTF_8); }
                 return null;
             }
             JsonNode j = M.readTree(Files.readString(info, StandardCharsets.UTF_8));
@@ -102,6 +130,7 @@ final class Storyboards {
             int rows = sb == null ? 0 : sb.path("rows").asInt(0), columns = sb == null ? 0 : sb.path("columns").asInt(0);
             double fps = sb == null ? 0 : sb.path("fps").asDouble(0), duration = j.path("duration").asDouble(0);
             List<Path> files = new ArrayList<>();
+            Files.createDirectories(dir);   // a file is kept now: the sheets, or the word that there are none
             if (rows > 0 && columns > 0 && fps > 0) {
                 List<byte[]> parts = images(Files.readAllBytes(mhtml));
                 for (int i = 0; i < parts.size(); i++) {
@@ -109,12 +138,12 @@ final class Storyboards {
                     if (file != null) files.add(file);
                 }
             }
-            Files.deleteIfExists(info); Files.deleteIfExists(mhtml);
             if (files.isEmpty()) { Files.writeString(dir.resolve("none.txt"), "The storyboard could not be read.\n", StandardCharsets.UTF_8); return null; }
             ObjectNode o = M.createObjectNode().put("rows", rows).put("columns", columns).put("fps", fps).put("duration", duration).put("sheets", files.size());
             Files.writeString(dir.resolve("sheets.json"), o.toString() + "\n", StandardCharsets.UTF_8);
             return new Sheets(rows, columns, fps, duration, files);
-        } catch (Exception e) { return null; }
+        } catch (Exception e) { KeyProblem.loud(e); return null; }   // the part with its key missing: its sentence, never "no storyboard"
+        finally { if (out != null) { try { LibraryPlaces.remove(out); } catch (IOException ignored) { /* removed by a call of a later process */ } } }
     }
 
     /** The pictures in a yt-dlp storyboard file (an MHTML: the sheets as parts, each after its headers and a blank line), in order. */
@@ -160,19 +189,28 @@ final class Storyboards {
             BufferedImage in = ImageIO.read(new ByteArrayInputStream(image));
             if (in == null) return null;
             Path png = dir.resolve(String.format("sheet-%03d.png", index));
-            ImageIO.write(in, "png", png.toFile());
+            ImageFiles.write(in, "png", png);
             return Files.isRegularFile(png) ? png : null;
         } catch (Exception e) { return null; }
     }
 
-    /** A kept sheet opened: a PNG by this build, a WebP by ffmpeg into a PNG beside it that is deleted once read; null when it cannot be opened. */
+    /**
+     * A kept sheet opened: a PNG by this build, a WebP by ffmpeg into a PNG beside it that is deleted once read; null when it cannot be
+     * opened. ffmpeg opens files by their text: a sheet of the file layer (the storyboards' part) is handed to it as a plain copy in a
+     * folder of its own in the video tools' temporary folder, where it writes the PNG, and that folder is removed once the PNG is read.
+     */
     static BufferedImage sheet(Path file, Video.Runner ffmpeg) throws IOException {
-        if (!file.getFileName().toString().endsWith(".webp")) return ImageIO.read(file.toFile());
-        Path png = file.resolveSibling(file.getFileName().toString().replaceFirst("\\.webp$", ".opened.png"));
+        if (!file.getFileName().toString().endsWith(".webp")) return ImageFiles.read(file);
+        Path scratch = Layer.wrapped(file) ? Video.scratch(VideoRecall.work().resolve("tmp"), SCRATCH) : null;
         try {
-            try { ffmpeg.run(List.of("ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", file.toString(), png.toString()), Duration.ofMinutes(1)); } catch (Exception e) { return null; }
-            return Files.isRegularFile(png) ? ImageIO.read(png.toFile()) : null;
-        } finally { Files.deleteIfExists(png); }
+            Path sheet = file;
+            if (scratch != null) { sheet = scratch.resolve("sheet.webp"); Files.write(sheet, Files.readAllBytes(file)); }
+            Path png = sheet.resolveSibling(sheet.getFileName().toString().replaceFirst("\\.webp$", ".opened.png"));
+            try {
+                try { ffmpeg.run(List.of("ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", sheet.toString(), png.toString()), Duration.ofMinutes(1)); } catch (Exception e) { return null; }
+                return Files.isRegularFile(png) ? ImageFiles.read(png) : null;
+            } finally { Files.deleteIfExists(png); }
+        } finally { if (scratch != null) LibraryPlaces.remove(scratch); }
     }
 
     /** The tiles of the sheets in order, each with its second: the k-th tile of all is at k steps; the padding past the video's end is left out. */

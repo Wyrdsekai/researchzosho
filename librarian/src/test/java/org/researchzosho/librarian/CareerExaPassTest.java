@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -337,7 +338,7 @@ class CareerExaPassTest {
         assertTrue(summary.contains("2 of them are at employers found by Exa's search by meaning, in this search or an earlier one."), summary);
         Path runs = CareerFind.dir(store, s).resolve("runs");
         JsonNode run;
-        try (var files = Files.list(runs)) { run = M.readTree(files.filter(p -> p.toString().endsWith(".json")).findFirst().orElseThrow().toFile()); }
+        try (var files = Files.list(runs)) { run = JsonFiles.read(M, files.filter(p -> p.toString().endsWith(".json")).findFirst().orElseThrow()); }
         assertEquals(0, run.path("ways").path("search").asInt());
         assertEquals(2, run.path("ways").path("exa").asInt());
         assertTrue(CareerPage.body(store, s, true).contains("<span class=\"k\">(2 by Exa)</span>"), "the searches table says it");

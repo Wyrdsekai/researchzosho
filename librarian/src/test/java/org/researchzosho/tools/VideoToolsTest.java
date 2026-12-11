@@ -16,10 +16,13 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.function.BooleanSupplier;
+import java.util.function.LongPredicate;
 /** The three video tools against a stand-in for yt-dlp and the tunnel: what they ask for, and what a run reads back. */
 class VideoToolsTest {
 
     private static final ObjectMapper J = new ObjectMapper();
+    /** The track the stand-in writes where yt-dlp's {@code -o} says, as yt-dlp writes one. */
+    static final String TRACK = "{\"events\":[{\"tStartMs\":100000,\"dDurationMs\":2000,\"segs\":[{\"utf8\":\"let me start from the history\"}]}]}";
     @TempDir Path home;
     private String realHome;
     private Video.Runner realRunner;
@@ -56,7 +59,7 @@ class VideoToolsTest {
                     + "\"subtitles\":{},\"automatic_captions\":{\"en\":[{\"ext\":\"json3\",\"url\":\"https://www.youtube.com/api/timedtext?v=Fallback0id\"}]}}");
             if (line.contains("--write-auto-subs") && line.contains("watch?v=Q_ZtgMnPsvw")) {
                 int o = cmd.indexOf("-o"); String langs = cmd.get(cmd.indexOf("--sub-langs") + 1);
-                if (langs.startsWith("en")) try { Files.writeString(Path.of(cmd.get(o + 1).replace("%(id)s", "Q_ZtgMnPsvw") + ".en.json3"), "{\"events\":[{\"tStartMs\":100000,\"dDurationMs\":2000,\"segs\":[{\"utf8\":\"let me start from the history\"}]}]}"); } catch (Exception e) { throw new RuntimeException(e); }
+                if (langs.startsWith("en")) try { Files.writeString(Path.of(cmd.get(o + 1).replace("%(id)s", "Q_ZtgMnPsvw") + ".en.json3"), TRACK); } catch (Exception e) { throw new RuntimeException(e); }
             }
             if (line.contains("watch?v=")) return new Video.Result(0, "{\"id\":\"Q_ZtgMnPsvw\",\"title\":\"Iaido vs Iaijutsu\",\"channel\":\"Shogo\",\"channel_url\":\"https://www.youtube.com/channel/UCn7\",\"upload_date\":\"20210615\",\"duration\":1343,\"language\":\"en\","
                     + "\"subtitles\":{},\"automatic_captions\":{\"en\":[{\"ext\":\"json3\",\"url\":\"https://www.youtube.com/api/timedtext?v=Q_ZtgMnPsvw\"}]}}");
@@ -99,7 +102,7 @@ class VideoToolsTest {
         String d = new VideoDetailsTool().execute(J.createObjectNode().put("video", "https://www.youtube.com/watch?v=Q_ZtgMnPsvw").put("transcript", true).put("from_seconds", 90).put("to_seconds", 120));
         assertTrue(d.contains("title: Iaido vs Iaijutsu\naddress: https://www.youtube.com/watch?v=Q_ZtgMnPsvw\n"), d);
         assertTrue(d.contains("transcript (en):\n(from YouTube's automatic captions; each line starts at the moment shown; cite a moment as https://www.youtube.com/watch?v=Q_ZtgMnPsvw&t=<seconds>s)\n[1:40] let me start from the history\n"), d);
-        // one call: the details and the captions together, written into the caption folder; no fetch of the track's address
+        // one call: the details and the captions together, the track written into the temporary folder and taken into the caption folder; no fetch of the track's address
         String first = ytCalls().get(0);
         assertTrue(first.contains("--skip-download --dump-single-json --no-simulate --write-subs --write-auto-subs --sub-format json3 --sub-langs en,en-orig,.*-orig -o ") && first.endsWith("%(id)s https://www.youtube.com/watch?v=Q_ZtgMnPsvw"), first);
         assertTrue(fetched.isEmpty(), "the captions came with the details: " + fetched);
@@ -122,6 +125,58 @@ class VideoToolsTest {
         assertEquals(List.of("https://www.youtube.com/api/timedtext?v=Fallback0id"), fetched, "the second try");
         assertNotNull(Video.keptCaption("Fallback0id", "en")); assertEquals(2, Video.captionsHeld());
         assertTrue(new VideoDetailsTool().execute(J.createObjectNode().put("video", "not a video")).startsWith("ERROR: not a YouTube video"));
+    }
+
+    /**
+     * A plain home keeps a track the tool wrote as it always did: the same file, in the same place under the settings folder, byte for
+     * byte, read from there the next time; and nothing of it is left in the video tools' temporary folder.
+     */
+    @Test
+    void aPlainHomeKeepsItsTracksInTheSamePlaceByteForByte() throws Exception {
+        String d = new VideoDetailsTool().execute(J.createObjectNode().put("video", "Q_ZtgMnPsvw").put("transcript", true));
+        assertTrue(d.contains("[1:40] let me start from the history"), d);
+        Path video = home.resolve(".researchzosho").resolve("video"), kept = video.resolve("captions").resolve("Q_ZtgMnPsvw.en.json3");
+        assertEquals(TRACK, Files.readString(kept), "the same file in the same place, byte for byte");
+        assertEquals(kept.toString(), Video.keptCaption("Q_ZtgMnPsvw", "en").toString());
+        assertEquals(1, Video.captionsHeld());
+        List<String> left = new ArrayList<>();
+        if (Files.isDirectory(video.resolve("tmp"))) try (var s = Files.walk(video.resolve("tmp"))) { s.filter(Files::isRegularFile).forEach(p -> left.add(p.toString())); }
+        assertEquals(List.of(), left, "nothing of the track is left in the temporary folder");
+        String again = new VideoDetailsTool().execute(J.createObjectNode().put("video", "Q_ZtgMnPsvw").put("transcript", true).put("language", "en"));
+        assertTrue(again.contains("[1:40] let me start from the history") && !ytCalls().get(1).contains("--write-auto-subs"), "read from there: " + ytCalls());
+    }
+
+    /**
+     * A track the tool wrote and the program had not taken in when its process was stopped is taken in at the next call, and its folder
+     * removed with what was cut off half way in it; the folder of another process that runs is left to it; and what this process's own
+     * calls cut off half way goes once none of them writes. Nothing of a track stays in the temporary folder.
+     */
+    @Test
+    void aTrackLeftInTheTemporaryFolderByAStopIsTakenInAtTheNextCall() throws Exception {
+        LongPredicate was = Video.alive;
+        Video.alive = pid -> pid == 999_999_997L;   // numbers no process of this machine has: the one that runs, and one that was stopped
+        try {
+            Path tmp = home.resolve(".researchzosho").resolve("video").resolve("tmp");
+            Path stopped = Files.createDirectories(tmp.resolve("captions-999999998")), running = Files.createDirectories(tmp.resolve("captions-999999997"));
+            Files.writeString(stopped.resolve("Leftover0id.en.json3"), TRACK);
+            Files.writeString(stopped.resolve("Leftover0id.de.json3.part"), "{\"events\":[{\"tSt");
+            Files.writeString(running.resolve("Runningid01.en.json3"), TRACK);
+            Files.writeString(running.resolve("Runningid02.en.json3.part"), "{\"events\":");
+            Path own = Path.of(Video.tracksOut()).getParent();
+            Files.writeString(own.resolve("Halfway0id0.en.json3.part"), "{\"ev");
+            String d = new VideoDetailsTool().execute(J.createObjectNode().put("video", "Q_ZtgMnPsvw").put("transcript", true));
+            assertTrue(d.contains("[1:40] let me start from the history"), d);
+            assertNotNull(Video.keptCaption("Leftover0id", "en"), "the stopped call's track, taken in at the next call");
+            assertEquals(TRACK, Files.readString(Video.keptCaption("Leftover0id", "en")));
+            assertEquals(2, Video.captionsHeld(), "this call's track and the stopped call's");
+            assertNull(Video.keptCaption("Runningid01", "en"), "the folder of a process that runs is left to it");
+            assertTrue(Files.exists(running.resolve("Runningid01.en.json3")) && Files.exists(running.resolve("Runningid02.en.json3.part")));
+            List<String> folders = new ArrayList<>();
+            try (var s = Files.list(tmp)) { s.forEach(p -> folders.add(p.getFileName().toString())); }
+            folders.sort(null);
+            assertEquals(List.of("captions-999999997", own.getFileName().toString()).stream().sorted().toList(), folders, "the stopped call's folder removed, with what was cut off in it");
+            try (var s = Files.list(own)) { assertEquals(List.of(), s.map(p -> p.getFileName().toString()).toList(), "this process's own track cut off half way, gone once none of its calls writes"); }
+        } finally { Video.alive = was; }
     }
 
     @Test

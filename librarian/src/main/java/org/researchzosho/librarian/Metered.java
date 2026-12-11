@@ -90,7 +90,9 @@ final class Metered {
             catch (IOException e) { /* a record, never a reason to lose the answer */ }
             // under an account service the use is ended now, and what the call cost is what the service counted for it (2026-12-04): a
             // library there is given no prices, so its own sum is no figure; when the service does not say, nothing is said of it, never a 0
-            Double counted = use == null ? null : d == null ? endLater(use.id(), ended) : ServiceUses.endNow(use.id(), ended);
+            // a call a cap refused is stopped at its cap, and the service is told why beside the state (2026-12-09)
+            String why = d != null && d.refused() != null && Gated.Refused.CAP.equals(d.refused().kind) ? ServiceUses.CAP : "";
+            Double counted = use == null ? null : d == null ? endLater(use.id(), ended) : ServiceUses.endNow(use.id(), ended, why);
             if (d != null) {
                 ObjectNode spent = (ObjectNode) d.result().path("spent");
                 if (use == null) spent.put("usd", Math.round(cost * 10000) / 10000.0);

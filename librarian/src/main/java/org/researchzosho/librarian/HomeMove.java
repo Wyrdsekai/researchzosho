@@ -56,7 +56,7 @@ public final class HomeMove {
     /** Names both programs keep under their homes that this program copies: the original stays the other program's. */
     static final List<String> COPIED = List.of("search-tally.json", "openrouter-providers.json");
     /** Names both programs keep that stay where they are: a lock is made again where it is needed. */
-    static final List<String> LEFT = List.of("update.lock");
+    static final List<String> LEFT = List.of("update.lock", UseLock.FILE, UseLock.HOLDERS);   // and a library's use lock (stage 4b), held open by the process that made it
     /** The Windows logon task's script ({@link Service#windowsTaskScript}): it moves, and the task is pointed at it in the new folder. */
     static final String TASK_SCRIPT = Service.WIN_TASK + ".ps1";
     /** CodeZaiku's names, from its code (2026-11-25): they stay. */

@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.apache.lucene.store.Directory;
 import org.apache.lucene.document.Document;
 import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.IndexWriter;
@@ -8,7 +9,6 @@ import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.StoredFields;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.MatchAllDocsQuery;
-import org.apache.lucene.store.FSDirectory;
 import org.apache.lucene.store.Lock;
 import org.apache.lucene.store.LockObtainFailedException;
 
@@ -67,7 +67,7 @@ public final class IndexPurgeProbe {
         System.out.println("documents holding it, deleted ones too, before: " + rows(folder, id) + "; folder size " + size(folder) + " bytes");
         Set<String> holding = new HashSet<>();
         long t0 = System.nanoTime(), bytes;
-        try (FSDirectory dir = FSDirectory.open(folder);
+        try (Directory dir = LibrarianIndex.openDir(folder);
              IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(LibrarianIndex.analyzer()).setMergePolicy(LibrarianIndex.onlyThose(holding)))) {
             bytes = LibrarianIndex.holdingBytes(w, LibrarianIndex.terms(List.of(id)), holding);
             w.deleteDocuments(LibrarianIndex.terms(List.of(id)));
@@ -100,7 +100,7 @@ public final class IndexPurgeProbe {
         Thread reader = new Thread(() -> {
             while (going.get()) {
                 long t0 = System.nanoTime();
-                try (FSDirectory dir = FSDirectory.open(folder); DirectoryReader r = DirectoryReader.open(dir)) {
+                try (Directory dir = LibrarianIndex.openDir(folder); DirectoryReader r = DirectoryReader.open(dir)) {
                     new IndexSearcher(r).count(new MatchAllDocsQuery());
                 } catch (IOException e) { /* a commit between listing and opening: asked again */ }
                 longest.accumulateAndGet((System.nanoTime() - t0) / 1_000_000, Math::max);
@@ -113,7 +113,7 @@ public final class IndexPurgeProbe {
         Thread other = new Thread(() -> {
             while (going.get() && !Files.exists(lockFile)) Thread.onSpinWait();   // asked only once the purge holds the lock, so the purge never waits for it
             if (!going.get()) return;
-            try (FSDirectory dir = FSDirectory.open(folder); Lock held = dir.obtainLock(IndexWriter.WRITE_LOCK_NAME)) {
+            try (Directory dir = LibrarianIndex.openDir(folder); Lock held = dir.obtainLock(IndexWriter.WRITE_LOCK_NAME)) {
                 writer[0] = going.get() ? "had the lock while the purge ran" : "had the lock once the purge was done";
             } catch (LockObtainFailedException e) { writer[0] = "refused the lock while the purge held it: a writer of the library waits for the purge (up to its fifteen minutes), as for any writer"; }
             catch (IOException e) { writer[0] = "could not open the index: " + e.getMessage(); }
@@ -130,7 +130,7 @@ public final class IndexPurgeProbe {
     /** The documents of the folder, deleted ones too, whose stored id or parent is {@code id}. */
     static int rows(Path folder, String id) throws IOException {
         int n = 0;
-        try (FSDirectory dir = FSDirectory.open(folder); DirectoryReader r = DirectoryReader.open(dir)) {
+        try (Directory dir = LibrarianIndex.openDir(folder); DirectoryReader r = DirectoryReader.open(dir)) {
             for (LeafReaderContext leaf : r.leaves()) {
                 StoredFields stored = leaf.reader().storedFields();
                 for (int i = 0; i < leaf.reader().maxDoc(); i++) { Document d = stored.document(i); if (id.equals(d.get("id")) || id.equals(d.get("parent"))) n++; }

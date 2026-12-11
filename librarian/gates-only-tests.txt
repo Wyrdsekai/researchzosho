@@ -17,6 +17,10 @@ org.researchzosho.drive.DriveStopTest
 org.researchzosho.drive.DriveUnansweredTest
 org.researchzosho.drive.JudgePlainWayTest
 org.researchzosho.drive.aws.BedrockStopTest
+org.researchzosho.files.ConversionKillTest
+org.researchzosho.files.ConversionOnWindowsTest
+org.researchzosho.files.SealedProcessesTest
+org.researchzosho.files.StrictChildProcessTest
 org.researchzosho.librarian.A2aTest
 org.researchzosho.librarian.AccountLifecycleTest
 org.researchzosho.librarian.AccountRulesTest
@@ -49,6 +53,7 @@ org.researchzosho.librarian.DeclinedRunViewTest
 org.researchzosho.librarian.DemandLoopTest
 org.researchzosho.librarian.DeploymentTest
 org.researchzosho.librarian.DriveTimeoutRunTest
+org.researchzosho.librarian.EncryptedServiceTest
 org.researchzosho.librarian.FamilyAskingTest
 org.researchzosho.librarian.FamilyNameHistoryTest
 org.researchzosho.librarian.FamilyNamesDisplayTest
@@ -59,6 +64,7 @@ org.researchzosho.librarian.FindingsCacheTest
 org.researchzosho.librarian.ForwardingTest
 org.researchzosho.librarian.GateCallsTest
 org.researchzosho.librarian.GateCountingTest
+org.researchzosho.librarian.GatedBedrockTest
 org.researchzosho.librarian.GatedLibraryTest
 org.researchzosho.librarian.GenealogyOfferTest
 org.researchzosho.librarian.GuardChecksOrdinaryUseTest
@@ -77,6 +83,7 @@ org.researchzosho.librarian.HostileToolsTest
 org.researchzosho.librarian.HttpAnswersAtOnceTest
 org.researchzosho.librarian.IndexEmbedderMovedTest
 org.researchzosho.librarian.IndexLockTest
+org.researchzosho.librarian.InstallCountProcessTest
 org.researchzosho.librarian.InstalledLauncherTest
 org.researchzosho.librarian.InstallerLayoutTest
 org.researchzosho.librarian.InvitationTest
@@ -86,13 +93,19 @@ org.researchzosho.librarian.JobsInHandTest
 org.researchzosho.librarian.JobsResumeTest
 org.researchzosho.librarian.JobsStopTest
 org.researchzosho.librarian.KeptLookTest
+org.researchzosho.librarian.KeyRowsRaceTest
 org.researchzosho.librarian.LanesMeasureTest
 org.researchzosho.librarian.LeaseEpochTest
 org.researchzosho.librarian.LeaseFenceTest
 org.researchzosho.librarian.LeaseNumberReusedTest
+org.researchzosho.librarian.LibraryNamesOnNodesTest
 org.researchzosho.librarian.LibraryPlacesSafetyTest
 org.researchzosho.librarian.LibraryPlacesTest
+org.researchzosho.librarian.LiveConversionProgramTest
+org.researchzosho.librarian.LiveKeysProgramTest
 org.researchzosho.librarian.LocalNameTest
+org.researchzosho.librarian.LogWordsRunTest
+org.researchzosho.librarian.LogWordsServiceTest
 org.researchzosho.librarian.LostRequestTest
 org.researchzosho.librarian.McpSourcesTest
 org.researchzosho.librarian.MetricxScriptNoRoomTest
@@ -108,6 +121,8 @@ org.researchzosho.librarian.OneProcessPerLibraryTest
 org.researchzosho.librarian.PageCheckCannotRunTest
 org.researchzosho.librarian.PagesTest
 org.researchzosho.librarian.PatentsTest
+org.researchzosho.librarian.PersonEncryptionProcessesTest
+org.researchzosho.librarian.ConversionAndArchiveTest
 org.researchzosho.librarian.PhoneCapTest
 org.researchzosho.librarian.PhoneChatTest
 org.researchzosho.librarian.PhoneDoorRoutesTest
@@ -133,6 +148,7 @@ org.researchzosho.librarian.ResearchSettingsTest
 org.researchzosho.librarian.ResearcherTest
 org.researchzosho.librarian.ReserveTest
 org.researchzosho.librarian.RobustRoundCTest
+org.researchzosho.librarian.RunKeysServiceTest
 org.researchzosho.librarian.RunStopTest
 org.researchzosho.librarian.SearchByMeaningTest
 org.researchzosho.librarian.SearchStartsTheEmbeddingsServerTest

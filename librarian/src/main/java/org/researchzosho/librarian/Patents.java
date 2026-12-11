@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -360,7 +361,7 @@ public final class Patents {
     private static Ops.Page readPage(Path file) {
         if (!Files.isRegularFile(file)) return null;
         try {
-            JsonNode o = M.readTree(file.toFile());
+            JsonNode o = JsonFiles.read(M, file);
             LocalDate fetched = LocalDate.parse(o.path("fetched").asText("1970-01-01"));
             if (fetched.plusDays(PAGE_DAYS).isBefore(LocalDate.now())) return null;
             List<Ops.Publication> pubs = new ArrayList<>();
@@ -383,7 +384,7 @@ public final class Patents {
         Path file = store == null ? null : dir(store).resolve("scheme").resolve(symbol.replace('/', '_') + ".json");
         try {
             if (file != null && Files.isRegularFile(file)) {
-                JsonNode o = M.readTree(file.toFile());
+                JsonNode o = JsonFiles.read(M, file);
                 List<String[]> under = new ArrayList<>(); for (JsonNode u : o.path("under")) under.add(new String[]{u.path(0).asText(""), u.path(1).asText("")});
                 return new Ops.Scheme(symbol, o.path("title").asText(""), under);
             }
@@ -517,7 +518,7 @@ public final class Patents {
 
     public static Kept read(Path poolFile) {
         try {
-            JsonNode o = M.readTree(poolFile.toFile());
+            JsonNode o = JsonFiles.read(M, poolFile);
             List<Family> pool = new ArrayList<>(); for (JsonNode f : o.path("pool")) { Family x = Family.of(f); if (x != null) pool.add(x); }
             List<Feature> features = new ArrayList<>(); for (JsonNode f : o.path("features")) { Feature x = Feature.of(f.asText("")); if (x != null) features.add(x); }
             List<ClassCount> classes = new ArrayList<>();

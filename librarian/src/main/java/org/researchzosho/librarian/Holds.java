@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.researchzosho.files.Layer;
 import org.researchzosho.Stopping;
 import org.researchzosho.drive.DriveClient;
 import org.researchzosho.drive.Gated;
@@ -213,7 +214,7 @@ final class Holds {
     private record Open(CapsStore store, Object identity) { }
     private static final Map<Path, Open> STORES = new ConcurrentHashMap<>();
 
-    static Path fileOf(LibraryStore lib) { return Spend.file(lib).resolveSibling(FILE); }
+    static Path fileOf(LibraryStore lib) { return Layer.textExit(Spend.file(lib).resolveSibling(FILE)); }   // exit, stage 3: SQLite opens it by its text, so every look at it is on that side too
 
     private static Object identity(Path f) {
         try { BasicFileAttributes a = Files.readAttributes(f, BasicFileAttributes.class); return a.fileKey() != null ? a.fileKey() : a.creationTime(); }
@@ -333,7 +334,7 @@ final class Holds {
         dropKept(lib, "the caps' store was set aside and made again");
         String stamp = Instant.now().toString().replace(':', '-');
         for (String end : List.of("", "-wal", "-shm")) {
-            Path p = Path.of(f + end);
+            Path p = f.resolveSibling(f.getFileName() + end);   // the file beside, in the same world as the store's own
             try { if (Files.exists(p)) Files.move(p, f.resolveSibling(FILE + ".unreadable-" + stamp + end)); } catch (IOException e) { try { Files.deleteIfExists(p); } catch (IOException gone) { /* the open after says */ } }
         }
         LOG.warn("The caps' store {} could not be read as a store ({}); it is set aside as {}.unreadable-{} and made again from the spending ledger. What this month's work still running had spent and the ledger does not hold yet is no longer counted against the caps.", f, why.getMessage(), FILE, stamp);

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.researchzosho.Config;
 import org.researchzosho.librarian.GivenAddresses;
 import org.researchzosho.librarian.GivenIdentifiers;
+import org.researchzosho.librarian.LogWords;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -562,7 +563,7 @@ public final class Outbound {
         };
         NotOpened refused = new NotOpened(h, rule, why);
         c.refusals.add(new Refusal(c.tool, h, rule));
-        log.warn("a request was not sent while the tool {} was carried out: {} ({})", c.tool.isEmpty() ? "(unnamed)" : c.tool, h, rule);
+        log.warn("a request was not sent while the tool {} was carried out: {} ({})", c.tool.isEmpty() ? "(unnamed)" : c.tool, LogWords.address(h), rule);
         throw refused;
     }
 

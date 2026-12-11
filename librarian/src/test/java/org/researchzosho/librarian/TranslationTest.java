@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -467,7 +468,7 @@ class TranslationTest {
         Files.createDirectories(dir);
         Path starts = dir.resolve("starts"), py = dir.resolve("python");
         Files.writeString(py, "#!/bin/sh\necho started >> '" + starts + "'\n" + loop + "\n", StandardCharsets.UTF_8);
-        assertTrue(py.toFile().setExecutable(true));
+        assertTrue(Layer.asItLies(py).toFile().setExecutable(true));
         Config.set("RESEARCHZOSHO_METRICX_PYTHON", py.toString());
         return starts;
     }

@@ -16,6 +16,7 @@ within() { local n="$1"; shift; for _ in $(seq 1 "$n"); do "$@" >/dev/null 2>&1 
 W=$(mktemp -d)
 export RESEARCHZOSHO_PREFIX="$W/prefix" RESEARCHZOSHO_CONFIG="$W/config" RESEARCHZOSHO_LIBRARY="$W/lib"
 export JAVA_OPTS="-Duser.home=$W/home" RESEARCHZOSHO_DRIVE="http://127.0.0.1:9"
+export DO_NOT_TRACK=1   # a test install is never counted (0.8.8)
 mkdir -p "$W/home" "$W/www"
 HTTP_PID=""; SERVE_PID=""; UNIT_LINK=""
 cleanup() {

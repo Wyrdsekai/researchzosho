@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.cjk.CJKAnalyzer;
 import org.apache.lucene.analysis.TokenStream;
@@ -68,6 +69,7 @@ import org.apache.lucene.search.CollectionStatistics;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.FSDirectory;
+import org.apache.lucene.store.NIOFSDirectory;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -122,6 +124,15 @@ import org.researchzosho.Config;
  * the ocean index.
  */
 public final class LibrarianIndex {
+    /** The index's folder opened: memory-mapped where it is a plain folder, as always; read by position through the file layer ({@link Layer}), which maps nothing. */
+    static Directory openDir(Path p) throws IOException {
+        // Lucene opens every file of the index by the folder's real path: an index folder that is a link out of an encrypted library would
+        // be written in the clear beyond it
+        Path out = Layer.outsideItsLibrary(p);
+        if (out != null) throw new IOException("The search index's folder " + p + " is a link to " + out + ", outside the encrypted library, which does not follow such a link, so the index is not opened there. Remove the link, then run researchzosho rebuild to build the index inside the library.");
+        return Layer.wrapped(p) ? new NIOFSDirectory(p) : FSDirectory.open(p);
+    }
+
 
     private static final String F_ID = "id";        // StringField — exact, stored
     private static final String F_KIND = "kind";    // finding | investigation | article
@@ -616,7 +627,7 @@ public final class LibrarianIndex {
     private Reading reading(Directory dir) throws IOException {
         Shared s = shared.get();
         if (s == null) { DirectoryReader r = DirectoryReader.open(dir); PRESENT.set(languagesIn(r)); return new Reading(r, true); }
-        if (s.reader == null) { s.dir = FSDirectory.open(store.luceneDir()); s.reader = DirectoryReader.open(s.dir); }
+        if (s.reader == null) { s.dir = openDir(store.luceneDir()); s.reader = DirectoryReader.open(s.dir); }
         PRESENT.set(languagesIn(s.reader));
         return new Reading(s.reader, false);
     }
@@ -672,7 +683,7 @@ public final class LibrarianIndex {
      */
     /** Whether a raw capture's text is in the index (chunks under its name) — false for a linked file that was indexed while its drive was away. */
     public boolean hasChunks(String fileName) throws IOException {
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return false;
             try (DirectoryReader r = DirectoryReader.open(dir)) {
                 return new IndexSearcher(r).count(new TermQuery(new Term(F_PARENT, fileName))) > 0;
@@ -682,7 +693,7 @@ public final class LibrarianIndex {
 
     public String explain(String query, int k) throws IOException {
         StringBuilder sb = new StringBuilder();
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return "(no index)";
             try (DirectoryReader r = DirectoryReader.open(dir)) {
                 IndexSearcher searcher = new OneLibrary(r);
@@ -908,7 +919,7 @@ public final class LibrarianIndex {
         while (true) {
             // asked again at each try: a rewrite that began meanwhile in this process is gone through, never waited for
             if (IndexRewrites.onTheRewritesWriter(store.luceneDir(), work)) return;
-            try (Directory dir = FSDirectory.open(store.luceneDir());
+            try (Directory dir = openDir(store.luceneDir());
                  IndexWriter w = openWriter(dir, analyzer, null, -1)) {   // one try: the loop waits, asking for the rewrite's writer between tries
                 work.on(w);
                 return;
@@ -948,7 +959,7 @@ public final class LibrarianIndex {
             if (IndexRewrites.onTheRewritesWriter(store.luceneDir(), w -> w.deleteDocuments(terms))) return false;   // a rewrite runs here: this one is owed, after it
             Set<String> holding = new HashSet<>();
             boolean out = false;
-            try (Directory dir = FSDirectory.open(store.luceneDir());
+            try (Directory dir = openDir(store.luceneDir());
                  IndexWriter w = openWriter(dir, analyzer, onlyThose(holding), -1)) {
                 long bytes = holdingBytes(w, terms, holding);
                 w.deleteDocuments(terms);
@@ -1043,7 +1054,7 @@ public final class LibrarianIndex {
         final Directory dir; final IndexWriter writer; final Set<String> holding; final long bytes;
         private Rewrite(Directory dir, IndexWriter writer, Set<String> holding, long bytes) { this.dir = dir; this.writer = writer; this.holding = holding; this.bytes = bytes; }
         static Rewrite open(Path folder, Analyzer analyzer, List<String> ids, long waitMs) throws IOException {
-            Directory dir = FSDirectory.open(folder);
+            Directory dir = openDir(folder);
             Set<String> holding = new HashSet<>();
             IndexWriter w;
             try { w = openWriter(dir, analyzer, onlyThose(holding), waitMs); } catch (IOException | RuntimeException e) { dir.close(); throw e; }
@@ -1081,7 +1092,7 @@ public final class LibrarianIndex {
     static void purgeIn(Path folder, Analyzer analyzer, String id, long waitMs) throws IOException {
         Set<String> holding = new HashSet<>();
         Term[] terms = terms(List.of(id));
-        try (Directory dir = FSDirectory.open(folder);
+        try (Directory dir = openDir(folder);
              IndexWriter w = openWriter(dir, analyzer, onlyThose(holding), waitMs)) {
             holdingBytes(w, terms, holding);
             w.deleteDocuments(terms);
@@ -1097,7 +1108,7 @@ public final class LibrarianIndex {
      * search model answers, and the parts' vectors left to the vectors' pass ({@link #fillVectors}), which a person's search never waits on.
      */
     public synchronized void upsert(Investigation inv) throws IOException {
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             Kept kept = DirectoryReader.indexExists(dir) ? kept(dir, Set.of(inv.id())).getOrDefault(inv.id(), Kept.NONE) : Kept.NONE;
             ReportSections.Cut cut = ReportSections.of(inv);
             float[] q = kept.vectors().get(ReportSections.hash(cut.asked()));
@@ -1248,7 +1259,7 @@ public final class LibrarianIndex {
 
     public synchronized int convertOld(Consumer<String> say) throws IOException {
         int n = 0;
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return 0;
             List<String> old = oldReports(dir);
             for (int from = 0; from < old.size(); from += CONVERT_BATCH) {
@@ -1337,7 +1348,7 @@ public final class LibrarianIndex {
         for (String k : WORD_KINDS) byKind.put(k, 0);
         Path key = store.luceneDir().toAbsolutePath();
         int n = 0;
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return byKind;
             List<String[]> old = oldEntries(dir);
             DirectoryReader r = old.isEmpty() ? null : DirectoryReader.open(dir);
@@ -1417,7 +1428,7 @@ public final class LibrarianIndex {
         Map<String, Integer> byLang = new LinkedHashMap<>();
         Path key = store.luceneDir().toAbsolutePath();
         int written = 0;
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return byLang;
             List<String[]> old = new ArrayList<>();
             boolean exists;
@@ -1587,7 +1598,7 @@ public final class LibrarianIndex {
     }
 
     public Shape shape() throws IOException {
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return new Shape(0, 0, 0, 0, 0, 0);
             try (DirectoryReader r = DirectoryReader.open(dir)) {
                 IndexSearcher s = new IndexSearcher(r);
@@ -1751,7 +1762,7 @@ public final class LibrarianIndex {
                 if (vs.get(j) == null) continue;   // refused alone: it waits, and the log says why
                 Investigation inv = invs.get(j);
                 synchronized (this) {
-                    try (Directory dir = FSDirectory.open(store.luceneDir())) {
+                    try (Directory dir = openDir(store.luceneDir())) {
                         Kept k = kept(dir, Set.of(inv.id())).getOrDefault(inv.id(), Kept.NONE);
                         try (IndexWriter w = openWriter(dir, analyzer)) {
                             w.deleteDocuments(new Term(F_ID, inv.id()), new Term(F_PARENT, inv.id()));
@@ -1786,7 +1797,7 @@ public final class LibrarianIndex {
     private long tokensWaiting(Shape s) throws IOException {
         long tokens = (long) s.questionsWaiting() * QUESTION_TOKENS;
         if (s.partsWaiting() == 0) return tokens;
-        try (Directory dir = FSDirectory.open(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
+        try (Directory dir = openDir(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
             IndexSearcher searcher = new IndexSearcher(r);
             StoredFields stored = searcher.storedFields();
             for (String w : List.of(ReportSections.Kind.OWN.word, ReportSections.Kind.PROSE.word)) {
@@ -2035,7 +2046,7 @@ public final class LibrarianIndex {
     /** The reports whose question's vector waits, newest first. */
     private List<String> waiting(String what) throws IOException {
         List<String[]> rows = new ArrayList<>();
-        try (Directory dir = FSDirectory.open(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
+        try (Directory dir = openDir(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
             IndexSearcher s = new IndexSearcher(r);
             TermQuery tq = new TermQuery(new Term(F_WAIT, what));
             int c = s.count(tq);
@@ -2051,7 +2062,7 @@ public final class LibrarianIndex {
     /** The parts of this kind whose vectors wait, newest report first, each report's in their order: {id, parent, hash, text}. */
     private List<String[]> waitingParts(String kind) throws IOException {
         List<String[]> rows = new ArrayList<>();
-        try (Directory dir = FSDirectory.open(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
+        try (Directory dir = openDir(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
             IndexSearcher s = new IndexSearcher(r);
             TermQuery tq = new TermQuery(new Term(F_WAIT, kind));
             int c = s.count(tq);
@@ -2079,7 +2090,7 @@ public final class LibrarianIndex {
      * was made for (the same hash, still waiting); a report written again meanwhile has new entries, and its vectors are made for those.
      */
     private synchronized void writeVectors(List<Object[]> made) throws IOException {
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             List<Document> docs = new ArrayList<>();
             try (DirectoryReader r = DirectoryReader.open(dir)) {
                 IndexSearcher s = new IndexSearcher(r);
@@ -2105,7 +2116,7 @@ public final class LibrarianIndex {
 
     /** The carried vectors of reports whose own sections all have their vectors now: out of the index. */
     private synchronized void dropCarries() throws IOException {
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return;
             List<String> done = new ArrayList<>();
             try (DirectoryReader r = DirectoryReader.open(dir)) {
@@ -2128,7 +2139,7 @@ public final class LibrarianIndex {
 
     /** A shelf article: kind=article, id=A-<subject>, searchable like everything else. */
     public synchronized void upsertArticle(String subject, String title, String prose) throws IOException {
-        try (Directory dir = FSDirectory.open(store.luceneDir());
+        try (Directory dir = openDir(store.luceneDir());
              IndexWriter w = openWriter(dir, analyzer)) {
             Document d = articleDoc(subject, title, prose);
             addVector(d, title + "\n" + prose);
@@ -2408,7 +2419,7 @@ public final class LibrarianIndex {
     /** The same; {@code say} hears, before the work, what is done about an index built by another embedder ({@link #said} holds it after). */
     public synchronized int refresh(Consumer<String> say) throws IOException {
         said = "";
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return rebuild();
         }
         int converted = convertOld(say);   // reports in an older form (an older version made the index, or wrote an entry since): by question and section
@@ -2475,7 +2486,7 @@ public final class LibrarianIndex {
      */
     synchronized int dropGone() throws IOException {
         int gone = 0;
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return 0;
             List<String> missing = new ArrayList<>();
             try (DirectoryReader r = DirectoryReader.open(dir)) {
@@ -2518,14 +2529,14 @@ public final class LibrarianIndex {
         // a report's vectors are kept when the search model is the one that made them: a rebuild re-reads the files, and a report's text
         // that did not change is not embedded again (on a CPU a report's sections take a minute and a half)
         Map<String, Kept> kept = new HashMap<>();
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             if (DirectoryReader.indexExists(dir) && !"none".equals(embedder.modelId()) && embedder.modelId().equals(indexedWith()) && Files.isDirectory(store.investigationsDir())) {
                 Set<String> ids = new HashSet<>();
                 try (var files = Files.list(store.investigationsDir())) { for (Path p : files.toList()) { String f = p.getFileName().toString(); if (f.endsWith(".md")) ids.add(f.substring(0, f.length() - 3)); } }
                 kept = kept(dir, ids);
             }
         }
-        try (Directory dir = FSDirectory.open(store.luceneDir());
+        try (Directory dir = openDir(store.luceneDir());
              IndexWriter w = openWriter(dir, analyzer)) {
             w.deleteAll();
             int n = 0;
@@ -2653,7 +2664,7 @@ public final class LibrarianIndex {
     private List<Hit> search(String query, int k, String subject, Set<String> kinds, boolean strict, String collection) throws IOException {
         if (query == null || query.isBlank()) return List.of();
         int want = Math.max(1, k);
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return List.of();
             try (Reading reading = reading(dir)) {
                 DirectoryReader r = reading.reader();
@@ -3054,7 +3065,7 @@ public final class LibrarianIndex {
         Map<String, Match> out = new HashMap<>();
         List<String> terms = Passages.terms(words);
         if (ids.isEmpty() || words == null || words.isBlank()) return out;
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return out;
             try (Reading reading = reading(dir)) {
                 DirectoryReader r = reading.reader();
@@ -3208,7 +3219,7 @@ public final class LibrarianIndex {
     public Respelled respell(String query, boolean half) throws IOException {
         List<String[]> instead = new ArrayList<>(), offered = new ArrayList<>();
         if (query == null || query.isBlank()) return new Respelled(query, instead);
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return new Respelled(query, instead);
             try (Reading reading = reading(dir)) {
                 DirectoryReader r = reading.reader();
@@ -3269,7 +3280,7 @@ public final class LibrarianIndex {
         List<String> names = NameSounds.names(query);
         if (names.isEmpty()) return List.of();
         List<SoundsLike> out = new ArrayList<>();
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return out;
             try (Reading reading = reading(dir)) {
                 DirectoryReader r = reading.reader();
@@ -3671,7 +3682,7 @@ public final class LibrarianIndex {
     /** Entries carrying a subject, by count — the facet. */
     public Map<String, Integer> subjectCounts() throws IOException {
         Map<String, Integer> counts = new TreeMap<>();
-        try (Directory dir = FSDirectory.open(store.luceneDir())) {
+        try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return counts;
             try (DirectoryReader r = DirectoryReader.open(dir)) {
                 var terms = MultiTerms.getTerms(r, F_SUBJECT);

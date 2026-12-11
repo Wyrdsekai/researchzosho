@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -86,7 +87,7 @@ public final class CareerInterview {
         String reading = Career.readingKept(store, s), key = readingKey(reading);
         Path f = file(store, s);
         if (Files.isRegularFile(f)) {
-            ObjectNode o = (ObjectNode) M.readTree(f.toFile());
+            ObjectNode o = (ObjectNode) JsonFiles.read(M, f);
             boolean changed = restore(store, s, o);
             if (!o.path("reading").asText("").equals(key)) { continueWith(o, reading, key); changed = true; }
             if (closing(o)) changed = true;
@@ -212,7 +213,7 @@ public final class CareerInterview {
         try (Stream<Path> fs = Files.list(s.dir(store))) { fs.filter(f -> f.getFileName().toString().matches("interview-.*\\.json")).sorted().forEach(archives::add); }
         ObjectNode merged = null;
         for (Path a : archives) {
-            JsonNode old = M.readTree(a.toFile());
+            JsonNode old = JsonFiles.read(M, a);
             if (!old.isObject() || old.path("answers").isEmpty()) continue;
             if (merged == null) {
                 merged = M.createObjectNode().put("begun", old.path("begun").asText(""));
@@ -258,7 +259,7 @@ public final class CareerInterview {
         return out;
     }
 
-    static void save(LibraryStore store, Career.Seeker s, ObjectNode o) throws IOException { M.writerWithDefaultPrettyPrinter().writeValue(file(store, s).toFile(), o); }
+    static void save(LibraryStore store, Career.Seeker s, ObjectNode o) throws IOException { JsonFiles.write(M.writerWithDefaultPrettyPrinter(), file(store, s), o); }
 
     static ObjectNode obj(ObjectNode o, String key) { JsonNode n = o.get(key); return n != null && n.isObject() ? (ObjectNode) n : o.putObject(key); }
     static ArrayNode arr(ObjectNode o, String key) { JsonNode n = o.get(key); return n != null && n.isArray() ? (ArrayNode) n : o.putArray(key); }
@@ -295,7 +296,7 @@ public final class CareerInterview {
         for (Career.Seeker s : Career.seekers(store)) {
             Path f = file(store, s);
             if (!Files.isRegularFile(f)) continue;
-            JsonNode o = M.readTree(f.toFile());
+            JsonNode o = JsonFiles.read(M, f);
             if (o.path("open").asBoolean(false) && o.path("held_by").asText("").equals(chat)) return s;
         }
         return null;

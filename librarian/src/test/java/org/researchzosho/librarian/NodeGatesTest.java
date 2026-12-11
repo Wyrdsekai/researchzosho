@@ -277,12 +277,15 @@ class NodeGatesTest {
             }
             assertEquals(t.micros(), store.useSpent(u.id()));
         }
-        // Amazon Bedrock, a word and not an address, is not handed to a library: nothing would count it
-        Map<String, String> words = new HashMap<>(Map.of("RESEARCHZOSHO_EMBED", "bedrock", "RESEARCHZOSHO_JUDGE_DRIVE", "off", "RESEARCHZOSHO_JOB_DRIVES", "bedrock," + model.url()));
+        // Amazon Bedrock is handed to a library as the gate's address for the runtime of its region, which the gate signs for (0.8.8);
+        // a word that is no model server is not handed down
+        Map<String, String> words = new HashMap<>(Map.of("RESEARCHZOSHO_EMBED", "bedrock:eu-west-1", "RESEARCHZOSHO_JUDGE_DRIVE", "off", "RESEARCHZOSHO_JOB_DRIVES", "bedrock:us-east-1," + model.url(), "RESEARCHZOSHO_RERANK", "somewhere"));
         gates.rewrite(words);
-        assertTrue(!words.containsKey("RESEARCHZOSHO_EMBED"), words.toString());
+        assertEquals(gates.base() + Gated.PATH + "https/bedrock-runtime.eu-west-1.amazonaws.com", words.get("RESEARCHZOSHO_EMBED"));
         assertEquals("off", words.get("RESEARCHZOSHO_JUDGE_DRIVE"));
-        assertTrue(words.get("RESEARCHZOSHO_JOB_DRIVES").startsWith(gates.base() + Gated.PATH) && !words.get("RESEARCHZOSHO_JOB_DRIVES").contains("bedrock"), words.toString());
+        assertTrue(!words.containsKey("RESEARCHZOSHO_RERANK"), words.toString());
+        for (String one : words.get("RESEARCHZOSHO_JOB_DRIVES").split(",")) assertTrue(one.startsWith(gates.base() + Gated.PATH), words.toString());
+        assertTrue(words.get("RESEARCHZOSHO_JOB_DRIVES").startsWith(gates.base() + Gated.PATH + "https/bedrock-runtime.us-east-1.amazonaws.com,"), words.toString());
         // a probe that costs nothing passes with no use, and is not counted
         Map<String, String> env = new HashMap<>(Map.of("RESEARCHZOSHO_DRIVE", model.url()));
         gates.rewrite(env);

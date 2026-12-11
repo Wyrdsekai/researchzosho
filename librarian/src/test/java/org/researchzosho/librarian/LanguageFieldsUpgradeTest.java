@@ -20,7 +20,6 @@ import org.apache.lucene.queryparser.classic.QueryParser;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.store.Directory;
-import org.apache.lucene.store.FSDirectory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -56,7 +55,7 @@ class LanguageFieldsUpgradeTest {
         store.write(inv);
         Analyzer english = LibrarianIndex.english();
         Analyzer an = new PerFieldAnalyzerWrapper(new CJKAnalyzer(), Map.of("text2", english, "title2", english, "qtext2", english, "stext2", english));
-        try (Directory dir = FSDirectory.open(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(an).setOpenMode(IndexWriterConfig.OpenMode.CREATE))) {
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(an).setOpenMode(IndexWriterConfig.OpenMode.CREATE))) {
             for (String[] c : new String[][]{{ENGLISH, "The oldest ferry was built in 1979", "It still crosses the narrows every summer."},
                     {GERMAN, "Die Seiten der Chronik", "Die Seiten der Chronik wurden im Archiv der Stadt gefunden und sind nun wieder gebunden."}}) {
                 Document d = entry(c[0], "finding", c[1], c[1] + "\n" + c[2]);
@@ -101,7 +100,7 @@ class LanguageFieldsUpgradeTest {
     }
 
     private static int vectors(LibraryStore store) throws Exception {
-        try (Directory dir = FSDirectory.open(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
             int n = 0;
             for (var leaf : r.leaves()) for (String f : List.of("vec", "svec")) { var v = leaf.reader().getFloatVectorValues(f); if (v != null) n += v.size(); }
             return n;
@@ -135,7 +134,7 @@ class LanguageFieldsUpgradeTest {
         assertEquals(List.of(REPORT), ids(reports), "маяки finds the report that says маяков, маяка");
         assertTrue(reports.get(0).path("snippet").asText().contains("маяк"), "its passage holds the form it holds: " + reports);
         assertEquals(List.of(ENGLISH), ids(p.search(M.readTree("{\"query\":\"ferries\",\"kind\":\"claim\"}")).path("hits")), "the English claim still by its English stem");
-        try (Directory dir = FSDirectory.open(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
             IndexSearcher s = new IndexSearcher(r);
             assertEquals(1, s.count(new QueryParser("text", new CJKAnalyzer()).parse("seite")), "what an older version searches is as it was: the page's part");
             assertEquals(3, s.count(new TermQuery(new Term("words", "de"))), "the German claim, the page and its part in the German fields");
@@ -147,7 +146,7 @@ class LanguageFieldsUpgradeTest {
     @Test
     void theStatusSaysHowFarTheLookIsAndAboutHowLongAndTheLogSaysEachLanguage(@TempDir Path tmp) throws Exception {
         LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
-        try (Directory dir = FSDirectory.open(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(new CJKAnalyzer()).setOpenMode(IndexWriterConfig.OpenMode.CREATE))) {
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(new CJKAnalyzer()).setOpenMode(IndexWriterConfig.OpenMode.CREATE))) {
             for (int i = 1; i <= 30; i++) {
                 String id = String.format(Locale.ROOT, "F-%04d-ferry-%d", i, i);
                 store.write(claim(id, "Ferry " + i + " crosses the narrows", "It crosses every summer."));

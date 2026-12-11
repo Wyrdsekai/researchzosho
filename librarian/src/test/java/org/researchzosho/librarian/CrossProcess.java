@@ -1,6 +1,7 @@
 package org.researchzosho.librarian;
 
 import org.researchzosho.Config;
+import org.researchzosho.files.LayerArgs;
 
 import java.io.IOException;
 import java.net.URI;
@@ -127,7 +128,9 @@ final class CrossProcess {
     /** The same, with these environment variables set for it. */
     static Process start(Map<String, String> env, Path home, String... words) throws IOException {
         String jvm = ProcessHandle.current().info().command().orElse("java");
-        List<String> cmd = new ArrayList<>(List.of(jvm, "-Duser.home=" + home, "-cp", System.getProperty("java.class.path"), CrossProcess.class.getName()));
+        List<String> cmd = new ArrayList<>(List.of(jvm, "-Duser.home=" + home));
+        cmd.addAll(LayerArgs.forAChild());   // with the encryption switch on, the child works on the roots as this process does
+        cmd.addAll(List.of("-cp", System.getProperty("java.class.path"), CrossProcess.class.getName()));
         cmd.addAll(List.of(words));
         ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true);
         pb.environment().putAll(env);

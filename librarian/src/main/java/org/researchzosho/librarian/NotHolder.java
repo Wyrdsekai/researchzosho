@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Map;
@@ -40,14 +41,14 @@ final class NotHolder {
         if (!FENCES.isEmpty()) {
             Path a = p.toAbsolutePath().normalize();
             for (Map.Entry<Path, Supplier<String>> e : FENCES.entrySet()) {
-                if (!a.startsWith(e.getKey())) continue;
+                if (!Layer.under(a, e.getKey())) continue;   // by the place, whichever world each path is of: a plain path into a library worked through the file layer is in it too
                 String lost = e.getValue().get();
                 if (lost != null) giveUp(e.getKey(), lost);
             }
         }
         if (GIVEN_UP.isEmpty()) return null;
         Path a = p.toAbsolutePath().normalize();
-        for (Map.Entry<Path, String> e : GIVEN_UP.entrySet()) if (a.startsWith(e.getKey())) return e.getValue();
+        for (Map.Entry<Path, String> e : GIVEN_UP.entrySet()) if (Layer.under(a, e.getKey())) return e.getValue();
         return null;
     }
 

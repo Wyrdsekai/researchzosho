@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import org.researchzosho.tools.Outbound;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -101,7 +102,7 @@ public final class HomeJapanRecords {
         Path f = cache(store).resolve(name + ".json");
         try {
             if (Files.isRegularFile(f)) {
-                JsonNode j = M.readTree(f.toFile());
+                JsonNode j = JsonFiles.read(M, f);
                 String body = j.path("body").asText("");
                 int keep = body.isEmpty() ? emptyDays : days;
                 if (LocalDate.parse(j.path("at").asText("2000-01-01")).plusDays(keep).isAfter(LocalDate.now())) return body;
@@ -111,7 +112,7 @@ public final class HomeJapanRecords {
         if (body == null) return null;
         try {
             Files.createDirectories(f.getParent());
-            M.writer().writeValue(f.toFile(), M.createObjectNode().put("at", LocalDate.now().toString()).put("body", body));
+            JsonFiles.write(M.writer(), f, M.createObjectNode().put("at", LocalDate.now().toString()).put("body", body));
         } catch (IOException ignored) { }
         return body;
     }

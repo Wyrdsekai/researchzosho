@@ -2,3 +2,5 @@ org.researchzosho.NoLiveChecks
 org.researchzosho.HomeStaysPut
 org.researchzosho.librarian.NoMachineTools
 org.researchzosho.LogsStayPut
+org.researchzosho.files.LayerEscapes
+org.researchzosho.files.EncryptedLater

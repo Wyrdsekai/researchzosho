@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.OnDisk;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -1071,12 +1072,12 @@ class CapsHoldTest {
         // the caps' store that could not be asked: a file this user may not open
         Path f = Holds.fileOf(store);
         Holds.close(store);
-        assertTrue(f.toFile().setReadable(false, false) && f.toFile().setWritable(false, false));
-        after.add(() -> { f.toFile().setReadable(true, false); f.toFile().setWritable(true, false); });
+        assertTrue(OnDisk.file(f).setReadable(false, false) && OnDisk.file(f).setWritable(false, false));
+        after.add(() -> { OnDisk.file(f).setReadable(true, false); OnDisk.file(f).setWritable(true, false); });
         Holds.serve(store);
         assumeFalse(Files.isReadable(f), "a process that reads every file (root) cannot be kept from it");
         night.add(Crews.step(store, "dna", () -> new DriveClient(url(), "capped-model").chat(hello(), M.createArrayNode(), 1).toString()));
-        f.toFile().setReadable(true, false); f.toFile().setWritable(true, false);
+        OnDisk.file(f).setReadable(true, false); OnDisk.file(f).setWritable(true, false);
         for (Crews.Step st : night) assertTrue(st.name().equals("subjects") || st.outcome().startsWith(Crews.NOT_DONE), st.toString());
         Crews.nightEnded(store, night, true);
         String day = Chrome.now().day(LocalDate.now().toString()), said = Crews.cappedSaid(store);
@@ -1126,14 +1127,14 @@ class CapsHoldTest {
         // another process set the file aside and made it again: this one opens the new file at its next call
         CapsStore before = Holds.storeOf(store);
         Files.move(f, tmp.resolve("moved.db"));
-        for (String end : List.of("-wal", "-shm")) Files.deleteIfExists(Path.of(f + end));
+        for (String end : List.of("-wal", "-shm")) Files.deleteIfExists(f.resolveSibling(f.getFileName() + end));
         try (CapsStore made = CapsStore.open(f)) { made.seed(CapsStore.ENTRY, "paid", Holds.month(), 1_230_000); }
         CapsStore after = Holds.storeOf(store);
         assertNotSame(before, after, "the file's identity changed: opened again");
         assertEquals(1_230_000, storeSpent("paid"), "and it reads the new file's month");
     }
 
-    static void deleteStore(Path f) throws IOException { for (String end : List.of("", "-wal", "-shm")) Files.deleteIfExists(Path.of(f + end)); }
+    static void deleteStore(Path f) throws IOException { for (String end : List.of("", "-wal", "-shm")) Files.deleteIfExists(f.resolveSibling(f.getFileName() + end)); }   // beside the store, as Holds.setAside names them: the same side as the store (a path made again from its text is a test's own, and with every library encrypted a test's own path goes through the layer)
 
     // ---- round three: the store never hurts an answer ----
 
@@ -1250,19 +1251,19 @@ class CapsHoldTest {
         Holds.retryAll();
         // unwritable: a file this user may read but not write
         Holds.close(store); Holds.serve(store);
-        for (String end : List.of("", "-wal", "-shm")) { Path p = Path.of(f + end); if (Files.exists(p)) assertTrue(p.toFile().setWritable(false, false)); }
-        after.add(() -> { for (String end : List.of("", "-wal", "-shm")) Path.of(f + end).toFile().setWritable(true, false); });
+        for (String end : List.of("", "-wal", "-shm")) { Path p = f.resolveSibling(f.getFileName() + end); if (Files.exists(p)) assertTrue(OnDisk.file(p).setWritable(false, false)); }
+        after.add(() -> { for (String end : List.of("", "-wal", "-shm")) f.resolveSibling(f.getFileName() + end).toFile().setWritable(true, false); });
         assumeFalse(Files.isWritable(f), "a process that writes every file (root) cannot be kept from it");
         int before = calls.get();
         new DriveClient(url(), "open-model").chat(hello(), M.createArrayNode(), 20);
         assertEquals(before + 1, calls.get(), "an uncapped send is answered with the store unwritable");
         assertEquals(Gated.Refused.STORE, assertThrows(Gated.Refused.class, () -> new DriveClient(url(), "stand-in").chat(hello(), M.createArrayNode(), 20)).kind, "a capped one is refused");
-        for (String end : List.of("", "-wal", "-shm")) Path.of(f + end).toFile().setWritable(true, false);
+        for (String end : List.of("", "-wal", "-shm")) f.resolveSibling(f.getFileName() + end).toFile().setWritable(true, false);
         Holds.close(store);   // what it kept is written now, the file writable again
         // unopenable: a file this user may not open at all (one another user's command made, rw-------)
         Holds.serve(store);
-        assertTrue(f.toFile().setReadable(false, false) && f.toFile().setWritable(false, false));
-        after.add(() -> { f.toFile().setReadable(true, false); f.toFile().setWritable(true, false); });
+        assertTrue(OnDisk.file(f).setReadable(false, false) && OnDisk.file(f).setWritable(false, false));
+        after.add(() -> { OnDisk.file(f).setReadable(true, false); OnDisk.file(f).setWritable(true, false); });
         Holds.close(store); Holds.serve(store);
         before = calls.get();
         new DriveClient(url(), "open-model").chat(hello(), M.createArrayNode(), 20);
@@ -1271,7 +1272,24 @@ class CapsHoldTest {
         assertEquals(Gated.Refused.STORE, assertThrows(Gated.Refused.class, () -> new DriveClient(url(), "stand-in").chat(hello(), M.createArrayNode(), 20)).kind);
         assertEquals(List.of(), clock.slept, "a store that cannot be opened is not waited for");
         assertEquals("this user may not read or write it", Holds.cause(store, new IOException("[SQLITE_CANTOPEN]")), "the log says why");
-        f.toFile().setReadable(true, false); f.toFile().setWritable(true, false);
+        OnDisk.file(f).setReadable(true, false); OnDisk.file(f).setWritable(true, false);
+    }
+
+    /**
+     * The one database inside a library's folder, catalog/spend-caps.db, is a library of a person's own: a library under an account service
+     * never opens it, its node's gate keeps the caps (stage 1 of the file layer: what is in a library's folder that a layer cannot hold).
+     */
+    @Test
+    void aLibraryUnderAnAccountServiceMakesNoCapsStoreInItsFolderAndOneOfAPersonsOwnDoes(@TempDir Path tmp) throws Exception {
+        library(tmp);
+        ModelEntries.put("paid", url(), "stand-in", "1000/2000", null, "500", null);   // priced, and capped
+        Hosted.begin(store);
+        try {
+            new DriveClient(url(), "stand-in").chat(hello(), M.createArrayNode(), 20);
+            assertFalse(Files.exists(Holds.fileOf(store)), "under a service: no caps store in the library's folder");
+        } finally { Hosted.end(store); }
+        new DriveClient(url(), "stand-in").chat(hello(), M.createArrayNode(), 20);
+        assertTrue(Files.exists(Holds.fileOf(store)), "a library of a person's own keeps its caps there");
     }
 
     @Test
@@ -1575,15 +1593,15 @@ class CapsHoldTest {
         ModelEntries.put("open", url(), "open-model", "1000/2000", null, null, null);
         Spend.record(store, "J-0001", "", e, new long[]{100, 0, 100}, 0.45, 1, "filed", "research");
         Path ledger = Spend.file(store);
-        assertTrue(ledger.toFile().setReadable(false, false));
-        after.add(() -> ledger.toFile().setReadable(true, false));
+        assertTrue(OnDisk.file(ledger).setReadable(false, false));
+        after.add(() -> OnDisk.file(ledger).setReadable(true, false));
         assumeFalse(Files.isReadable(ledger), "a process that reads every file (root) cannot be kept from it");
         Gated.Refused no = assertThrows(Gated.Refused.class, () -> new DriveClient(url(), "stand-in").chat(hello(), M.createArrayNode(), 100));
         assertEquals("The library could not check its spending caps just now, so the call was not made. Ask again in a minute.", no.getMessage(), "never a month begun at nothing, where $0.45 of $0.50 is spent");
         assertEquals(0, calls.get());
         new DriveClient(url(), "open-model").chat(hello(), M.createArrayNode(), 100);
         assertEquals(1, calls.get(), "a call with no cap on it goes on");
-        ledger.toFile().setReadable(true, false);
+        OnDisk.file(ledger).setReadable(true, false);
         assertThrows(Gated.Refused.class, () -> new DriveClient(url(), "stand-in").chat(hello(), M.createArrayNode(), 100), "readable again: the month begins at what it holds, and $0.45 leaves no room");
         assertEquals(450_000, storeSpent("paid"));
     }

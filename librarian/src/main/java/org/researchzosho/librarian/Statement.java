@@ -53,10 +53,13 @@ public final class Statement {
     /**
      * What a statement says: the service that made it, the library it is for, the account, its name, the level, how the caller signed in, and
      * its minute. A caller with no account's says besides its tools, its address and where to sign in, and {@code all}: that apps sign in at
-     * the service, so its list of tools is every tool of the address it asks at (2026-12-05).
+     * the service, so its list of tools is every tool of the address it asks at (2026-12-05). {@code by}: the id of the key or the app's
+     * connection the caller came with, "" for any other (2026-12-09): the service reads it back when a use starts under the statement, to
+     * write down who made it; a library does nothing with it.
      */
-    public record Claims(String iss, String aud, String sub, String name, String lvl, String via, long iat, long exp, long epo, List<String> tools, String addr, String signin, boolean all) {
-        public Claims { tools = tools == null ? List.of() : List.copyOf(tools); addr = addr == null ? "" : addr; signin = signin == null ? "" : signin; }
+    public record Claims(String iss, String aud, String sub, String name, String lvl, String via, long iat, long exp, long epo, List<String> tools, String addr, String signin, boolean all, String by) {
+        public Claims { tools = tools == null ? List.of() : List.copyOf(tools); addr = addr == null ? "" : addr; signin = signin == null ? "" : signin; by = by == null ? "" : by; }
+        public Claims(String iss, String aud, String sub, String name, String lvl, String via, long iat, long exp, long epo, List<String> tools, String addr, String signin, boolean all) { this(iss, aud, sub, name, lvl, via, iat, exp, epo, tools, addr, signin, all, ""); }
         public Claims(String iss, String aud, String sub, String name, String lvl, String via, long iat, long exp, long epo, List<String> tools, String addr, String signin) { this(iss, aud, sub, name, lvl, via, iat, exp, epo, tools, addr, signin, false); }
         /** A statement of a caller with an account (or of the service), its epoch said. */
         public Claims(String iss, String aud, String sub, String name, String lvl, String via, long iat, long exp, long epo) { this(iss, aud, sub, name, lvl, via, iat, exp, epo, List.of(), "", ""); }
@@ -68,11 +71,13 @@ public final class Statement {
             return new Claims(iss, aud, sub, name, lvl, via, t, t + LIFE_S, 0);
         }
         /** The same statement for one start of the library: its epoch, the count the registry keeps of its starts (0: none said). */
-        public Claims epoch(long n) { return new Claims(iss, aud, sub, name, lvl, via, iat, exp, n, tools, addr, signin, all); }
+        public Claims epoch(long n) { return new Claims(iss, aud, sub, name, lvl, via, iat, exp, n, tools, addr, signin, all, by); }
         /** The same statement as a caller with no account's: the tools it may use, its address as counted, and where to sign in. */
-        public Claims free(List<String> freeTools, String address, String signIn) { return new Claims(iss, aud, sub, name, READ, FREE, iat, exp, epo, freeTools, address, signIn, all); }
+        public Claims free(List<String> freeTools, String address, String signIn) { return new Claims(iss, aud, sub, name, READ, FREE, iat, exp, epo, freeTools, address, signIn, all, ""); }
         /** The same, saying whether apps sign in at the service: then a caller with no account is listed every tool of its address. */
-        public Claims listsAll(boolean yes) { return new Claims(iss, aud, sub, name, lvl, via, iat, exp, epo, tools, addr, signin, yes); }
+        public Claims listsAll(boolean yes) { return new Claims(iss, aud, sub, name, lvl, via, iat, exp, epo, tools, addr, signin, yes, by); }
+        /** The same, saying the key or the app's connection the caller came with, by its id ("" for none). */
+        public Claims by(String id) { return new Claims(iss, aud, sub, name, lvl, via, iat, exp, epo, tools, addr, signin, all, id); }
         /** Whether this statement is a caller with no account's. */
         public boolean free() { return FREE.equals(via); }
     }
@@ -98,6 +103,7 @@ public final class Statement {
             ObjectNode p = M.createObjectNode();
             p.put("iss", c.iss()); p.put("aud", c.aud()); p.put("sub", c.sub()); p.put("name", c.name()); p.put("lvl", c.lvl()); p.put("via", c.via()); p.put("iat", c.iat()); p.put("exp", c.exp());
             if (c.epo() > 0) p.put("epo", c.epo());
+            if (!c.by().isEmpty()) p.put("by", c.by());
             if (c.free()) { var t = p.putArray("tools"); c.tools().forEach(t::add); p.put("addr", c.addr()); p.put("signin", c.signin()); if (c.all()) p.put("all", true); }
             String signed = Oidc.b64url(M.writeValueAsBytes(h)) + "." + Oidc.b64url(M.writeValueAsBytes(p));
             Signature s = Signature.getInstance("SHA256withECDSAinP1363Format");
@@ -158,7 +164,8 @@ public final class Statement {
         for (JsonNode t : claims.path("tools")) tools.add(t.asText(""));
         Claims c = new Claims(claims.path("iss").asText(""), claims.path("aud").asText(""), claims.path("sub").asText(""), claims.path("name").asText(""), claims.path("lvl").asText(""), claims.path("via").asText(""),
                 claims.path("iat").asLong(0), claims.path("exp").asLong(0), claims.path("epo").asLong(0), tools, claims.path("addr").asText(""), claims.path("signin").asText(""),
-                FREE.equals(claims.path("via").asText("")) && claims.path("all").asBoolean(false));   // said of a caller with no account alone
+                FREE.equals(claims.path("via").asText("")) && claims.path("all").asBoolean(false),   // said of a caller with no account alone
+                claims.path("by").asText(""));
         if (!c.iss().equals(iss)) throw new IOException("The statement was made by another account service.");
         if (aud != null && !c.aud().equals(aud)) throw new IOException("The statement was made for another library.");
         long now = System.currentTimeMillis() / 1000;

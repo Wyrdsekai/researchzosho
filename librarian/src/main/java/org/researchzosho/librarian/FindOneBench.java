@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -562,6 +563,7 @@ public final class FindOneBench {
     }
 
     static void deleteTree(Path p) throws IOException {
+        p = Layer.asItLies(p);   // a bench's own scratch libraries, removed as they lie
         if (!Files.exists(p)) return;
         try (var s = Files.walk(p)) { s.sorted((a, b) -> b.compareTo(a)).forEach(x -> { try { Files.deleteIfExists(x); } catch (IOException ignored) { } }); }
     }

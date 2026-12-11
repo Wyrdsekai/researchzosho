@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.FileTimes;
 import org.researchzosho.tools.Outbound;
 import org.researchzosho.Config;
 
@@ -90,7 +91,7 @@ public final class Embed {
         Path snapshots = dir().resolve(cache).resolve("snapshots");
         if (!Files.isDirectory(snapshots)) return null;
         try (Stream<Path> revisions = Files.list(snapshots)) {
-            return revisions.filter(Embed::whole).max(Comparator.comparingLong((Path r) -> r.toFile().lastModified()).thenComparing(Path::getFileName))
+            return revisions.filter(Embed::whole).max(Comparator.comparingLong((Path r) -> FileTimes.modified(r)).thenComparing(Path::getFileName))
                     .map(r -> "/data/" + cache + "/snapshots/" + r.getFileName()).orElse(null);
         } catch (IOException | RuntimeException e) { return null; }
     }

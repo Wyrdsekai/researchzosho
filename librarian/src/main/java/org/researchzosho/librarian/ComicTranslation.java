@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -657,7 +658,7 @@ final class ComicTranslation {
             if (stop.getAsBoolean()) throw new IOException("Stopped while the pages were being read; nothing was written.");
             String key = "comic-cut|" + ComicPages.sha(page.file());
             JsonNode kept = cp.get(key);
-            if (kept != null && kept.path("strip").asBoolean(false)) for (JsonNode piece : kept.path("pieces")) if (!Files.isRegularFile(Path.of(piece.path("file").asText()))) { kept = null; break; }   // the pieces are gone from the job's folder: cut again
+            if (kept != null && kept.path("strip").asBoolean(false)) for (JsonNode piece : kept.path("pieces")) if (!Files.isRegularFile(Layer.kept(work, piece.path("file").asText()))) { kept = null; break; }   // the pieces are gone from the job's folder: cut again
             if (kept == null) {
                 Path dir = work.resolve("cut").resolve(String.format(Locale.ROOT, "p%04d", page.number()));
                 ObjectNode said = M.createObjectNode();
@@ -680,7 +681,7 @@ final class ComicTranslation {
             if (!kept.path("strip").asBoolean(false)) { pages.add(page); continue; }
             List<ComicPages.Page> pieces = new ArrayList<>();
             int n = kept.path("pieces").size();
-            for (JsonNode piece : kept.path("pieces")) pieces.add(new ComicPages.Page(page.number(), page.name(), Path.of(piece.path("file").asText()), pieces.size() + 1, n, piece.path("top").asInt()));
+            for (JsonNode piece : kept.path("pieces")) pieces.add(new ComicPages.Page(page.number(), page.name(), Layer.kept(work, piece.path("file").asText()), pieces.size() + 1, n, piece.path("top").asInt()));
             List<String> through = new ArrayList<>(); for (JsonNode c : kept.path("cut_through")) through.add(c.asText());
             strips.put(page.number(), new Strip(page, kept.path("width").asInt(), kept.path("height").asInt(), List.copyOf(pieces), List.copyOf(through)));
             pages.addAll(pieces);
@@ -694,7 +695,7 @@ final class ComicTranslation {
         List<Path> first = new ArrayList<>(), second = new ArrayList<>();
         int n = pages.size();
         for (int i : ComicPages.spread(n, SAMPLE)) first.add(pages.get(i).file());
-        for (int k = 1; k <= 2 * SAMPLE && n > first.size(); k++) { Path f = pages.get(Math.min(n - 1, (int) Math.floor((k - 0.5) * n / (2.0 * SAMPLE)))).file(); if (!first.contains(f) && !second.contains(f)) second.add(f); }
+        for (int k = 1; k <= 2 * SAMPLE && n > first.size(); k++) { Path f = pages.get(Math.min(n - 1, (int) Math.floor((k - 0.5) * n / (2.0 * SAMPLE)))).file(); if (first.stream().noneMatch(x -> Layer.same(x, f)) && second.stream().noneMatch(x -> Layer.same(x, f))) second.add(f); }
         return second.isEmpty() ? List.of(first) : List.of(first, second);
     }
 
@@ -1917,7 +1918,7 @@ final class ComicTranslation {
                 }
                 finals.add(joined);
             }
-            Path output = out != null ? out : Translation.keptPath(cp, "output", () -> Translation.outputPath(in, null, code, fmt));
+            Path output = out != null ? out : Translation.keptPath(store.root(), cp, "output", () -> Translation.outputPath(in, null, code, fmt));
             Files.createDirectories(output.toAbsolutePath().getParent());
             if (fmt.equals(ComicPages.PDF)) {   // a PDF that came in goes out with its pages the size they were
                 Map<String, float[]> had = ComicPages.PDF.equals(volume.container()) ? ComicPages.pagePoints(in) : Map.of();

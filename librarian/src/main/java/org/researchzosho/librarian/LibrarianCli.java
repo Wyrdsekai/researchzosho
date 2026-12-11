@@ -1,6 +1,15 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Conversion;
+import org.researchzosho.files.KeyFile;
+import org.researchzosho.files.Layer;
+import org.researchzosho.files.KeyProblem;
+import org.researchzosho.files.Keys;
+import org.researchzosho.files.LibraryKey;
+import org.researchzosho.files.RootRecord;
+
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -105,7 +114,7 @@ public final class LibrarianCli {
               setup [--yes]                set up the library: its folder, the model, the service, Claude Code, a first document
               version                      the installed version
               init                         create the library. Research runs can then save their results here
-              status                       counts, drafts, stale reviews, problems
+              status                       counts, drafts, stale reviews, problems; whether the library is encrypted, and where its keys are
               name [<name…>]               show or set the library's name (the folder's name until you set one)
               refresh                      re-index the files that changed or were removed (takes seconds)
               repair                       fix what an earlier version saved wrongly, such as a database or PDF saved as unreadable text. The service does this by itself once after each update
@@ -664,6 +673,7 @@ public final class LibrarianCli {
      * {@code serviceAt}: where the library reaches the service, when not at its own address (a library in a container, through its node).
      */
     static int serveVouched(LibraryStore store, String host, int port, String baseUrl, String model, int hour, String vouchedBy, String serviceAt, long epoch) throws Exception {
+        Version.noChecksHere("a library under an account service, which checks for it");   // and never sends an id: the service has the one (0.8.8)
         if (!Files.isDirectory(store.root())) store.init();
         try { Repairs.onceFor(store, Version.number() == null ? "dev" : Version.number()); } catch (Exception e) { System.out.println("  repair skipped: " + e.getMessage()); }
         try { int put = LibraryPlaces.relocated(store); if (put > 0) System.out.println("  the folder was moved: " + put + " job record(s) put right to name it"); } catch (IOException e) { System.out.println("  the jobs' paths were not put right: " + e.getMessage()); }
@@ -688,8 +698,31 @@ public final class LibrarianCli {
     /** A library in a container: the relays to its node's sockets, kept for the life of the process. */
     static volatile Relays RELAYS;
 
+    /**
+     * A library's process under an account service takes its key ({@code serve --key}): from {@code in} ("stdin") or its node's socket in
+     * {@code relays} ("socket"), before anything of the library is opened; held from then on as the key of its library and of every part of
+     * its home (its person's preferences, DNA, shelf, spellings, recalls, and the videos' frames, captions, small pictures and storyboards), which the service holds for the library {@code libraryId}.
+     */
+    static void takeKey(String keyRoad, String libraryId, String vouchedBy, Path relays, InputStream in) throws IOException { takeKey(keyRoad, libraryId, vouchedBy, relays, in, null); }
+
+    /** The same, for the library at {@code library} (the folder the process serves). */
+    static void takeKey(String keyRoad, String libraryId, String vouchedBy, Path relays, InputStream in, Path library) throws IOException {
+        if (libraryId == null || vouchedBy == null) throw new KeyProblem("A library is given its key by its account service only.");
+        LibraryKey k = switch (keyRoad) {
+            case "stdin" -> KeyFile.readHandOver(in);
+            case "socket" -> { if (relays == null) throw new KeyProblem("A library in a container takes its key from its node's socket, and no folder of sockets was named."); yield Relays.keyFrom(relays); }
+            default -> throw new KeyProblem("A library's key comes on its input or from its node's socket, not by \"" + keyRoad + "\".");
+        };
+        // taken only for a library its service made encrypted: its folder holds the service's record of this very key. It then makes the
+        // records of that library's home parts under it, and nothing else; on a person's machine, nothing at all
+        RootRecord r = library == null ? null : Keys.recordOf(library);
+        if (r == null || r.holder() != RootRecord.SERVICE || !r.id().equals(libraryId) || !r.opensWith(k, Layer.LIBRARY))
+            throw new KeyProblem("A library is given its key by its account service only, for a library the service made encrypted: the folder " + (library == null ? "" : "at " + library + " ") + "holds no record of this key from the service, so no key was taken and nothing was started.");
+        Keys.home(k, RootRecord.SERVICE, libraryId);
+    }
+
     static int serve(LibraryStore store, String[] args, String baseUrl, String model) throws Exception {
-        String host = "127.0.0.1"; int port = LibrarianDaemon.DEFAULT_PORT; int hour = 3; Path log = null; int door = -1; String vouchedBy = null, serviceAt = null, libraryId = null; long epoch = 0; Path relays = null;
+        String host = "127.0.0.1"; int port = LibrarianDaemon.DEFAULT_PORT; int hour = 3; Path log = null; int door = -1; String vouchedBy = null, serviceAt = null, libraryId = null, keyRoad = null; long epoch = 0; Path relays = null;
         try {
             for (int i = 2; i < args.length; i++) {
                 switch (args[i]) {
@@ -698,6 +731,7 @@ public final class LibrarianCli {
                     case "--relays" -> relays = Path.of(flagValue(args, i++));   // a library in a container with no network: its node's sockets are in this folder
                     case "--epoch" -> epoch = Long.parseLong(flagValue(args, i++));   // which start of the library this is, by the service's count
                     case "--library-id" -> libraryId = flagValue(args, i++);   // the library the service means: a folder that holds another one is not served
+                    case "--key" -> keyRoad = flagValue(args, i++);   // an encrypted library: how its service hands it its key ("stdin", or "socket" in its relays folder), never the key itself
                     case "--host" -> host = flagValue(args, i++);
                     case "--port" -> port = flagInt(args, i++);
                     case "--door" -> door = flagInt(args, i++);   // the shared door, on loopback, for a relay only (researchzosho share)
@@ -709,6 +743,10 @@ public final class LibrarianCli {
             }
         } catch (IllegalArgumentException e) {
             System.err.println("usage: researchzosho serve [--host H] [--port N] [--door N] [--crew-hour H|--no-crews] [--log FILE] — " + e.getMessage()); return 2;
+        }
+        if (keyRoad != null) {   // its key, read before anything of the library is opened, and held as the key of its home's parts too (stage 3)
+            try { takeKey(keyRoad, libraryId, vouchedBy, relays, System.in, store.root()); }
+            catch (IOException e) { System.err.println(e.getMessage()); return 2; }
         }
         DriveClient.service = true;   // this process's lines go to the service's log, not to a person's terminal
         if (log != null) {
@@ -724,6 +762,7 @@ public final class LibrarianCli {
         }
         if (vouchedBy != null && relays != null) RELAYS = Relays.inside(relays, Config.get(Relays.SPEC), host, port);   // its ways out and its way in, before anything asks
         if (vouchedBy != null) return serveVouched(store, host, port, baseUrl, model, hour, vouchedBy, serviceAt, epoch);
+        store = ConvertingDoor.atServeStart(store, host, port);   // a conversion the person asked for (or one a stop left half done): before the library is opened, behind a door that says how far it has come
         // a model server of this machine's own, installed by an earlier release: bring it up to this one (the embeddings server beside the model)
         try { String up = ModelServer.upgrade(System.out); if (up.startsWith("!")) System.out.println("  model server not upgraded: " + up.substring(1)); } catch (Exception ignored) { }
         // LaBSE's and the embeddings server's containers stop when nothing used them for their idle time (round C2)
@@ -754,6 +793,8 @@ public final class LibrarianCli {
         Share.supervise(store, d).start();   // opens the door and runs the tunnel while `share` is on; nothing while it is off
         System.out.println("  " + Share.statusLine());
         System.out.println("  " + PhoneCli.statusLine());
+        InstallCount.atServiceStart(System.out);   // the install count, a line; in the container image the notice itself, once (0.8.8)
+        Version.checksInTheBackground();   // a service: its pages start the day's check in the background, at most once a day (0.8.8)
         d.join();
         String gaveUp = d.gaveUpLine();   // another process holds the library: said in one line, and an end that is not a success
         if (gaveUp != null) { System.err.println(gaveUp); return GAVE_UP; }
@@ -763,6 +804,10 @@ public final class LibrarianCli {
     /** Runs the verb; returns the process exit code. */
     public static int run(String[] args, String baseUrl, String model) {
         Chrome.fromEnvironmentNow();   // the terminal speaks the language of its environment: the library's setting, else LANG
+        // what this process is, said before it first opens the library: a single person's process writes it into its holder's entry with its use
+        // lock, once. Said at the verb's own start below, it came after the vault's look just here had opened the library, so every real
+        // process's entry said nothing and a conversion named each of them "another process of this program" (2026-12-11)
+        UseLock.who(args.length > 1 ? args[1] : "");
         // whatever the verb changed, the vault (when the person has one) follows before the prompt comes back
         long before = 0; LibraryStore watched = null;
         try { watched = LibraryStore.open(); if (Vault.exists(watched)) before = Vault.newest(watched); } catch (Exception ignored) { }
@@ -795,6 +840,16 @@ public final class LibrarianCli {
     }
 
     /** Whether the command sets or unsets one of the account service's own settings ({@code settings set accounts on}). */
+    /**
+     * A setting of the machine that a fresh install sets before it has a library (0.8.8): the install count, which the installers say how to
+     * turn off, and the check for a newer version. Before, the command the installer named failed there with "no library", and armed the id.
+     */
+    static boolean machineSetting(String[] args) {
+        if (args.length < 4 || !(args[2].equals("set") || args[2].equals("unset"))) return false;
+        Settings.Setting s = Settings.named(args[3]);
+        return s != null && (s.key().equals(InstallCount.SETTING) || s.key().equals("RESEARCHZOSHO_UPDATE"));
+    }
+
     private static boolean accountsSetting(String[] args) {
         if (args.length < 4 || !(args[2].equals("set") || args[2].equals("unset"))) return false;
         Settings.Setting s = Settings.named(args[3]);
@@ -839,7 +894,7 @@ public final class LibrarianCli {
             if (verb.equals("helpers")) return HelpersCli.run(args, 2);   // a machine that only serves the heavy helpers has no library of its own
             // several accounts (0.8.0): a machine set up only to serve accounts has no library of its own either, and its settings are set all
             // the same, with no library made: every settings command while accounts are on, and the accounts settings themselves
-            if (verb.equals("settings") && !Files.isDirectory(store.root()) && (AccountService.on() || accountsSetting(args))) return AccountsCli.settings(args, System.out, System.err);
+            if (verb.equals("settings") && !Files.isDirectory(store.root()) && (AccountService.on() || accountsSetting(args) || machineSetting(args))) return AccountsCli.settings(args, System.out, System.err);
             // and its model entries, which are settings too: what the service's start line says to run (the Gemini check, 2026-11-18); auto reads a library
             boolean entriesOnly = verb.equals("models") && !Files.isDirectory(store.root()) && AccountService.on() && !(args.length > 2 && args[2].equalsIgnoreCase("auto"));
             if (needsLibrary(args) && !entriesOnly && !Files.isDirectory(store.root())) {
@@ -850,7 +905,8 @@ public final class LibrarianCli {
                     System.err.println("[researchzosho-mcp] made a new library at " + store.root() + " (there was none; `researchzosho setup` names a model and a service)");
                 } else {
                     System.out.println("no library at " + store.root() + " — run `researchzosho init` to create one");
-                    if (verb.equals("status") && AccountService.on() && !AppSignIn.statusLine().isEmpty()) System.out.println("  " + AppSignIn.statusLine());   // a machine that serves accounts alone: whether apps sign in (2026-12-05)
+                    if (verb.equals("status") && AccountService.on() && !AppSignIn.statusLine().isEmpty()) System.out.println("  " + AppSignIn.statusLine());
+                    if (verb.equals("status")) System.out.println("  " + InstallCount.statusLine());   // the count is the machine's, with or without a library (0.8.8)   // a machine that serves accounts alone: whether apps sign in (2026-12-05)
                     return verb.equals("status") ? 0 : 1;
                 }
             }
@@ -2113,6 +2169,8 @@ public final class LibrarianCli {
                     // `mcp` alone serves the library over stdio, as every MCP host starts it; `mcp add|list|…` sets up the other MCP servers research may use
                     if (args.length > 2 && McpSetup.VERBS.contains(args[2].toLowerCase(Locale.ROOT))) return McpSetup.cli(args, a -> { a.set("patron", LibrarianDaemon.patronNode(Patrons.Patron.PERSON)); return new LibraryProtocol(store).mcp(a); }, System.out, System.err);
                     SearchByMeaning.lookInBackground();   // its library_status says what the look found, never waiting on it
+                    InstallCount.servesMcp();   // long-lived as its host: the day's check in the background, the id on its occasions, no notice (0.8.8)
+                    StepAside.longLived(PersonEncryption.folder(store), null);   // it lets go of the library while a conversion of it runs, and answers at the door meanwhile (stage 4b)
                     McpServer.serveStdio(n -> n.startsWith("library_"));
                 }
                 case "probe" -> {
@@ -2205,6 +2263,12 @@ public final class LibrarianCli {
     }
 
     private static void status(LibraryStore store) throws Exception {
+        Path folder = PersonEncryption.folder(store);
+        if (!AccountService.on() && PersonEncryption.busy(folder)) {   // being converted: nothing of it can be read meanwhile, its progress can
+            System.out.println("library at " + folder);
+            System.out.println("  " + PersonEncryption.statusLine(folder));
+            return;
+        }
         var scan = store.scanFindings();
         long stale = scan.findings().stream().filter(Finding::reviewStale).count();
         long drafts = scan.findings().stream().filter(f -> f.state() == Finding.State.draft).count();
@@ -2218,9 +2282,11 @@ public final class LibrarianCli {
         System.out.println("library at " + store.root());
         System.out.println("  claims: " + scan.findings().size() + " (" + drafts + " draft, " + stale + " with stale review)");
         System.out.println("  reports: " + invs + "   saved pages: " + raw);
+        if (!AccountService.on()) System.out.println("  " + PersonEncryption.statusLine(folder));   // encrypted or not, and where its keys are (stage 4b)
         long waiting = AccessRequests.pending(store);
         if (waiting > 0) System.out.println("  access requests waiting: " + waiting + "   (researchzosho reader requests)");
         System.out.println("  " + Share.statusLine());
+        System.out.println("  " + InstallCount.statusLine());   // on or off, and when the id was last sent (0.8.8)
         System.out.println("  " + AgentTools.statusLine(ChatShown.address(store)));   // where an assistant connects, and what it is shown there (2026-12-05)
         System.out.println("  " + ServedSkill.statusLine());   // and whether it is handed the skill with the connection (2026-12-05)
         if (AccountService.on() && !AppSignIn.statusLine().isEmpty()) System.out.println("  " + AppSignIn.statusLine());   // and, with accounts on, whether its own app signs in (2026-12-05)
@@ -2566,7 +2632,11 @@ public final class LibrarianCli {
         // a quiet screen: the drive's request lines belong in a log, not between the person and the Librarian
         try { Logs.warnOnly("org.researchzosho"); } catch (Throwable ignored) { }
         Librarian lib = new Librarian(store, drive, Librarian.person(), session);
-        ChatIo io = ChatIo.open(store);
+        final ChatIo[] ioH = {ChatIo.open(store)};
+        // a chat in a terminal lives past one command: while the library is encrypted or opened it lets go of it, keeps no history in it, and
+        // says how far it has come; after, it reads the library afresh (stage 4b)
+        StepAside.longLived(PersonEncryption.folder(store), () -> ioH[0].historyAt(null));
+        final long[] cameBack = {StepAside.cameBack()};
         String name = store.identity().name();
         System.out.println((session.messages().isEmpty() ? Chrome.now().t("The Librarian of {0}. Session {1}.", name, session.id) : Chrome.now().t("The Librarian of {0}. Session {1}, continued.", name, session.id)) + " " + Chrome.now().t("/help for the commands, /quit to leave."));
         if (kept != null) System.out.println(Chrome.now().t("Your last conversation, {0}, is kept: {1} continues it.", kept, "researchzosho chat --resume " + kept.replaceAll(" .*$", "")));
@@ -2588,11 +2658,11 @@ public final class LibrarianCli {
                             int before = current[0].size();
                             String told = current[0].told(jobId, v);
                             for (ObjectNode m : current[0].repliesSince(before)) told = ChatShown.terminal(told, m.path("shown"), ChatShown.address(store), Chrome.now());   // a collection's end: its gallery and pictures by their full addresses
-                            io.notifyLine("  " + ChatShown.forTerminal(told, ChatShown.address(store)).replace("\n", "\n  ")); lastStage.remove(jobId); continue;
+                            ioH[0].notifyLine("  " + ChatShown.forTerminal(told, ChatShown.address(store)).replace("\n", "\n  ")); lastStage.remove(jobId); continue;
                         }
                         long minute = v.elapsedSeconds() / 60;
                         boolean due = minute > 0 && minute % CHAT_STATUS_MINUTES == 0 && !String.valueOf(minute).equals(lastMinute.put(jobId, String.valueOf(minute)));   // a long stage is not silent
-                        if (!v.stage().equals(lastStage.put(jobId, v.stage())) || due) io.notifyLine("  " + RunProgress.line(v));
+                        if (!v.stage().equals(lastStage.put(jobId, v.stage())) || due) ioH[0].notifyLine("  " + RunProgress.line(v));
                     }
                 } catch (InterruptedException e) { return; } catch (Exception ignored) { }
             }
@@ -2626,11 +2696,21 @@ public final class LibrarianCli {
         };
         while (true) {
             System.out.println();
-            String line = io.readLine("> ");
+            String line = ioH[0].readLine("> ");
             if (line == null) break;
             line = line.strip();
             if (line.isEmpty() && !libH[0].waitingForAnswer()) continue;   // while the library waits for a (y/N) answer, Enter is no
             if (Librarian.QUIT.contains(line)) break;
+            try (StepAside.Held held = StepAside.enter()) {
+            if (held.door() != null) { System.out.println("  " + held.door()); continue; }
+            if (StepAside.cameBack() != cameBack[0]) {   // the library was encrypted or opened while this chat was open: its paths read afresh
+                cameBack[0] = StepAside.cameBack();
+                store.reopen();
+                Librarian.Session again = Librarian.Session.resume(store, current[0].id);
+                if (again != null) current[0] = again;
+                libH[0] = new Librarian(store, driveH[0], Librarian.person(), current[0]);
+                ioH[0].historyAt(ChatIo.historyFile(store));
+            }
             if (current[0].gone()) System.out.println("  " + Chrome.now().t("This conversation was deleted elsewhere, so a fresh one is open: {0}.", front.open()));   // the page deleted it while this chat sat open: nothing goes back into it
             String taken;
             if (line.startsWith("/") || !libH[0].waitingForAnswer()) { System.out.print("  …"); System.out.flush(); }   // a field's reply may take the model a moment
@@ -2657,10 +2737,11 @@ public final class LibrarianCli {
                 synchronized (System.out) { System.out.println(ChatIo.plain(ChatShown.forTerminal(reply.substring(printed[0].length()).strip(), ChatShown.address(store)))); }   // the picture, as it came
             }
             for (String jobId : current[0].watched()) if (announced.add(jobId)) System.out.println("  " + Chrome.now().t("following {0}: this chat shows its stage and says when it is done. /runs shows it now", jobId));
+            }
         }
         lib = libH[0]; session = current[0];
         watcher.interrupt();
-        io.close();
+        ioH[0].close();
         if (lib.waitingForAnswer()) { String left = lib.leaveUnanswered(); if (!left.isEmpty()) System.out.println(left); }
         System.out.println(Chrome.now().t("Session {0} is kept; researchzosho chat continues it.", session.id));
         return 0;
@@ -3116,6 +3197,10 @@ public final class LibrarianCli {
                 a.put("op", "read_in"); a.put("value", args.length > 3 ? String.join(" ", Arrays.asList(args).subList(3, args.length)) : "");
                 System.out.println(p.settings(a).path("note").asText());
                 return 0;
+            }
+            if ((op.equals("set") || op.equals("unset")) && args.length > 3 && Settings.named(args[3]) != null && Settings.named(args[3]).key().equals(PersonEncryption.SETTING) && !Hosted.any()) {   // two steps, and the person's own yes in a terminal (stage 4b)
+                String value = op.equals("unset") ? "off" : args.length > 4 ? args[4] : "";
+                return EncryptionCommand.set(store, value, System.out, Interaction.interactive() ? Interaction.reader() : null, HomeMove::serviceRuns);   // a terminal a person types into; never a pipe, whatever the Java
             }
             if (op.equals("set") || op.equals("unset")) {
                 if (args.length < 4 || args[3].startsWith("--")) { System.err.println("researchzosho settings " + op + " takes the setting's name first.\n" + (op.equals("set") ? SET_USAGE : "usage: researchzosho settings unset <name>") + "\nNothing was changed."); return 2; }
@@ -3781,6 +3866,8 @@ public final class LibrarianCli {
      */
     static void finishCuts(LibraryStore store, String verb) {
         if (READS_ONLY.contains(verb) || verb.equals("serve") || !Files.isDirectory(store.root())) return;
+        try { if (Conversion.marked(PersonEncryption.folder(store)) != null) return; }   // being encrypted or opened: only the conversion writes it, which the command given again finishes
+        catch (IOException notTheMark) { return; }
         if (verb.equals("mcp")) { IndexRewrites.resume(store); return; }
         for (String said : IndexRewrites.finishCutsNow(store)) System.err.println(said);
     }

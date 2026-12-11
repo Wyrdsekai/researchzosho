@@ -5,7 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
-import java.io.RandomAccessFile;
+import java.io.EOFException;
+import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -203,11 +205,12 @@ public final class Webhooks {
     static boolean lastFailed(LibraryStore store, Hook h) {
         Path f = log(store);
         if (!Files.exists(f)) return false;
-        try (RandomAccessFile raf = new RandomAccessFile(f.toFile(), "r")) {
-            long len = raf.length(), from = Math.max(0, len - LOG_TAIL);
+        try (SeekableByteChannel ch = Files.newByteChannel(f, StandardOpenOption.READ)) {   // by position, so the log may lie in the file layer
+            long len = ch.size(), from = Math.max(0, len - LOG_TAIL);
             byte[] buf = new byte[(int) (len - from)];
-            raf.seek(from);
-            raf.readFully(buf);
+            ch.position(from);
+            ByteBuffer bb = ByteBuffer.wrap(buf);
+            while (bb.hasRemaining()) if (ch.read(bb) < 0) throw new EOFException("the webhooks' log ended while its end was read");
             String[] lines = new String(buf, StandardCharsets.UTF_8).split("\n");
             String who = "\t" + h.did() + "\t" + h.url() + "\t";
             for (int i = lines.length - 1; i >= 0; i--) {
@@ -306,7 +309,10 @@ public final class Webhooks {
     static synchronized void logLine(LibraryStore store, String what, Hook h, Changes.Change change, String note) {
         try {
             Files.createDirectories(log(store).getParent());
-            Files.writeString(log(store), Instant.now() + "\t" + what + "\t" + h.did() + "\t" + h.url() + "\t" + change.event() + " " + change.id() + "\t" + note + "\n",
+            // an entry's id carries its title's words: where the setting log_words keeps none, its number alone (what reads the log back
+            // matches the did and the address only, lastFailed); "supersedes:" names the entries it replaces, so it goes without them
+            String event = LogWords.kept(store) || !change.event().startsWith("supersedes:") ? change.event() : "supersedes";
+            Files.writeString(log(store), Instant.now() + "\t" + what + "\t" + h.did() + "\t" + h.url() + "\t" + event + " " + LogWords.id(store, change.id()) + "\t" + note + "\n",
                     StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException ignored) { }
     }

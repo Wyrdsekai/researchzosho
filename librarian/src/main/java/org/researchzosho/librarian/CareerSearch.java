@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -28,13 +29,13 @@ public final class CareerSearch {
     /** The search profile as kept; empty lists when there is none yet. */
     public static ObjectNode profile(LibraryStore store, Career.Seeker s) throws IOException {
         Path f = file(store, s);
-        ObjectNode o = Files.isRegularFile(f) && M.readTree(f.toFile()).isObject() ? (ObjectNode) M.readTree(f.toFile()) : M.createObjectNode();
+        ObjectNode o = Files.isRegularFile(f) && JsonFiles.read(M, f).isObject() ? (ObjectNode) JsonFiles.read(M, f) : M.createObjectNode();
         if (!o.path("companies").isArray()) o.putArray("companies");
         if (!o.path("keep_out").isArray()) o.putArray("keep_out");
         return o;
     }
 
-    static void save(LibraryStore store, Career.Seeker s, ObjectNode o) throws IOException { M.writerWithDefaultPrettyPrinter().writeValue(file(store, s).toFile(), o); }
+    static void save(LibraryStore store, Career.Seeker s, ObjectNode o) throws IOException { JsonFiles.write(M.writerWithDefaultPrettyPrinter(), file(store, s), o); }
 
     static String key(String s) { return s == null ? "" : s.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", ""); }
 

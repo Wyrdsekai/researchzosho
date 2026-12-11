@@ -1,5 +1,12 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.KeyFile;
+import org.researchzosho.files.KeyProblem;
+import org.researchzosho.files.Keys;
+import org.researchzosho.files.Layer;
+import org.researchzosho.files.LibraryKey;
+import org.researchzosho.files.PlainCopies;
+import org.researchzosho.files.RootRecord;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.researchzosho.Config;
@@ -20,6 +27,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -118,6 +126,7 @@ final class LibraryArchive {
      * none), by the id, name, title and time the manifest says: a library of a person's own, packed to be taken in on another machine.
      */
     static ObjectNode write(OutputStream out, Path library, Path config, String libraryId, String libraryName, String libraryTitle, long madeAt, String from) throws IOException {
+        library = Layer.root(library);   // what is packed is read through the library's file layer, as the library itself reads it
         if (!Files.isRegularFile(library.resolve("catalog").resolve("library.md"))) throw new IOException("There is no library at " + library + " to pack.");
         List<Item> files = files(library);
         Map<String, String> settings = config != null && Files.isRegularFile(config, LinkOption.NOFOLLOW_LINKS) ? ownSettings(Files.readString(config, StandardCharsets.UTF_8)) : Map.of();
@@ -187,12 +196,71 @@ final class LibraryArchive {
      * not have carried (another person's accounts and keys, a job's work, a lock) is read and counted but not written: an archive made by
      * hand cannot plant them.
      */
-    static Unpacked unpack(Path archive, Path into, boolean carriedOnly) throws IOException {
-        Path to = into.toAbsolutePath().normalize();
+    static Unpacked unpack(Path archive, Path into, boolean carriedOnly) throws IOException { return unpack(archive, into, carriedOnly, null); }
+
+    /**
+     * How a library unpacked from an archive is made encrypted (stage 3): its key made for its id and its record written into the new folder
+     * before any of its files, then every file written through its layer. {@link #undo} takes the key away again when the unpacking fails:
+     * only a key this call made.
+     */
+    interface Keyer {
+        void key(String libraryId, Path folder) throws IOException;
+        void undo(String libraryId);
+        /** The key file this keyer made for the library it keyed; null when it made none (a key file there already, a service's key). */
+        default Path made() { return null; }
+    }
+
+    /** A library of a person's own: its key file in their key folder (one there already for that library is its key, and stays). */
+    static Keyer own() {
+        return new Keyer() {
+            private Path wrote, at;
+            @Override public void key(String libraryId, Path folder) throws IOException {
+                Path f = KeyFile.of(LibraryKeys.personFolder(), libraryId);
+                at = folder;
+                if (Files.exists(f, LinkOption.NOFOLLOW_LINKS)) {   // this library's key from an earlier time: it stays its key
+                    byte[] k = KeyFile.readIn(LibraryKeys.personFolder(), libraryId);
+                    try { Keys.record(folder, new LibraryKey(k.clone()), RootRecord.PERSON, libraryId, Layer.LIBRARY); } finally { Arrays.fill(k, (byte) 0); }
+                    PersonEncryption.remember(folder, true);   // on the list the way back to an older version reads, as every library this install encrypts
+                    return;
+                }
+                LibraryKeys.makeOwn(folder, libraryId);
+                wrote = f;
+            }
+            @Override public void undo(String libraryId) {
+                if (wrote != null) { try { Files.deleteIfExists(wrote); } catch (IOException ignored) { } }
+                if (at != null) PersonEncryption.remember(at, false);   // its folder is removed with the unpacking
+            }
+            @Override public Path made() { return wrote; }
+        };
+    }
+
+    /** A library taken in by an account service: its key wrapped into the store; refused when the store keeps one for it already. */
+    static Keyer service(AccountStore store) {
+        return new Keyer() {
+            private boolean made;
+            @Override public void key(String libraryId, Path folder) throws IOException {
+                AccountStore.Library known = store.library(libraryId);
+                if (known != null && known.active()) throw new IOException("The service has this library already, as " + known.name() + " (\"" + known.title() + "\").");
+                if (store.libraryKey(libraryId) != null) throw new KeyProblem("The service keeps a key for the library " + libraryId + " already: it is one of its libraries, or it is being removed. Nothing was taken.");
+                made = LibraryKeys.made(store, libraryId, libraryId, folder).wrote();   // another process's key, made a moment ago, is not this take's to undo
+            }
+            @Override public void undo(String libraryId) { if (made) { try { LibraryKeys.destroy(store, libraryId); } catch (IOException ignored) { } } }
+        };
+    }
+
+    /**
+     * The keyer a new library unpacked here gets: under an account service, encrypted when its accounts_encryption makes new libraries so
+     * (Encryption); a person's own, as a person's new library is: encrypted while their setting encryption is on (or under the tests' switch).
+     */
+    static Keyer keyerFor(AccountStore store) throws KeyProblem { return store == null ? (Encryption.forPerson() ? own() : null) : Encryption.forService() ? service(store) : null; }
+
+    static Unpacked unpack(Path archive, Path into, boolean carriedOnly, Keyer keyer) throws IOException {
+        Path to = Layer.exit(into.toAbsolutePath().normalize());   // exit: a new PLAIN library's files written one by one, by their clear names (an archive is plain); an encrypted one's through its layer
         if (Files.exists(to, LinkOption.NOFOLLOW_LINKS) && !(Files.isDirectory(to, LinkOption.NOFOLLOW_LINKS) && empty(to))) throw new IOException("There is something at " + to + " already; nothing was taken. Name a folder that is not there yet.");
         if (!Files.isRegularFile(archive)) throw new IOException("There is no file at " + archive + ".");
         boolean made = false, existed = Files.isDirectory(to, LinkOption.NOFOLLOW_LINKS);
-        try (ZipFile z = new ZipFile(archive.toFile())) {
+        String keyed = null;
+        try (PlainCopies plain = PlainCopies.open(); ZipFile z = new ZipFile(plain.in(archive).toFile())) {
             Enumeration<? extends ZipEntry> all = z.entries();
             ZipEntry first = all.hasMoreElements() ? all.nextElement() : null;
             if (first == null || !first.getName().equals(MANIFEST)) throw new IOException("This is not a library's archive: it does not begin with " + MANIFEST + ".");
@@ -210,6 +278,8 @@ final class LibraryArchive {
             if (existing != null && Files.getFileStore(existing).getUsableSpace() < bytes + 64L * 1024 * 1024) throw new IOException("There is not room for the library at " + to + ": it needs " + (bytes / (1024 * 1024) + 1) + " MB and some to spare.");
             Files.createDirectories(to);
             made = true;
+            Path at = to;   // where the files are written: a plain library's folder, or an encrypted one's layer
+            if (keyer != null) { keyer.key(m.path("library_id").asText(), to); keyed = m.path("library_id").asText(); at = Layer.root(to); }
             long seenFiles = 0, seenBytes = 0;
             Map<String, String> settings = new LinkedHashMap<>();
             byte[] buf = new byte[65536];
@@ -222,8 +292,8 @@ final class LibraryArchive {
                     try (InputStream in = z.getInputStream(e)) { settings.putAll(ownSettings(new String(in.readNBytes(1 << 20), StandardCharsets.UTF_8))); }
                     continue;
                 }
-                Path target = to.resolve(e.getName().substring(LIBRARY.length())).normalize();
-                if (!target.startsWith(to) || target.equals(to)) throw new IOException("The archive's entry " + e.getName() + " names a place outside its folder; nothing was taken.");
+                Path target = at.resolve(e.getName().substring(LIBRARY.length())).normalize();
+                if (!target.startsWith(at) || target.equals(at)) throw new IOException("The archive's entry " + e.getName() + " names a place outside its folder; nothing was taken.");
                 if (carriedOnly && !carried(e.getName().substring(LIBRARY.length()))) {   // counted against the manifest, not written
                     try (InputStream in = z.getInputStream(e)) { for (int n; (n = in.read(buf)) > 0; ) { seenBytes += n; if (seenBytes > bytes) throw new IOException("The archive holds more than its manifest says (" + bytes + " bytes); nothing was taken."); } }
                     seenFiles++;
@@ -245,6 +315,7 @@ final class LibraryArchive {
             if (!Files.isRegularFile(taken.libraryFile()) || !taken.identity().id().equals(m.path("library_id").asText())) throw new IOException("The library in the archive is not the one its manifest names; nothing was taken.");
             return new Unpacked(m, to, settings);
         } catch (IOException | RuntimeException e) {
+            if (keyed != null && keyer != null) keyer.undo(keyed);   // the key made for it, and only that
             if (made && !existed) LibraryPlaces.remove(to);   // the folder this made, and only it
             else if (made) { try (Stream<Path> in = Files.list(to)) { for (Path p : in.toList()) LibraryPlaces.remove(p); } }   // an empty folder named for it: emptied again
             if (e instanceof ZipException) throw new IOException("This file is not a whole zip archive: " + e.getMessage());
@@ -272,10 +343,14 @@ final class LibraryArchive {
                 into = beside.resolve("researchzosho-" + name);
                 for (int n = 2; Files.exists(into); n++) into = beside.resolve("researchzosho-" + name + "-" + n);
             }
-            Unpacked u = unpack(archive, into, true);   // only what an export carries (0.8.0 review, SEC 9): an archive made by hand plants no one's account or keys
+            Keyer keyer = keyerFor(null);
+            Unpacked u = unpack(archive, into, true, keyer);   // only what an export carries (0.8.0 review, SEC 9): an archive made by hand plants no one's account or keys
             out.println("The library \"" + u.title() + "\" is at " + u.folder() + ", with its shelves, its reports and its jobs' records. It is yours, as any library of your own.");
+            if (keyer != null && keyer.made() != null) out.println("  " + Pages.t(EncryptionWords.NEW_KEY, keyer.made()));   // encrypted from its unpacking while the person's encryption is on: its new key file, said as init says it
             String mine = Config.get("RESEARCHZOSHO_LIBRARY");
-            boolean none = (mine == null || mine.isBlank()) && !Files.isDirectory(LibraryStore.defaultRoot(Path.of(System.getProperty("user.home"))).resolve("catalog"));
+            Path standard = LibraryStore.defaultRoot(Path.of(System.getProperty("user.home")));
+            // a library there: an encrypted one by its record; a plain one by the clear name of its catalog (exit: a plain library's road)
+            boolean none = (mine == null || mine.isBlank()) && !RootRecord.in(standard) && !Files.isDirectory(Layer.exit(standard.resolve("catalog")));
             if (none) {
                 Config.set("RESEARCHZOSHO_LIBRARY", u.folder().toString());
                 out.println("  It is this computer's library now: researchzosho serve opens it.");
@@ -295,7 +370,7 @@ final class LibraryArchive {
     /** An archive's manifest, read without unpacking it. */
     static JsonNode manifest(Path archive) throws IOException {
         if (!Files.isRegularFile(archive)) throw new IOException("There is no file at " + archive + ".");
-        try (ZipFile z = new ZipFile(archive.toFile())) {
+        try (PlainCopies plain = PlainCopies.open(); ZipFile z = new ZipFile(plain.in(archive).toFile())) {
             ZipEntry first = z.entries().hasMoreElements() ? z.entries().nextElement() : null;
             if (first == null || !first.getName().equals(MANIFEST)) throw new IOException("This is not a library's archive: it does not begin with " + MANIFEST + ".");
             try (InputStream in = z.getInputStream(first)) { return Statement.M.readTree(in.readNBytes(1 << 20)); }

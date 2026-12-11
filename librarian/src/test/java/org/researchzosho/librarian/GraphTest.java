@@ -86,7 +86,7 @@ class GraphTest {
     }
 
     @Test
-    void aKindIsKeptAndReadAsWrittenAndGraphKindSaysWhatItKept(@TempDir Path tmp) throws Exception {
+    void aKindIsKeptAndReadAsWrittenAndGraphKindSaysWhatItKept(@TempDir Path tmp, @TempDir Path elsewhere) throws Exception {
         LibraryStore store = new LibraryStore(tmp); store.init();
         f(store, "Kure", "is a port on", "the Seto Inland Sea", Finding.State.accepted);
         f(store, "The Hale papers", "are held in", "Leeds", Finding.State.accepted);
@@ -99,9 +99,9 @@ class GraphTest {
         String real = System.getProperty("user.home");
         PrintStream was = System.out;
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        LibraryStore home = new LibraryStore(tmp.resolve("home").resolve("researchzosho-library")); home.init();
+        LibraryStore home = new LibraryStore(elsewhere.resolve("home").resolve("researchzosho-library")); home.init();   // a home of its own, not inside the first library
         f(home, "Kure", "is a port on", "the Seto Inland Sea", Finding.State.accepted);
-        System.setProperty("user.home", tmp.resolve("home").toString());   // the command opens ~/researchzosho-library
+        System.setProperty("user.home", elsewhere.resolve("home").toString());   // the command opens ~/researchzosho-library
         System.setOut(new PrintStream(out, true, StandardCharsets.UTF_8));
         try { assertEquals(0, LibrarianCli.run(new String[]{"researchzosho", "graph", "kind", "Kure", "place, private"}, "http://127.0.0.1:1", "m")); }
         finally { System.setOut(was); System.setProperty("user.home", real); }

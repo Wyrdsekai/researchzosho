@@ -1,7 +1,11 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.KeyProblem;
+import org.researchzosho.files.Layer;
+import org.researchzosho.files.RootRecord;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.researchzosho.Config;
+import org.researchzosho.Version;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -48,13 +52,16 @@ public final class AccountsCli {
                    researchzosho accounts key "<name>" [--read|--write] [--library <library>] "<what it is for>"   a key for a program
                    researchzosho accounts move "<library>" <folder>               its folder moved under another root of this machine
                    researchzosho accounts delete "<library>" [--now]              out of service; removed with its copy after 30 days, or now
-                   researchzosho accounts take <folder>|<archive> --for "<name>"   a library of this machine's own, or one's archive, taken in, kept by that account
+                   researchzosho accounts take <folder>|<archive> --for "<name>" [--key-file <file>]   a library of this machine's own, or one's archive, taken in, kept by that account; an encrypted one with its key file
                    researchzosho accounts release "<library>" <folder>            released: an ordinary library again, at that folder
                    researchzosho accounts restore "<library>" [<root>|<machine>]   brought back from its copy (onto another machine: its root, or its id)
                    researchzosho accounts usage ["<name>"]                       this month's use: every account's, or one account's with its caps
                    researchzosho accounts caps ["<name>"] [<cap> <value>|default]   the service's caps, or one account's; a value sets one
                    researchzosho accounts usage --free                           this month of the callers with no account (accounts_free)
                    researchzosho accounts caps --free [<cap> <value>|default]    the free calls' caps, day_dollars among them
+                   researchzosho accounts operator-key new "<what it is for>"     a key for a program that makes and runs accounts; it opens no library
+                   researchzosho accounts operator-key list | revoke <id>        the operator keys, or one revoked
+                   researchzosho accounts master-key [new | rotate [--begin]]     the service's master key, which the encrypted libraries' keys are kept under: what it keeps; made; a new one brought in (--begin begins it, rotate goes on with it)
                    researchzosho accounts setup public --domain <name> [--nodes 2 …]   a public service's folder for Docker Compose: Caddy, PostgreSQL, the service
                    researchzosho accounts update <version>                       the service moved to another version, in that folder
             Several accounts are served when the setting accounts is on: researchzosho settings set accounts on, then researchzosho serve.
@@ -74,7 +81,7 @@ public final class AccountsCli {
     public static int run(String[] args, PrintStream out, PrintStream err) {
         String op = args.length > 2 ? args[2] : "list";
         List<String> words = new ArrayList<>();
-        String mail = "", library = "", level = "read", forName = ""; boolean admin = false, now = false, grace = false, free = false; int days = 30;
+        String mail = "", library = "", level = "read", forName = "", keyFile = ""; boolean admin = false, now = false, grace = false, free = false; int days = 30;
         for (int i = 3; i < args.length; i++) {
             switch (args[i]) {
                 case "--mail" -> { if (i + 1 < args.length) mail = args[++i]; }
@@ -84,6 +91,7 @@ public final class AccountsCli {
                 case "--now" -> now = true;
                 case "--grace" -> grace = true;
                 case "--for" -> { if (i + 1 < args.length) forName = args[++i]; }
+                case "--key-file" -> { if (i + 1 < args.length) keyFile = args[++i]; }
                 case "--read" -> level = "read";
                 case "--write" -> level = "write";
                 case "--days" -> { if (i + 1 < args.length) { try { days = Integer.parseInt(args[++i]); } catch (NumberFormatException e) { err.println("--days is a number of days."); return 2; } } }
@@ -92,6 +100,7 @@ public final class AccountsCli {
         }
         if (op.equals("setup")) return Deployment.setup(args, out, err);   // a public service's folder, and moving it to another version (stage 4, step 5): on the machine, before or beside the service
         if (op.equals("update")) return Deployment.update(args, out, err);
+        try { Encryption.check(); } catch (KeyProblem p) { err.println(p.getMessage()); return 1; }   // a value none of the four: said, never taken for off
         if (!AccountService.on() && !op.equals("list")) out.println("Note: the setting accounts is off, so the service is not serving accounts now. Turn it on with: researchzosho settings set accounts on");
         try (AccountStore store = AccountService.openStore()) {
             switch (op) {
@@ -106,11 +115,12 @@ public final class AccountsCli {
                         for (AccountStore.NodeRow n : machines) out.println("    " + n.id() + "  " + n.address() + "  " + n.root() + "  " + (clock - n.seenAt() <= Node.LEASE_MS ? "answers" : "silent for " + (clock - n.seenAt()) / 1000 + " s") + ", " + awake.getOrDefault(n.id(), 0) + " awake");
                     }
                     if (all.isEmpty()) { out.println("No account yet. Make the first one with: researchzosho accounts add \"<your name>\" --admin"); return 0; }
+                    boolean shown = Encryption.shown(store);   // off with no encrypted library: as before
                     for (AccountStore.Account a : all) {
                         boolean guest = store.isGuest(a.id());   // the callers with no account (0.8.7): nobody signs in as it
                         out.println(a.name() + (a.mail().isEmpty() ? "" : " <" + a.mail() + ">") + (a.admin() ? "  (runs the service)" : "") + (guest ? "  (every call with no account; nobody signs in as it: researchzosho accounts usage --free)" : a.hasPassword() ? "" : store.identityIssuer(a.id()) != null ? "  (signs in through " + providerName(store.identityIssuer(a.id())) + ")" : "  (has not chosen a password yet)")
                                 + (a.state().equals("suspended") ? "  (suspended)" : a.state().equals("deleting") ? "  (to be removed on " + day(store.removeAt(a.id())) + ")" : ""));
-                        for (AccountStore.Library l : store.librariesOf(a.id())) out.println("    " + l.name() + "  \"" + l.title() + "\"  " + copyNote(l) + switch (store.level(l, a.id())) { case Statement.KEEPER -> "keeps it"; case Statement.WRITE -> "reads and writes"; default -> "reads"; });
+                        for (AccountStore.Library l : store.librariesOf(a.id())) out.println("    " + l.name() + "  \"" + l.title() + "\"  " + copyNote(l) + switch (store.level(l, a.id())) { case Statement.KEEPER -> "keeps it"; case Statement.WRITE -> "reads and writes"; default -> "reads"; } + (shown ? "  " + Encryption.word(store, l) : ""));
                         for (String app : AppSignIn.lines(store, a.id())) out.println("    " + app);   // the apps connected by signing in (2026-12-05)
                     }
                     return 0;
@@ -222,13 +232,51 @@ public final class AccountsCli {
                     if (!forName.isEmpty() && a == null) return 1;
                     String back = takeBackOnNode(store, Path.of(words.get(0)));   // set aside on another machine's disk: taken back there
                     if (back != null) { out.println(back); return 0; }
-                    return take(store, Path.of(words.get(0)), a, out);
+                    return take(store, Path.of(words.get(0)), a, keyFile.isEmpty() ? null : Path.of(keyFile), out);
                 }
                 case "usage" -> { return free ? freeUsage(store, out) : usage(store, words, out, err); }
                 case "caps" -> { return caps(store, words, free, out, err); }
+                case "operator-key" -> { return operatorKey(store, words, out, err); }
+                case "master-key" -> { return MasterKeyCommand.run(store, words, out, err); }
                 default -> { err.print(USAGE); return 2; }
             }
         } catch (IOException e) { err.println(e.getMessage()); return 1; }
+    }
+
+    /**
+     * {@code accounts operator-key new "<label>" | list | revoke <id>}: the keys of programs that make and run accounts (OperatorApi). A new
+     * one is shown once; the store keeps its hash. Each is written to the audit log by its label.
+     */
+    static int operatorKey(AccountStore store, List<String> words, PrintStream out, PrintStream err) throws IOException {
+        String what = words.isEmpty() ? "list" : words.get(0);
+        List<String> rest = words.isEmpty() ? List.of() : words.subList(1, words.size());
+        switch (what) {
+            case "new" -> {
+                if (rest.isEmpty()) { err.print(USAGE); return 2; }
+                AccountStore.OperatorMinted m;
+                try { m = store.mintOperatorKey(String.join(" ", rest)); } catch (IOException e) { err.println(e.getMessage()); return 1; }
+                AccountActs.audit(store, AccountActs.By.cli(), "operator_key_made", m.key().label(), "", null);
+                out.println("An operator key \"" + m.key().label() + "\" is made. It is shown this once; the service keeps only its hash:");
+                out.println(m.secret());
+                out.println("A program sends it as Authorization: Bearer <key> to " + address() + OperatorApi.ROOT + "accounts. It makes and runs the accounts that do not run the service, and opens no library itself.");
+                return 0;
+            }
+            case "list" -> {
+                List<AccountStore.OperatorKey> all = store.operatorKeys();
+                if (all.isEmpty()) { out.println("No operator key yet. Make one with: researchzosho accounts operator-key new \"<what it is for>\""); return 0; }
+                for (AccountStore.OperatorKey k : all) out.println(k.id() + "  " + k.prefix() + "…  made " + day(k.madeAt()) + "  " + (k.usedDay().isEmpty() ? "never used" : "last used " + k.usedDay()) + "  " + k.label());
+                return 0;
+            }
+            case "revoke" -> {
+                if (rest.size() != 1) { err.print(USAGE); return 2; }
+                AccountStore.OperatorKey k = store.revokeOperatorKey(rest.get(0));
+                if (k == null) { err.println("No operator key has the id " + rest.get(0) + ". researchzosho accounts operator-key list shows them."); return 1; }
+                AccountActs.audit(store, AccountActs.By.cli(), "operator_key_revoked", k.label(), "", null);
+                out.println("The operator key \"" + k.label() + "\" is revoked: a program that sends it is refused from now on.");
+                return 0;
+            }
+            default -> { err.print(USAGE); return 2; }
+        }
     }
 
     /**
@@ -249,14 +297,24 @@ public final class AccountsCli {
     }
 
     /** {@code accounts take} of a folder or an archive: on this machine, or, when the service runs no library itself, on a node. */
-    static int take(AccountStore store, Path given, AccountStore.Account a, PrintStream out) throws IOException {
+    static int take(AccountStore store, Path given, AccountStore.Account a, PrintStream out) throws IOException { return take(store, given, a, null, out); }
+
+    /** The same; {@code keyFile}: an encrypted library's key file (null: none given). */
+    static int take(AccountStore store, Path given, AccountStore.Account a, Path keyFile, PrintStream out) throws IOException {
+        if (keyFile != null && Files.isRegularFile(Layer.asItLies(given))) throw new IOException("--key-file goes with an encrypted library's folder; an archive is not encrypted, and is taken in without it. Nothing was taken in.");
         if (Node.at(store, AccountService.root()).isEmpty() && !Nodes.liveIn(store).isEmpty()) {   // the service runs no library itself: a node takes it in on its disk
+            Path asItLies = Layer.asItLies(given);   // looked at as it lies: an encrypted folder is never packed into a plain archive to be sent
+            if (keyFile != null || Files.isDirectory(asItLies, LinkOption.NOFOLLOW_LINKS) && RootRecord.in(asItLies))
+                throw new IOException(ON_NODES_ENCRYPTED.replace("{0}", given.toAbsolutePath().normalize().toString()));
             out.println(Nodes.takeOnNode(store, given, a));
             return 0;
         }
-        saidTaken(store, takeIn(store, given, a, AccountActs.By.cli()), out);
+        saidTaken(store, takeIn(store, given, a, AccountActs.By.cli(), AccountService.root(), keyFile), out);
         return 0;
     }
+
+    /** What a take of an encrypted folder is told on a service that runs its libraries on its machines ({0}: the folder). */
+    static final String ON_NODES_ENCRYPTED = "The library at {0} is encrypted. This service runs its libraries on its machines, which take in an archive or a plain library's folder; an encrypted library's folder is not packed into a plain archive to be sent, so nothing was taken in. It opens on this computer as before, its key file in the keys folder: RESEARCHZOSHO_LIBRARY={0} researchzosho serve";
 
     /** What a library taken in is told as: its name, its keeper, where it came from, its settings, and its own readers. */
     static void saidTaken(AccountStore store, TakenIn in, PrintStream out) throws IOException {
@@ -269,6 +327,8 @@ public final class AccountsCli {
         else out.println(t.renamed() ? "  Its folder was moved to " + LibraryPlaces.folder(l) + "; nothing is left at " + t.from() + "."
                 : "  Its folder was copied to " + LibraryPlaces.folder(l) + " (another disk). The original at " + t.from() + " is left as it was: it is the same library, so serve only one of the two, and remove the original once this one works.");
         if (!t.settings().isEmpty()) out.println("  Its own settings came with it: " + String.join(", ", t.settings()) + ".");
+        if (!t.keySaid().isEmpty()) out.println("  It is encrypted. " + t.keySaid());
+        else if (Encryption.value().equals(Encryption.REQUIRED) && store.libraryKey(l.id()) == null) out.println("  " + Encryption.TAKEN_NOT_YET);
         if (t.readers().isEmpty() && t.keys().isEmpty()) out.println("  It had no readers of its own.");
         else {
             out.println("  Its own readers and the keys of their programs do not open it under the service. They stay in its files, and work again if it is let go (researchzosho accounts release).");
@@ -292,19 +352,56 @@ public final class AccountsCli {
      * A library of this machine's own, or a library's archive (stage 4), taken in for an account (or, for one the service had before,
      * the account that kept it), written to the audit log. An archive is unpacked under the root first and taken in as a folder is.
      */
+    /** Over the web, what a take that names anything but a library the service set aside for the account is told: one sentence, whatever is at that place. */
+    static final String NOT_SET_ASIDE = "There is no library this service set aside for that account at that place, so nothing was taken in. Over the web a library is taken back only from where the service set it aside; any other folder is taken in at the service's machine with researchzosho accounts take.";
+    /** Over the web, a key file is not taken: a library the service set aside opens with the service's own key. */
+    static final String NO_KEY_FILE = "A key file is not taken over the web: a library this service set aside opens with the service's own key. A library with a key file of its own is taken in at the service's machine with researchzosho accounts take --key-file.";
+
+    /**
+     * Over the web (the operator's page and API): the folder of a library this service itself set aside, of a library of {@code a}, as the
+     * store recorded it ({@code given}: the set-aside library folder, or the set-aside itself); null for any other path, whatever lies there.
+     */
+    static Path setAsideFor(AccountStore store, String given, AccountStore.Account a) {
+        try {
+            if (given == null || given.isBlank() || given.indexOf('\0') >= 0 || a == null) return null;
+            Path p = Path.of(given.strip());
+            if (!p.isAbsolute()) return null;
+            for (Path at : new Path[]{p, p.getParent()}) {
+                if (at == null) continue;
+                AccountStore.Aside aside = store.asideAt(at.toString());
+                if (aside == null) continue;
+                AccountStore.Library lib = store.library(aside.library());
+                if (lib == null || !lib.owner().equals(a.id())) return null;
+                Path set = Path.of(aside.path());
+                return p.equals(set) || p.equals(LibraryPlaces.library(set)) ? p : null;
+            }
+            return null;
+        } catch (IOException | RuntimeException e) { return null; }
+    }
+
     static TakenIn takeIn(AccountStore store, Path given, AccountStore.Account a, AccountActs.By by) throws IOException { return takeIn(store, given, a, by, AccountService.root()); }
 
     /** The same, under the root {@code root} (a node's own, for a library sent to it). */
-    static TakenIn takeIn(AccountStore store, Path given, AccountStore.Account a, AccountActs.By by, Path root) throws IOException {
+    static TakenIn takeIn(AccountStore store, Path given, AccountStore.Account a, AccountActs.By by, Path root) throws IOException { return takeIn(store, given, a, by, root, null); }
+
+    /** The same, an encrypted library's key from the key file {@code keyFile} (null: found as any encrypted root's is). */
+    static TakenIn takeIn(AccountStore store, Path given, AccountStore.Account a, AccountActs.By by, Path root, Path keyFile) throws IOException {
         LibraryArchive.Unpacked packed = null;
+        given = Layer.asItLies(given);   // the folder or archive handed over, as it lies: what is read of the library goes through a LibraryStore
         Path folder = given;
+        LibraryArchive.Keyer keyer = null;
         if (Files.isRegularFile(given)) {
             Path into = root.resolve("taking").resolve(AccountStore.id("t_"));
-            packed = LibraryArchive.unpack(given, into, true);   // only what an export carries (SEC 9)
+            keyer = LibraryArchive.keyerFor(store);
+            packed = LibraryArchive.unpack(given, into, true, keyer);   // only what an export carries (SEC 9); encrypted from its unpacking when new libraries are
             folder = into;
         }
         LibraryPlaces.Taken t;
-        try { t = new LibraryPlaces(store).take(folder, a, root, packed == null ? null : packed.settings()); }
+        try { t = new LibraryPlaces(store).take(folder, a, root, packed == null ? null : packed.settings(), keyFile); }
+        catch (IOException | RuntimeException e) {
+            if (keyer != null && packed != null) keyer.undo(packed.manifest().path("library_id").asText(""));   // the key its unpacking made, and only that
+            throw e;
+        }
         finally { if (packed != null) { LibraryPlaces.remove(packed.folder()); try { Files.deleteIfExists(packed.folder().getParent()); } catch (IOException others) { /* another is being taken */ } } }
         AccountActs.audit(store, by, "library_taken_in", t.library().owner(), t.library().id(), packed == null ? null : AccountActs.detail().put("archive_from", packed.manifest().path("from").asText("")));
         return new TakenIn(t, packed);
@@ -394,14 +491,24 @@ public final class AccountsCli {
             }
             case "delete" -> {
                 if (now) {
-                    LibraryPlaces.remove(LibraryPlaces.folder(l));
+                    // destroyed: the folder and its copy written down to go now, then the key deleted from the store, then they are removed as
+                    // they lie (no key needed). A crash or a failed removal after the key went leaves files nobody can read, which the next
+                    // sweep removes; the key never outlives its removal (stage 3)
                     Path c = LibraryPlaces.copy(l.id());
-                    if (c != null) LibraryPlaces.remove(c);
+                    long due = System.currentTimeMillis();
+                    store.aside(LibraryPlaces.folder(l).toString(), l.id(), "removed", due, node);
+                    if (c != null && Files.exists(c, LinkOption.NOFOLLOW_LINKS)) store.aside(c.toString(), l.id(), "removed", due, node);
+                    AccountStore.KeyDeleted keyGone = LibraryKeys.destroy(store, l.id());
+                    LibraryPlaces.remove(LibraryPlaces.folder(l));
+                    store.asideGone(LibraryPlaces.folder(l).toString());
+                    if (c != null) { LibraryPlaces.remove(c); store.asideGone(c.toString()); }
                     for (AccountStore.Aside a : store.asides(l.id())) {   // what this machine set aside goes now; another machine's at its own next sweep
                         if (store.asideNode(a.path()).equals(node)) { LibraryPlaces.remove(Path.of(a.path())); store.asideGone(a.path()); }
                         else store.asideDueNow(a.path());
                     }
                     out.println("The library \"" + l.title() + "\" is removed, with " + (c == null ? "everything set aside for it." : "its copy and everything set aside for it."));
+                    String owed = LibraryKeys.owedSentence(keyGone);
+                    if (!owed.isEmpty()) out.println("  " + owed);
                 } else {
                     Path at = places.aside(l, LibraryPlaces.folder(l), "removed");
                     places.copyAside(l, "removed");
@@ -410,8 +517,12 @@ public final class AccountsCli {
                 }
             }
             case "release" -> {
-                Path at = places.release(l, to);
+                LibraryPlaces.Released r;
+                try { r = places.released(l, to); }
+                catch (IOException | RuntimeException e) { if (LibraryPlaces.stillThere(l)) store.libraryState(l.id(), "active"); throw e; }   // stopped before it moved: served again, where it was
+                Path at = r.at();
                 out.println("The library \"" + l.title() + "\" is released: it is an ordinary library at " + at + ", served as a library of this machine's own is (with accounts off, or RESEARCHZOSHO_LIBRARY=" + at + ").");
+                if (!r.keySaid().isEmpty()) out.println("  It is encrypted, and stays so. " + r.keySaid());
                 out.println("  Its own readers and their keys work there again; the people of the service do not. What else was in its folder here, and its copy, are removed on " + day(System.currentTimeMillis() + LibraryPlaces.GRACE_MS) + ".");
             }
             default -> throw new IOException("unknown");
@@ -662,6 +773,8 @@ public final class AccountsCli {
         String elsewhere = notHere(OS_NAME.get());
         if (elsewhere != null) { (log != null ? out : err).println(elsewhere); return 1; }   // in the service's log when it writes one: a service started at logon has no terminal
         AccountStore store = AccountService.openStore();
+        String locked = MasterKeyCommand.startRefused(store, false);   // a service that encrypts starts with its master key, or not at all
+        if (locked != null) { (log != null ? out : err).println(locked); store.close(); return 1; }
         // the node part runs inside the service on one machine (unless accounts_node is off): it holds each library's lease, puts the idle
         // ones to sleep and starts them again; nodes of their own (researchzosho node) on other machines are reached the same way
         String nodeId = Node.idAt(AccountService.root());
@@ -676,10 +789,12 @@ public final class AccountsCli {
         if (node[0] != null) node[0].start();
         Scheduler scheduler = new Scheduler(store, nodes[0], nodeId + "/" + ProcessHandle.current().pid(), ZonedDateTime::now);
         scheduler.start();
+        Updater.dailyCheck(3).start();   // the service's own check for a newer version, once a day after a random wait: its libraries make none (0.8.8)
         Files.createDirectories(addressFile().getParent());
         Files.writeString(addressFile(), svc.address() + "\n", StandardCharsets.UTF_8);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> { scheduler.stop(); svc.stop(); if (ns != null) ns.stop(); store.close(); }, "accounts-stop"));   // the libraries are asked to stop, so each lets its lease go
         for (String line : started(svc, drive)) out.println(line);
+        InstallCount.atServiceStart(out);
         try { Thread.currentThread().join(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         return 0;
     }
@@ -706,10 +821,13 @@ public final class AccountsCli {
         if (storeAt == null || storeAt.isBlank()) { err.println("A node reads the service's store: set accounts_store to the address of the service's PostgreSQL (or, on the service's own machine, its accounts.db)."); return 2; }
         if (service == null || service.isBlank()) { err.println("A node's libraries reach the service at an address: set accounts_service (for example http://10.0.0.2:4649)."); return 2; }
         if (Logs.wantsStdout(false)) Logs.toStdout();
+        Version.noChecksHere("a node of an account service, which checks for it");   // the service checks, with its one id (0.8.8)
         AccountStore store = AccountService.openStore();
         Path root = AccountService.root();
         String issuer = AccountService.issuer(service);
         try { ServiceSettings.read(store); } catch (IOException e) { err.println("The service's settings could not be read from its store: " + e.getMessage()); }   // the prices and the plug-in it counts by (BILL 10)
+        String locked = MasterKeyCommand.startRefused(store, true);   // a machine of a service that encrypts starts with its copy of the master key
+        if (locked != null) { err.println(locked); store.close(); return 1; }
         ServiceSettings.reading(store);
         ModelsAwake.watchContainers();   // the helpers' containers of this machine stop when idle (round C2)
         Node n = new Node(store, issuer, LibraryRunner.Local.of(store, issuer), Node.idAt(root), root);
@@ -734,6 +852,8 @@ public final class AccountsCli {
         long sleep = Node.sleepAfterMs();
         out.add("  Libraries: " + (sleep <= 0 ? "none is ever stopped for having nothing to do (accounts_sleep_after is off)." : "one with nothing to do for " + (sleep / 60_000 == 1 ? "a minute" : sleep / 60_000 + " minutes") + " is stopped, and the next request starts it again.")
                 + (Scheduler.nightsOn() ? " Their nights begin from 01:00, each at a minute of its own, " + Scheduler.atOnce() + " at once." : " They have no nights (accounts_nights is off)."));
+        String encryption = MasterKeyCommand.startedLine(svc.store);
+        if (!encryption.isEmpty()) out.add(encryption);
         Path copies = LibraryPlaces.copies();
         out.add(copies == null ? "  missing: No folder for the libraries' copies is set, so a disk lost is its libraries lost. Name one, best on another disk: researchzosho settings set accounts_copies <folder>"
                 : "  Copies: in " + copies + ", brought up to date when a library goes to sleep, after each job, and every " + LibraryPlaces.copyAfterMs() / 60_000 + " minutes when something changed.");

@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import org.researchzosho.Config;
 
 import java.io.IOException;
@@ -45,14 +46,16 @@ public final class OwnFolders {
 
     private static void add(List<Folder> out, Path p, String whose) {
         Path a = p.toAbsolutePath().normalize();
-        for (Folder f : out) if (f.path().equals(a) || real(f.path()).equals(real(a))) return;
+        for (Folder f : out) if (Layer.same(f.path(), a) || Layer.same(real(f.path()), real(a))) return;
         out.add(new Folder(a, whose));
     }
 
     /** A path with its links followed; for a path that does not exist (yet), the real path of the nearest folder above it that does, with the rest after it. */
     static Path real(Path p) {
         Path a = p.toAbsolutePath().normalize();
-        try { return a.toRealPath(); } catch (IOException | SecurityException ignored) { }
+        Path in = Layer.within(a);   // a path inside a library worked through the file layer: its real name through the layer (encrypted, the disk holds other names)
+        if (Layer.wrapped(in)) { a = in; try { return a.toRealPath(); } catch (IOException | SecurityException ignored) { } }
+        else try { return Layer.asItLies(a).toRealPath(); } catch (IOException | SecurityException ignored) { }   // its name with links followed: looked at as it lies
         Path up = a.getParent();
         Path rest = a.getFileName() == null ? Path.of("") : a.getFileName();
         while (up != null) {
@@ -68,7 +71,7 @@ public final class OwnFolders {
 
     /** Whether {@code p} is {@code folder} or lies under it; both real paths. */
     static boolean under(Path p, Path folder) {
-        if (p.startsWith(folder)) return true;
+        if (Layer.under(p, folder)) return true;   // by the place, whichever world each path is of (a library's root may be worked through the file layer)
         if (!NO_CASE) return false;
         String a = p.toString().toLowerCase(Locale.ROOT), b = folder.toString().toLowerCase(Locale.ROOT);
         return a.equals(b) || a.startsWith(b.endsWith(p.getFileSystem().getSeparator()) ? b : b + p.getFileSystem().getSeparator());

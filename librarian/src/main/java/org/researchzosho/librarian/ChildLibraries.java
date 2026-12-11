@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.KeyProblem;
 import org.researchzosho.tools.Outbound;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.researchzosho.Main;
@@ -9,6 +10,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.management.ManagementFactory;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -24,6 +26,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -54,7 +57,8 @@ public final class ChildLibraries implements LibraryRunner.Local {
     static volatile long START_MS = 60_000;
     /** The settings a library does not get from the service's own: the service's, the ones each library sets for itself, and the ones pinned below. */
     private static final Set<String> NOT_HANDED_DOWN = Set.of(Proxy.SETTING, WebAccess.SIGNIN, WebAccess.LOCAL, "RESEARCHZOSHO_SHARE", "RESEARCHZOSHO_SHARE_ADDRESS", "RESEARCHZOSHO_SHARE_MAIL", "RESEARCHZOSHO_DOOR",
-            "RESEARCHZOSHO_UPDATE", Logs.SETTING, Accounts.SESSION_DAYS, Settings.CALIBRE, "RESEARCHZOSHO_DNA_SHARE", "RESEARCHZOSHO_DNA_CONTRIBUTOR", "RESEARCHZOSHO_FETCH_PRIVATE", Helpers.LOCAL);
+            "RESEARCHZOSHO_UPDATE", Logs.SETTING, Accounts.SESSION_DAYS, Settings.CALIBRE, "RESEARCHZOSHO_DNA_SHARE", "RESEARCHZOSHO_DNA_CONTRIBUTOR", "RESEARCHZOSHO_FETCH_PRIVATE", Helpers.LOCAL,
+            BedrockGate.ENDPOINT);   // where the service's signed calls to Amazon Bedrock go: the node's alone
 
     /** A library this runner knows to be up: its process (null when it could not be told which process holds it), its address, and when it was last seen to answer. */
     /** What a library's process takes from the service's environment as it is: how its Java runs and how much it reads at once; and every {@code <KEY>_DEFAULT}, an offer. */
@@ -255,6 +259,11 @@ public final class ChildLibraries implements LibraryRunner.Local {
 
     private String start(AccountStore.Library lib, int port, long epoch) throws IOException {
         Path folder = LibraryPlaces.folder(lib), library = LibraryPlaces.library(folder), home = LibraryPlaces.home(folder), tmp = LibraryPlaces.tmp(folder), user = LibraryPlaces.user(folder);
+        // an encrypted library (stage 3): its folder's record names the key the store keeps, and the master key here is the one it was kept
+        // under, or it is not started and nothing is changed; its temporary folder holds no clear leftovers of an earlier start
+        try { LibraryKeys.ready(store, lib, library); } catch (KeyProblem p) { throw LibraryKeys.cannotOpen(lib, p); }   // a plain folder for a plain library: nothing to do
+        boolean encrypted = LibraryKeys.encrypted(store, lib.id());
+        if (encrypted) LibraryPlaces.empty(tmp);
         for (Path p : new Path[]{library, home, tmp, user}) Files.createDirectories(p);
         String host = host(), address = "http://" + (host.contains(":") ? "[" + host + "]" : host) + ":" + port;
         List<String> cmd = new ArrayList<>();
@@ -271,6 +280,8 @@ public final class ChildLibraries implements LibraryRunner.Local {
         cmd.addAll(List.of("serve", "--host", host, "--port", String.valueOf(port), "--vouched-by", service, "--library-id", lib.id()));
         // a start the registry counts is the node's to keep: it is told which start it is, and its night is the service's scheduler's
         if (epoch > 0) cmd.addAll(List.of("--epoch", String.valueOf(epoch), "--no-crews"));
+        // its key on its input, never on its command line, in its environment or in a file (stage 3): "--key stdin" names the road only
+        if (encrypted) cmd.addAll(List.of("--key", "stdin"));
         ProcessBuilder pb = new ProcessBuilder(cmd);
         environment(pb.environment(), library, home, lib.id());
         // its web through a gate of the node's on this machine's loopback, as a container's is (0.8.0, stage 3): each request checked and counted
@@ -283,8 +294,16 @@ public final class ChildLibraries implements LibraryRunner.Local {
         try {
             File log = LibraryPlaces.log(folder).toFile();
             try { Service.rotate(log.toPath(), 20L * 1024 * 1024); } catch (RuntimeException kept) { /* the log goes on as it is */ }
-            pb.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log)).redirectInput(ProcessBuilder.Redirect.from(new File(File.separatorChar == '\\' ? "NUL" : "/dev/null")));
-            Process p = pb.start();
+            pb.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log));
+            if (!encrypted) pb.redirectInput(ProcessBuilder.Redirect.from(new File(File.separatorChar == '\\' ? "NUL" : "/dev/null")));
+            byte[] hand;
+            try { hand = encrypted ? LibraryKeys.handOver(store, lib.id()) : null; } catch (KeyProblem p) { throw LibraryKeys.cannotOpen(lib, p); }
+            Process p;
+            try {
+                p = pb.start();
+                // the hand-over, once, then the end of its input: a program the library runs later that reads that input finds it empty
+                if (hand != null) { try (OutputStream in = p.getOutputStream()) { in.write(hand); } catch (IOException ended) { /* it ended at once: said below */ } }
+            } finally { if (hand != null) Arrays.fill(hand, (byte) 0); }
             long until = System.currentTimeMillis() + START_MS;
             while (System.currentTimeMillis() < until) {
                 if (!p.isAlive()) { LOG.warn("The library {} ({}) ended as it started, on port {}; its log is {}{}", lib.title(), lib.id(), port, log, lastLines(log.toPath())); throw new EndedAtOnce("The library " + lib.title() + " did not start. Whoever runs this service finds why in the service's log."); }
@@ -341,6 +360,8 @@ public final class ChildLibraries implements LibraryRunner.Local {
             else env.put(s.key(), v);
         }
         env.put("RESEARCHZOSHO_LIBRARY", library);
+        env.put(UseLock.HOSTED, "on");   // a service's library: the service's lease and the store keep everyone out, not a single person's use lock
+        env.put(ServiceEncryption.SERVICE_VALUE, Encryption.value());   // what the service allows its keeper (stage 4b): said, never set, in the library
         env.put(Config.HOME_NAME, home);
         env.put(Proxy.SETTING, trusted);
         env.put("RESEARCHZOSHO_FETCH_PRIVATE", "deny");

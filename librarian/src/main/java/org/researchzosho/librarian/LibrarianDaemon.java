@@ -218,6 +218,7 @@ public final class LibrarianDaemon {
             while (!Thread.currentThread().isInterrupted()) {
                 try { Thread.sleep(STALL_LOOK_MS); } catch (InterruptedException e) { return; }
                 try { lookForStalls(System.currentTimeMillis()); } catch (Exception ignored) { }
+                try { RunKeys.sweepWhenDue(store, System.currentTimeMillis()); } catch (Exception ignored) { /* swept at a later look */ }
             }
         }, "stall-watch");
         t.setDaemon(true); t.start();
@@ -353,7 +354,7 @@ public final class LibrarianDaemon {
             }
             case Translation.JOB_KIND -> {   // a document a person handed over, translated unit by unit and written out in a format, with its note; onto the shelves with the original
                 String jid = job.path("job_id").asText("");
-                try (Checkpoint cp = checkpoint(job, Translation.basis(job))) {   // unit by unit: a restart resumes it where it was
+                try (Checkpoint cp = checkpoint(job, Translation.basis(store, job))) {   // unit by unit: a restart resumes it where it was
                     return Translation.runJob(store, job, d, model(), p -> { try { jobs.progress(jid, p); } catch (IOException ignored) { } }, () -> !jid.isEmpty() && jobs.stopRequested(jid), cp,
                             f -> { try { jobs.facts(jid, f); } catch (IOException ignored) { } });   // who did what, and what a hosted seat cost, on the job's record
                 } catch (RuntimeException e) {   // failed or stopped: a job that does not end done keeps nothing on the record of the checks' thresholds
@@ -1121,6 +1122,8 @@ public final class LibrarianDaemon {
                 o.put("jobs_running", line.running()); o.put("jobs_waiting", line.waiting()); o.put("jobs_held", line.held()); o.put("night", line.night()); o.put("jobs_ended", jobs.ended());
                 o.put("chat_live", Pages.turnInProgress());
                 o.put("due_at", line.held() > 0 ? ResearchSettings.nextOpen() : 0);
+                String asked = ServiceEncryption.takeAsked();   // its keeper's choice of encryption, carried to the service once (stage 4b)
+                if (asked != null) o.put("encryption_asked", asked);
                 reply(x, 200, o);
             } else if (path.equals(Held.NIGHT)) {
                 if (notHolder != null) { reply(x, 503, error("unavailable", notHolder)); return; }
@@ -1292,6 +1295,9 @@ public final class LibrarianDaemon {
                 r.put("workers", jobs.workers());
                 out = r;
             } else if ("/v1/research".equals(path) && "POST".equals(method)) {
+                // the standard header carries the caller's key as the argument does (RunKeys); read here alone, every other route leaves it
+                String key = RunKeys.of(body, x.getRequestHeaders().getFirst(RunKeys.HEADER));
+                if (!key.isEmpty()) body.put(RunKeys.ARG, key);
                 out = research(body, patron);
             } else if ("/v1/crews/run".equals(path) && "POST".equals(method)) {
                 Patrons.check(store, patron, Patrons.Level.write);
@@ -1339,6 +1345,10 @@ public final class LibrarianDaemon {
     ObjectNode research(ObjectNode body, Patrons.Patron patron, LibraryProtocol.Way way) throws IOException {
         // the protocol files the job; over HTTP we can also say NOW whether a drive answers
         Patrons.check(store, patron, Patrons.Level.write);
+        // a key this caller sent before is that run, answered before the model is asked anything: a retry is not refused because the
+        // model is away now, and spends nothing
+        ObjectNode again = new LibraryProtocol(store).repeated(body);
+        if (again != null) return lined(again);
         LibraryProtocol.helpBeforeTooShort(body, way);   // a short question about harming oneself gets the help, not "too short"
         LibraryProtocol.validateResearch(body);
         // a run on a named model is asked of that model's own server, by its own model id; otherwise of the library's drives
@@ -1357,6 +1367,11 @@ public final class LibrarianDaemon {
         }
         ObjectNode r = new LibraryProtocol(store).research(body, way);
         jobs.pickUp();
+        return lined(r);
+    }
+
+    /** A research ask's answer with the line it joined: how many runs are ahead of it, and how many workers there are. */
+    private ObjectNode lined(ObjectNode r) {
         r.put("queued_ahead", Math.max(0, jobs.queued() - 1) + jobs.running().size());
         r.put("workers", jobs.workers());
         return r;

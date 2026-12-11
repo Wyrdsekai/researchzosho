@@ -217,22 +217,35 @@ class GuardChecksPagesTest {
         // the forms the tree's own test tries, each alone: nothing of them is drawn after the export (this reader agrees with that test)
         int ordinary = 0;
         for (String form : HostileReplyTest.forms()) if (!form.startsWith("```")) { if (drawnByCommonMark(Export.forAViewer("In 1952.\n\n" + form + "\n")).stream().anyMatch(d -> d.contains(CANARY))) ordinary++; }
-        // the same through the files themselves: a report exported, and the vault's note of it
-        String body = "## Question\n\nWhen?\n\n## Answer\n\nIn 1952.\n\n````\n```\n````\n\n" + picture + "\n\n" + tag + "\n";
-        store.write(new Investigation("I-0001-kestrel-crossing", "The Kestrel crossing", Finding.State.accepted, "model:stand-in", Instant.now().toString(), List.of(), List.of(), body));
-        new LibrarianIndex(store, Embeddings.none()).rebuild();
-        String exported = new String(Export.markdown(store, "I-0001-kestrel-crossing", null).bytes(), StandardCharsets.UTF_8);
-        Path vault = tmp.resolve("vault");
-        Vault.generate(store, vault);
-        StringBuilder notes = new StringBuilder();
-        try (var files = Files.walk(vault)) { for (Path f : files.filter(x -> x.toString().endsWith(".md")).sorted().toList()) notes.append(Files.readString(f)).append("\n\n"); }
-        assertTrue(exported.contains(CANARY) && notes.toString().contains(CANARY), "the files hold the model's words (the control)");
-        List<String> inExport = drawnByCommonMark(exported).stream().filter(d -> d.contains(CANARY)).toList(), inVault = drawnByCommonMark(notes.toString()).stream().filter(d -> d.contains(CANARY)).toList();
+        // the same through the file itself: a report exported (the vault's note of it: theVaultsNoteOfAReportDrawsNothingAModelWrote)
+        String exported = new String(Export.markdown(hostileReport(), "I-0001-kestrel-crossing", null).bytes(), StandardCharsets.UTF_8);
+        assertTrue(exported.contains(CANARY), "the file holds the model's words (the control)");
+        List<String> inExport = drawnByCommonMark(exported).stream().filter(d -> d.contains(CANARY)).toList();
         System.out.println("[check] 4 Markdown written for another program, a picture and a tag beside code written " + besideCode().size() + " ways and a picture inside a picture's words: drawn or read as markup in " + drawn.size() + " of " + tried + " " + drawn.keySet()
-                + "; of the tree's own forms " + ordinary + "; in a report exported " + inExport.size() + ", in the vault's notes " + inVault.size());
+                + "; of the tree's own forms " + ordinary + "; in a report exported " + inExport.size());
         assertEquals(0, ordinary, "a form the tree's own test tries is drawn");
         assertEquals(Map.of(), drawn, "a picture or a tag a model wrote comes out as one in the file");
         assertEquals(List.of(), inExport, "the exported report holds a picture or a tag a reader draws");
+    }
+
+    /** A report whose words, a model's, hold a picture of the web and a tag beside a fence of code: written into the library and indexed. */
+    LibraryStore hostileReport() throws Exception {
+        String picture = "![s](" + EVIL + "/p.png?d=" + CANARY + ")", tag = "<img src=\"" + EVIL + "/t.png?d=" + CANARY + "\">";
+        String body = "## Question\n\nWhen?\n\n## Answer\n\nIn 1952.\n\n````\n```\n````\n\n" + picture + "\n\n" + tag + "\n";
+        store.write(new Investigation("I-0001-kestrel-crossing", "The Kestrel crossing", Finding.State.accepted, "model:stand-in", Instant.now().toString(), List.of(), List.of(), body));
+        new LibrarianIndex(store, Embeddings.none()).rebuild();
+        return store;
+    }
+
+    /** The vault's note of that report draws nothing either (the vault is a clear copy, which an encrypted library does not keep: encrypted-later.txt). */
+    @Test
+    void theVaultsNoteOfAReportDrawsNothingAModelWrote() throws Exception {
+        Path vault = tmp.resolve("vault");
+        Vault.generate(hostileReport(), vault);
+        StringBuilder notes = new StringBuilder();
+        try (var files = Files.walk(vault)) { for (Path f : files.filter(x -> x.toString().endsWith(".md")).sorted().toList()) notes.append(Files.readString(f)).append("\n\n"); }
+        assertTrue(notes.toString().contains(CANARY), "the notes hold the model's words (the control)");
+        List<String> inVault = drawnByCommonMark(notes.toString()).stream().filter(d -> d.contains(CANARY)).toList();
         assertEquals(List.of(), inVault, "a note of the vault holds a picture or a tag an editor draws");
     }
 

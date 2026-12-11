@@ -23,8 +23,9 @@ import java.util.Set;
  * One video, read: its details (who, when, how long, chapters, description, which caption languages exist) and, when asked, its
  * transcript as timed lines, so that a moment can be cited as {@code watch?v=…&t=312s} and checked. The transcript comes from the
  * captions when YouTube gives them (the uploader's own first, else the automatic ones) and otherwise from the library's own
- * transcription of the audio. One call reads both (0.6.1): yt-dlp writes the caption track into the library's caption folder in the
- * same call as the details, with its own token for the caption request, so a video costs one request and not two; a track kept there
+ * transcription of the audio. One call reads both (0.6.1): yt-dlp writes the caption track in the same call as the details, with its
+ * own token for the caption request, so a video costs one request and not two; it writes it into the video tools' temporary folder, and
+ * the program takes it into the caption folder, encrypted where the home's content is ({@link Video#ytdlpTracks}); a track kept there
  * from an earlier read is not asked for again; the track's address, fetched by hand, is the second try and the audio the third.
  */
 public final class VideoDetailsTool implements Tool {
@@ -64,10 +65,10 @@ public final class VideoDetailsTool implements Tool {
         boolean wantTranscript = args.path("transcript").asBoolean(false);
         String asked = args.path("language").asText("").strip();
         List<String> a = new ArrayList<>(List.of("--skip-download", "--dump-single-json"));
-        boolean kept = wantTranscript && !asked.isEmpty() && Video.keptCaption(id, asked) != null;
-        if (wantTranscript && !kept) a.addAll(List.of("--no-simulate", "--write-subs", "--write-auto-subs", "--sub-format", "json3", "--sub-langs", subLangs(asked), "-o", Video.captionsDir().resolve("%(id)s").toString()));
+        boolean kept = wantTranscript && !asked.isEmpty() && Video.keptCaption(id, asked) != null, tracks = wantTranscript && !kept;
+        if (tracks) a.addAll(List.of("--no-simulate", "--write-subs", "--write-auto-subs", "--sub-format", "json3", "--sub-langs", subLangs(asked), "-o", Video.tracksOut()));
         a.add("https://www.youtube.com/watch?v=" + id);
-        Video.Result r = Video.ytdlp(a, Duration.ofMinutes(3), Video.readPaceMs);
+        Video.Result r = tracks ? Video.ytdlpTracks(a, Duration.ofMinutes(3), Video.readPaceMs) : Video.ytdlp(a, Duration.ofMinutes(3), Video.readPaceMs);
         if (r.code() != 0) return "ERROR: " + VideoSearchTool.failure(r);
         JsonNode d;
         try { d = J.readTree(r.out().substring(r.out().indexOf('{'))); }
@@ -110,8 +111,8 @@ public final class VideoDetailsTool implements Tool {
      * address, so the look and the recall can read it. What was kept, as the library holds it; null when the video could not be read.
      */
     public static VideoRecall.Held bring(LibraryStore store, String id) {
-        List<String> a = new ArrayList<>(List.of("--skip-download", "--dump-single-json", "--no-simulate", "--write-subs", "--write-auto-subs", "--sub-format", "json3", "--sub-langs", subLangs(""), "-o", Video.captionsDir().resolve("%(id)s").toString(), "https://www.youtube.com/watch?v=" + id));
-        Video.Result r = Video.ytdlp(a, Duration.ofMinutes(3), Video.readPaceMs);
+        List<String> a = new ArrayList<>(List.of("--skip-download", "--dump-single-json", "--no-simulate", "--write-subs", "--write-auto-subs", "--sub-format", "json3", "--sub-langs", subLangs(""), "-o", Video.tracksOut(), "https://www.youtube.com/watch?v=" + id));
+        Video.Result r = Video.ytdlpTracks(a, Duration.ofMinutes(3), Video.readPaceMs);
         if (r.code() != 0 || r.out() == null || r.out().indexOf('{') < 0) return null;
         JsonNode d;
         try { d = J.readTree(r.out().substring(r.out().indexOf('{'))); } catch (Exception e) { return null; }

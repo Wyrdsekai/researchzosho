@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -256,9 +257,13 @@ public final class CodeTool implements Tool {
         if (rel.contains("\0")) return null;
         Path p;
         try { p = rel.isEmpty() ? real : real.resolve(rel).normalize(); } catch (RuntimeException e) { return null; }
-        if (Path.of(rel.isEmpty() ? "." : rel).isAbsolute() || !p.startsWith(real)) return null;
-        if (!Files.exists(p, LinkOption.NOFOLLOW_LINKS)) return p;
-        try { Path r = p.toRealPath(); return r.startsWith(real) ? r : null; } catch (IOException e) { return null; }
+        if (Path.of(rel.isEmpty() ? "." : rel).isAbsolute() || !Layer.under(p, real)) return null;   // a .. past the library's root is a plain path: compared by place
+        if (!Files.exists(p, LinkOption.NOFOLLOW_LINKS)) {   // not there; outside all the same when a folder on its way leads out (an encrypted library does not follow such a link, and finds nothing beyond it)
+            for (Path up = p.getParent(); up != null && !up.equals(real) && Layer.under(up, real); up = up.getParent())
+                if (Files.exists(up, LinkOption.NOFOLLOW_LINKS)) { try { return Layer.under(up.toRealPath(), real) ? p : null; } catch (IOException e) { return null; } }
+            return p;
+        }
+        try { Path r = p.toRealPath(); return Layer.under(r, real) ? r : null; } catch (IOException e) { return null; }   // a link out of the library leads to a plain path
     }
 
     private static String relative(Path real, Path p) { return real.relativize(p).toString().replace('\\', '/'); }

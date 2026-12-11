@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""check-latest: after the site is deployed, the answer every install reads says the version just released.
+
+    check-latest <version> [address]
+
+Reads the address (by default https://researchzosho.org/v1/latest) as the program does, once, and says whether it
+answers {"latest":"<version>"}. Exit 0 when it does, 1 when it does not. It sends no id and nothing else.
+"""
+import json
+import re
+import sys
+import urllib.error
+import urllib.request
+
+ADDRESS = "https://researchzosho.org/v1/latest"
+
+
+def main(argv):
+    if not argv or len(argv) > 2 or not re.fullmatch(r"\d+\.\d+\.\d+", argv[0]):
+        sys.stderr.write("usage: check-latest <version, as 0.8.8> [address]\n")
+        return 2
+    version, address = argv[0], argv[1] if len(argv) > 1 else ADDRESS
+    request = urllib.request.Request(address, headers={"User-Agent": "check-latest"})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as r:
+            status, body, kind = r.status, r.read(1024).decode("utf-8", "replace"), r.headers.get("Content-Type", "")
+    except urllib.error.HTTPError as e:   # an answer all the same: say what it was
+        status, body, kind = e.code, e.read(1024).decode("utf-8", "replace"), e.headers.get("Content-Type", "")
+    except Exception as e:
+        print("%s did not answer: %s" % (address, e))
+        return 1
+    try:
+        said = json.loads(body)
+    except ValueError:
+        said = None
+    if status == 200 and isinstance(said, dict) and list(said) == ["latest"] and said["latest"] == version:
+        print("%s says %s (%s). Every install learns of it at its next daily check." % (address, version, kind or "no content type"))
+        return 0
+    print("%s answers %d %r, not {\"latest\":\"%s\"}: deploy site/v1/latest again (docs/RELEASING.md, the site)." % (address, status, body.strip()[:200], version))
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -120,7 +121,7 @@ public final class HomeCut {
     public static Cut kept(LibraryStore store, Home.Search s) throws IOException {
         Path f = file(store, s);
         if (!Files.isRegularFile(f)) return null;
-        JsonNode j = M.readTree(f.toFile());
+        JsonNode j = JsonFiles.read(M, f);
         JsonNode jp = j.path("japan");
         Japan japan = jp.isObject() ? new Japan(jp.path("on").asBoolean(false), jp.path("code").asText(""), jp.path("name").asText(""), jp.path("en").asText(""), jp.path("pref").asText(""), range(jp, "walk"), range(jp, "floor"), list(jp.path("layouts")), jp.path("station").asText("")) : Japan.NONE;
         return new Cut(list(j.path("places")), list(j.path("nearby")), j.path("near_km").asInt(0), j.path("lat").asDouble(0), j.path("lon").asDouble(0), j.path("tenure").asText(""),
@@ -150,7 +151,7 @@ public final class HomeCut {
             put(jp, "walk", c.japan().walk()); put(jp, "floor", c.japan().floor()); put(jp, "layouts", c.japan().layouts());
         }
         Files.createDirectories(file(store, s).getParent());
-        M.writerWithDefaultPrettyPrinter().writeValue(file(store, s).toFile(), o);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), file(store, s), o);
         Home.log(store, s, c.lang().equals("ja") ? "決めた条件から検索の基準を作りました：" + summary(c) + "。" : "The library made the search's cut from what you decided: " + summary(c) + ".");
         return c;
     }

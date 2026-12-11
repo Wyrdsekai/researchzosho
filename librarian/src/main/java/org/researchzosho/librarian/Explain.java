@@ -344,7 +344,7 @@ public final class Explain {
     // ---- generation and the check ----
 
     private static Reading generate(Researcher.Drive drive, String prompt, Material mat, String of, String term, Rung rung, Progress progress) {
-        if (Config.isOn("RESEARCHZOSHO_EXPLAIN_DEBUG", false)) System.err.println("---- explain prompt ----\n" + prompt + "\n---- end ----");
+        if (Config.isOn("RESEARCHZOSHO_EXPLAIN_DEBUG", false) && LogWords.kept()) System.err.println("---- explain prompt ----\n" + prompt + "\n---- end ----");
         progress.stage(term.isEmpty() ? "writing it for " + (rung == Rung.familiar ? "someone who knows the field" : "a beginner") : "writing what the library says about \"" + term + "\"",
                 term.isEmpty() ? (rung == Rung.familiar ? "The library is writing it for someone who knows the field…" : "The library is writing it for a beginner…") : "The library is writing what the library says about \"{0}\"…", term);
         ArrayNode msgs = M.createArrayNode();
@@ -352,7 +352,7 @@ public final class Explain {
         String raw;
         try (var step = Declines.step(term.isEmpty() ? "explain an entry of a research library for a reader, from the library's own material" : "explain the term \"" + Acquisitions.compress(term, 100) + "\" for a reader, from a research library's own material")) { raw = drive.prose(msgs, 1_200); }   // the reading is the work: a watched seat reads it for a decline
         catch (Declined d) { throw d.at(term.isEmpty() ? "to write this reading" : "to explain \"" + term + "\""); }
-        if (Config.isOn("RESEARCHZOSHO_EXPLAIN_DEBUG", false)) System.err.println("---- explain reply ----\n" + raw + "\n---- end ----");
+        if (Config.isOn("RESEARCHZOSHO_EXPLAIN_DEBUG", false) && LogWords.kept()) System.err.println("---- explain reply ----\n" + raw + "\n---- end ----");
         if (raw == null || raw.isBlank()) throw ProtocolError.unavailable("The model returned nothing for this reading.");
         if (raw.strip().toUpperCase(Locale.ROOT).startsWith(NOT_ON_SHELVES) || raw.strip().toUpperCase(Locale.ROOT).contains("\n" + NOT_ON_SHELVES)) {
             return new Reading(of, term, rung, "", List.of(), "none", 0, 0, Instant.now().toString(), false, null);

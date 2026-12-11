@@ -18,7 +18,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * What a program gets when it files a research run (0.5.4): the answer at once, one bounded question to the model before it, the same run
- * back for the same ask, a run the service held for the person's yes, and what every reader of the library sees of the runs.
+ * back for the same ask, a refusal for a used key with other words (0.8.8), a run the service held for the person's yes, and what every
+ * reader of the library sees of the runs.
  */
 class ProgramSubmitTest {
 
@@ -91,11 +92,15 @@ class ProgramSubmitTest {
         ObjectNode again = p.research(args(q), LibraryProtocol.Way.PROGRAM);
         assertEquals(first.path("job_id").asText(), again.path("job_id").asText(), "a retry gets the run that already waits");
         assertTrue(again.path("already_filed").asBoolean(false), again.toString());
-        // the same key is the same ask whatever the words; another key, or another patron, is another run
+        // the same key with the same words is the same ask; with other words it is refused (2026-12-10, 0.8.8: from 0.5.4 until then the
+        // same key was the same ask whatever the words); another key, or another patron, is another run
         ObjectNode k1 = p.research(args("{\"question\":\"Tuning of harpsichords, early 18th century\",\"idempotency_key\":\"k-77\"," + PROGRAM + "}"), LibraryProtocol.Way.PROGRAM);
-        ObjectNode k2 = p.research(args("{\"question\":\"harpsichord tuning (retry)\",\"idempotency_key\":\"k-77\"," + PROGRAM + "}"), LibraryProtocol.Way.PROGRAM);
+        ObjectNode k2 = p.research(args("{\"question\":\"Tuning of harpsichords, early 18th century\",\"idempotency_key\":\"k-77\"," + PROGRAM + "}"), LibraryProtocol.Way.PROGRAM);
         assertEquals(k1.path("job_id").asText(), k2.path("job_id").asText());
         assertTrue(k2.path("already_filed").asBoolean(false));
+        ProtocolError k3 = assertThrows(ProtocolError.class, () -> p.research(args("{\"question\":\"harpsichord tuning (retry)\",\"idempotency_key\":\"k-77\"," + PROGRAM + "}"), LibraryProtocol.Way.PROGRAM));
+        assertEquals("invalid_args", k3.code);
+        assertEquals(RunKeys.OTHER_ASK, k3.getMessage());
         ObjectNode other = p.research(args("{\"question\":\"How are harpsichords tuned?\",\"patron\":{\"did\":\"did:key:prog-2\",\"name\":\"b\",\"runtime\":\"x\"}}"), LibraryProtocol.Way.PROGRAM);
         assertNotEquals(first.path("job_id").asText(), other.path("job_id").asText(), "another program's same question is its own run");
         assertFalse(other.path("already_filed").asBoolean(false));

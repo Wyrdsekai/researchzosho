@@ -1315,7 +1315,7 @@ public final class Jobs {
             j.put("state", CAPPED); j.put("waiting", said); j.put("capped_at", Instant.now().toString());
             if (next >= 0) j.put("cap_next_step", next); else j.remove("cap_next_step");   // a resume waits until there is room for the step it stopped before
             if (!which.isEmpty()) j.put("cap_of", which); else j.remove("cap_of");   // which cap stopped it: the resume looks at that one
-            if (j.hasNonNull("use")) ServiceUses.end(j.path("use").asText(), "stopped");
+            if (j.hasNonNull("use")) ServiceUses.end(j.path("use").asText(), "stopped", ServiceUses.CAP);   // stopped at its cap, said beside the state (2026-12-09)
             j.remove("use");
             writeActive(j);
         }

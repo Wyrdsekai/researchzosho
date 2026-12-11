@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.researchzosho.files.OnDisk;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -39,8 +40,11 @@ class FindingsCacheTest {
     /** A file written by another process, as the command line beside the service writes one; its time set to {@code ago} ms before now. */
     static void written(Path file, String content, long ago) throws Exception {
         Path src = Files.writeString(file.resolveSibling(".incoming-" + file.getFileName()), content, StandardCharsets.UTF_8);
-        Process p = new ProcessBuilder("sh", "-c", "cat \"$0\" > \"$1\" && rm \"$0\"", src.toString(), file.toString()).redirectErrorStream(true).start();
-        assertTrue(p.waitFor(20, TimeUnit.SECONDS) && p.exitValue() == 0, new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+        if (OnDisk.encrypted()) { Files.writeString(file, content, StandardCharsets.UTF_8); Files.delete(src); }   // with every library encrypted, the command line writes through the layer as the service does; a shell writes by the text, round it
+        else {
+            Process p = new ProcessBuilder("sh", "-c", "cat \"$0\" > \"$1\" && rm \"$0\"", src.toString(), file.toString()).redirectErrorStream(true).start();
+            assertTrue(p.waitFor(20, TimeUnit.SECONDS) && p.exitValue() == 0, new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+        }
         Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() - ago));
     }
 

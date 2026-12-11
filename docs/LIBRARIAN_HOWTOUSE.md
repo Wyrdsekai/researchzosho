@@ -380,7 +380,13 @@ researchzosho update back       # the version before runs again, and the service
 researchzosho update auto on    # the service installs a newer release after each housekeeping and restarts at once
 ```
 
-The setting is `RESEARCHZOSHO_UPDATE`: `check` (default), `auto`, or `off`. An update never touches
+The check asks researchzosho.org once a day (by the service, or at the end of `researchzosho status` when the day's check
+has not been made yet) and each time you run `researchzosho update`, and GitHub when the site does not answer and once a week. When the
+program is installed, when it updates and once a month, the check also carries a random id made for the install, which
+counts the installs in use; [PRIVACY.md](PRIVACY.md) says what it sends and why, and `researchzosho settings set
+install_count off` (or `DO_NOT_TRACK=1`) turns the id off for the whole install.
+
+The setting is `RESEARCHZOSHO_UPDATE`: `check` (default), `auto`, or `off` (no check at all). An update never touches
 the library or the settings. Each version is installed in a folder of its own, `versions/<version>` in the
 install, and the launchers run the one `current` names (`current.txt` on Windows), so the running program's
 files are left alone. The version before stays as the way back, and two are kept. The service restarts at
@@ -2680,8 +2686,8 @@ researchzosho settings unset whisper
 the Settings page of the web app, and the chat, in a sentence ("set the transcription server to
 http://gpu-box:18890"). A key is shown only as set or not, never its value. Changing a setting needs
 write access; the chat asks before it writes. A change takes effect at once, except the number of
-workers, which takes effect at the service's next restart. The settings live in the library's config
-file, which you may also edit by hand.
+workers, which takes effect at the service's next restart, and `encryption`, below. The settings live
+in the library's config file, which you may also edit by hand.
 
 Give a key with `--file`: the key then never stands on the command line, in the shell's history or in
 the list of programs running. The file holds the key alone, on one line; a file with more than one line
@@ -2690,6 +2696,22 @@ it read. `settings set <name> <key>` takes the key typed. A word that begins wit
 as a value; a value that really begins so goes after `--`: `researchzosho settings set <name> -- --value`.
 Only the command line reads a file: the Settings page, the chat, MCP and the API take a value as it is
 given. `models key`, `records key`, `connect` and `peer add` take `--file <file>` in the key's place too.
+
+**Encryption.** `encryption` keeps the library encrypted on its disk, and takes two steps:
+
+```
+researchzosho settings set encryption on     # makes the key files and says where they are; at a terminal it then asks for yes
+researchzosho status                         # encryption: on or off, where the keys are, how far the work has come
+researchzosho settings set encryption off    # writes the library back unencrypted; the keys stay
+```
+
+The first step makes the keys, in `~/.researchzosho/keys`, and changes nothing else. Copy that folder
+to a place away from this computer: without it the library cannot be read again. A backup or a sync of
+your whole home folder holds that folder too, and with it the library. The second step encrypts the
+library where it is. You give it yourself: by typing yes at a terminal, with the box and the button on
+the Settings page, or by answering the chat's own question. MCP and the API give the first step only.
+[ENCRYPTION.md](ENCRYPTION.md) says what is encrypted, what is not, and what it does not protect
+against; read it before you turn it on.
 
 ## 10d-2. Sources and keys
 
@@ -3025,10 +3047,11 @@ There are two kinds: a kept search, and an open question. Each can be set or uns
 A parked search is kept and shown but does not run until you put it back. Parking a question works
 the same way.
 
-The files are plain markdown. Edit them in any editor and the next housekeeping reads them. The vault
-has a `Housekeeping` note that shows both lists and says where the files are, so an Obsidian or
-SoloMD user can find them. The vault itself is a view. Editing it changes nothing. A dropped question
-stays in the file, marked dropped, so it is not filed again.
+The files are plain markdown. Edit them in any editor and the next housekeeping reads them; in an
+encrypted library they are read and written only through the program ([ENCRYPTION.md](ENCRYPTION.md)).
+The vault has a `Housekeeping` note that shows both lists and says where the files are, so an Obsidian
+or SoloMD user can find them. The vault itself is a view. Editing it changes nothing. A dropped
+question stays in the file, marked dropped, so it is not filed again.
 
 The review, catalog, triples and abstracts steps also run as soon as a write-up arrives, so you do not
 have to wait for the night. Filing under subjects then takes only that write-up's own claims; the rest
@@ -3045,9 +3068,10 @@ researchzosho catalog seed               # start a list from the claims: the sub
 researchzosho catalog seed --min 5       # only the subjects five or more claims were given
 ```
 
-You can also edit `catalog/subjects.md` directly. A library that has never had a subject list files
-nothing under subjects: the model can only propose. `catalog seed` asks which subjects fit each claim
-once, adds the ones several claims share, and files the claims under them.
+You can also edit `catalog/subjects.md` directly, unless the library is encrypted. A library that has
+never had a subject list files nothing under subjects: the model can only propose. `catalog seed` asks
+which subjects fit each claim once, adds the ones several claims share, and files the claims under
+them.
 
 Everything the housekeeping does is logged in `catalog/crews.log`. Steps that need a model are
 skipped when no model is available. When a write-up arrives with no claims, or fewer than you
@@ -4230,6 +4254,8 @@ folder for an editor:
 ```
 researchzosho vault                      # writes <library>-vault next to the library
 ```
+
+An encrypted library has no vault: it keeps no plain copy of itself ([ENCRYPTION.md](ENCRYPTION.md)).
 
 Open that folder in Obsidian, SoloMD, SilverBullet or any editor that reads Markdown with links. Start
 at the Home note. Every claim, write-up, saved document, subject, person and place is a note with

@@ -1,5 +1,9 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.RootRecord;
+
+import org.researchzosho.files.Layer;
+
 import org.researchzosho.tools.Outbound;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -84,9 +88,23 @@ public final class Nodes implements LibraryRunner, Scheduler.Libraries {
      * A new library made by a node on its own disk (stage 4, step 5), for a service whose own machine runs no libraries: the live node
      * with the fewest libraries on its disk first, the next when one cannot. The library runs there, on the node whose root holds it.
      */
-    static Made make(AccountStore store, String issuer, String name, String title) throws IOException {
+    static Made make(AccountStore store, String issuer, String name, String title) throws IOException { return make(store, issuer, name, title, Encryption.forService()); }
+
+    /** The same, the library made encrypted from its birth or plain as the service decided ({@code encrypted}), which the node is told. */
+    static Made make(AccountStore store, String issuer, String name, String title, boolean encrypted) throws IOException {
         if (issuer == null || issuer.isBlank()) throw new IOException("Set accounts_service, the address the service is reached at on its private network: a node is asked to make the library.");
-        List<AccountStore.NodeRow> live = liveIn(store);
+        List<AccountStore.NodeRow> live = new ArrayList<>(liveIn(store));
+        String master = null;
+        if (encrypted) {   // made encrypted only on a machine that said it reads the service's current master key; on none, refused
+            master = LibraryKeys.current(store, title, "made").idHex();
+            Map<String, String> reads = store.nodeMasters();
+            List<String> cannot = new ArrayList<>();
+            for (AccountStore.NodeRow n : List.copyOf(live)) {
+                String ids = reads.getOrDefault(n.id(), "");
+                if (!List.of(ids.split(",")).contains(master)) { live.remove(n); cannot.add(n.id() + (ids.isBlank() ? " reads no master key (update it to this version, and copy the service's master key there)" : " has not the master key " + master + " (copy it there)")); }
+            }
+            if (live.isEmpty()) throw new IOException("The library \"" + title + "\" was not made: this service encrypts the libraries it makes, and no machine of it that answers can make one encrypted: " + (cannot.isEmpty() ? "none answers" : String.join("; ", cannot)) + ".");
+        }
         Map<String, Integer> kept = new HashMap<>();
         for (AccountStore.Library l : store.libraries()) { if (!l.active()) continue; AccountStore.NodeRow h = homeOf(store, live, l); if (h != null) kept.merge(h.id(), 1, Integer::sum); }
         live.sort(Comparator.comparingInt((AccountStore.NodeRow n) -> kept.getOrDefault(n.id(), 0)).thenComparing(AccountStore.NodeRow::id));
@@ -97,9 +115,18 @@ public final class Nodes implements LibraryRunner, Scheduler.Libraries {
                 AccountStore.Signing k = store.signing();
                 String statement = Statement.sign(k.key(), k.kid(), Statement.Claims.now(issuer, n.id(), "service", "the account service", Statement.READ, Statement.SERVICE));
                 HttpResponse<String> r = HTTP.send(HttpRequest.newBuilder(URI.create(n.address() + "/node/make")).timeout(Duration.ofSeconds(60)).header(Statement.HEADER, statement).header("Content-Type", "application/json")
-                        .POST(HttpRequest.BodyPublishers.ofString(Statement.M.createObjectNode().put("name", name).put("title", title).toString())).build(), HttpResponse.BodyHandlers.ofString());
+                        .POST(HttpRequest.BodyPublishers.ofString(Statement.M.createObjectNode().put("name", name).put("title", title).put("encrypted", encrypted).toString())).build(), HttpResponse.BodyHandlers.ofString());
                 JsonNode j = Statement.M.readTree(r.body().isEmpty() ? "{}" : r.body());
-                if (r.statusCode() == 200 && !j.path("library_id").asText("").isEmpty()) return new Made(j.path("library_id").asText(), j.path("folder").asText(), n.id());
+                if (r.statusCode() == 200 && !j.path("library_id").asText("").isEmpty()) {
+                    Made m = new Made(j.path("library_id").asText(), j.path("folder").asText(), n.id());
+                    // what the node made is what the service asked, by its answer and by the store: else undone, never written down
+                    if (j.path("encrypted").asBoolean(false) != encrypted || encrypted && store.libraryKey(m.id()) == null) {
+                        store.aside(m.folder(), m.id(), "removed", System.currentTimeMillis(), n.id());   // its folder removed at that node's next sweep
+                        if (store.libraryKey(m.id()) != null) LibraryKeys.destroy(store, m.id());
+                        throw new IOException("The library \"" + title + "\" was not made: the machine " + n.id() + " made it " + (encrypted ? "plain" : "encrypted") + ", where this service " + (encrypted ? "encrypts" : "does not encrypt") + " the libraries it makes; update it to this version. What it made is removed at its next sweep.");
+                    }
+                    return m;
+                }
                 last = new IOException(j.path("error").path("message").asText("The node " + n.id() + " answered " + r.statusCode() + "."));
             } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("interrupted"); }
             catch (IOException e) { last = e; }
@@ -314,16 +341,17 @@ public final class Nodes implements LibraryRunner, Scheduler.Libraries {
         Map<String, Integer> kept = new HashMap<>();
         for (AccountStore.Library l : store.libraries()) if (l.active()) kept.merge(store.libraryHome(l.id()), 1, Integer::sum);
         AccountStore.NodeRow n = live.stream().min(Comparator.comparingInt((AccountStore.NodeRow r) -> kept.getOrDefault(r.id(), 0)).thenComparing(AccountStore.NodeRow::id)).orElseThrow();
-        Path archive = given, packed = null;
-        if (Files.isDirectory(given)) {   // a library of this machine's own: packed as its archive, the folder left as it was
-            Path real = given.toRealPath();
+        Path archive = given, packed = null, asItLies = Layer.asItLies(given);   // looked at as it lies: a folder or an archive handed over
+        if (Files.isDirectory(asItLies)) {   // a library of this machine's own: packed as its archive, the folder left as it was
+            if (RootRecord.in(asItLies)) throw new IOException(AccountsCli.ON_NODES_ENCRYPTED.replace("{0}", given.toAbsolutePath().normalize().toString()));   // never sent as clear bytes
+            Path real = asItLies.toRealPath();
             LibraryStore source = new LibraryStore(real);
             if (!Files.isRegularFile(source.libraryFile())) throw new IOException("There is no library at " + real + ": a library's folder has catalog/library.md.");
             LibraryStore.Identity id = source.identity();
             packed = Files.createTempFile("rz-take-", LibraryArchive.SUFFIX);
             try (OutputStream o = Files.newOutputStream(packed)) { LibraryArchive.write(o, real, null, id.id(), id.name(), id.name(), System.currentTimeMillis(), ""); }
             archive = packed;
-        } else if (!Files.isRegularFile(given)) throw new IOException("There is no file or folder at " + given + ".");
+        } else if (!Files.isRegularFile(asItLies)) throw new IOException("There is no file or folder at " + given + ".");
         AccountStore.Signing k = store.signing();
         String statement = Statement.sign(k.key(), k.kid(), Statement.Claims.now(AccountService.issuer(""), n.id(), "service", "the account service", Statement.READ, Statement.SERVICE));
         try {

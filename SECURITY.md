@@ -27,6 +27,15 @@ gh attestation verify researchzosho-X.Y.Z.tar.gz --repo Wyrdsekai/researchzosho 
 Without `--predicate-type` the command looks for build provenance. This project does not produce
 that. The command then prints its failure only to a terminal. Always pass the flag.
 
+## A library encrypted on its disk
+
+A library can be kept encrypted on its disk. It is for a copy of the library's folder that leaves your hands without its keys: a
+disk you carry, a copy elsewhere, the folder synced on its own. It is not for a backup or a sync of your whole home folder, which
+holds the keys in `~/.researchzosho/keys` beside the library; not for a program that runs as you while the library is in use; and,
+under an account service, not against whoever runs it, who holds the master key. The settings file with the keys of paid services
+stays unencrypted, and so does the space the plain files took on the disk. Without its keys the library cannot be read again.
+[ENCRYPTION.md](docs/ENCRYPTION.md) says what is encrypted, what stays visible or plain, what it notices, and how to turn it on.
+
 ## What leaves your machine
 
 Your library is a folder on your disk. Nothing is sent anywhere to be stored. This section says what the program, and the
@@ -151,6 +160,7 @@ These are the hosts the library's own process connected to in the two sessions m
 | `doi.org` | a DOI resolved to its publisher's page |
 | `en.wikipedia.org` | the built-in fallback search, or a page a run opened |
 | `api.github.com`, `raw.githubusercontent.com` | the program's own documentation, fetched once per version; with updates on, the newest release's number |
+| `researchzosho.org` | from 0.8.8, the newest release's number, asked first: once a day, and at each `researchzosho update` (GitHub when it does not answer, and once a week); on three occasions, at most once a day, with the install's random id ([PRIVACY.md](docs/PRIVACY.md)) |
 | `nsfw.oisd.nl` | the public list of adult-content sites the page check uses, fetched at most once a day |
 | the sites of the pages a run opened | 27 hosts in the two sessions, each named by a search result |
 
@@ -386,6 +396,18 @@ such a place, while `avoid_by_owner` is on: Moonshot's `api.moonshot.ai`, where 
 is run by Moonshot AI PTE. LTD. in Singapore, and the company gives its address in Beijing (both on its own pages, read
 2026-11-25).
 
+### Amazon Bedrock under an account service
+
+On a service with several accounts, a library's calls to Amazon Bedrock are signed by its node with the service's own AWS
+identity ([BEDROCK.md](docs/BEDROCK.md#for-a-service-with-accounts)). A library holds no AWS credentials. No AWS variable reaches a
+library's process, and a library under a service reads no AWS identity, whatever its settings say. A library's web gate refuses
+the addresses where a container service and a cloud machine hand out credentials. The node signs only a call the program makes: Converse
+for a model one of the service's chat entries names, or InvokeModel for the embedding model its settings name, in a region its
+settings name, and made only of what the program itself writes (no document read from S3, no guardrail, no service tier, no fields
+of a model's own). It sends it only to AWS's address for that region or to the service's `bedrock.endpoint`. Nothing a library sends changes where a signed call goes. The
+credentials are kept in the node's memory and are not written to a file or a log. AWS's refusals go to the service's log, and a
+library gets only the service's own sentence.
+
 ### The library's own keys
 
 The settings file holds your API keys, and what the library keeps can be quoted into a hosted model's prompt. Two rules keep
@@ -452,6 +474,74 @@ an assistant"). What its sign-in can and cannot do:
   address's limit on new apps.
 
 Not covered: what the assistant does with the library's answers once it has them, and the assistant's own security.
+
+### An operator key
+
+An operator key lets a program make and run accounts on a service with several accounts ([ACCOUNTS.md](docs/ACCOUNTS.md), "Running
+accounts from a program"). At a library's own address it is refused, and it cannot see or touch the accounts that run the service.
+But it can take out, whole, any library an ordinary account keeps, with its reports, and it can make a key that opens such a
+library. So a leaked operator key is as good as reading every ordinary account's library; it can also make accounts, suspend or
+remove them with their libraries, and change their caps. If one leaks, revoke it at once (`researchzosho accounts operator-key
+revoke <id>`) and read what it did in the audit log, where every change it made carries its label. Revoking it does not revoke the
+account keys it made: find them in the audit log's `key_made` entries under its label and revoke each (with another operator key,
+or on the person's account page), or suspend those accounts. A mail address it gives an account is taken as the operator's own
+word, as one typed at the command line is: someone who signs in through the identity provider with that address lands in that
+account. Keep the key out of code and logs, and send it only over https.
+
+### What the logs keep of what people ask
+
+The setting `log_words` says whether the logs keep a person's words: the words of a question, a report's title, the address of a
+page. `keep` is how the program always wrote its logs. `none` keeps none of them. Unset, it is `keep` in a library of your own,
+whose logs only you read, and `none` in every library under an account service, whose logs are read by whoever runs the service
+([ACCOUNTS.md](docs/ACCOUNTS.md)). In a library of your own that is encrypted, the program's own log, a plain file in the settings
+folder, keeps none of them unless the setting says `keep`; the logs inside the library are encrypted with it and keep them.
+
+With `none`:
+
+- The circulation log (`catalog/circulation.log`) keeps the time, what was done, the number of the run or report the line
+  begins with, and, on the lines of the library's tools, who asked. It keeps no question, no words searched for, no title, no file
+  name and no address.
+- The research log (`catalog/crews.log`) keeps the time, the step, how long it took, and the number of the run or report the line
+  begins with. It keeps none of a run's sub-questions, searches, summaries or notes.
+- The program's own log, which is a library's `serve.log` under a service and the service's and its nodes' logs, keeps no address
+  of a page or a file and no host a request was refused for. The debugging output of explanations
+  (`RESEARCHZOSHO_EXPLAIN_DEBUG`) is not written.
+- The spending ledger (`catalog/spend.jsonl`) and the log of what the library sent to the programs that subscribed to its changes
+  (`catalog/webhooks.log`) name a report or a finding by its number (`I-0040`), not by its id, which carries words of its title.
+
+What `none` does not change:
+
+- The library's own records keep the person's words, because they are the person's library: the run's record, its trace, the
+  list of runs, the reports, the catalogue and its search index (`.index`), the open questions, the change feed
+  (`catalog/changes.log`, which `library_changes` reads back and which names reports by their ids), and the library's record of the
+  searches it made (`catalog/searches.jsonl`).
+- Three working records of the library keep whole ids, which carry words of a report's or a finding's title, because the library
+  reads them back by those ids: `catalog/heat.log`, the reports and findings an answer or a search handed to someone, which raises
+  them in later searches; `catalog/report-standing.tsv`, which reports wait for the keeper's eye and why, which the review and the
+  inbox read; and `catalog/inventory.log`, the nightly check of each finding with the model's reason, which the next check and the
+  library's pages read.
+- The account service's store never held them: the audit log, the uses and the spending hold accounts, libraries, kinds of work,
+  models, amounts and the number of a run.
+- A model server's error answer is written to the log as it came, its first 200 characters.
+- What a model server or a search service keeps in its own logs.
+- Lines written before the setting changed.
+
+A key a program sends with a research run (`Idempotency-Key`, `idempotency_key`) is kept with the run and nowhere else; its record
+in `catalog/jobs/keys` is named by a hash and holds the run's number, a time and a hash of the ask's words.
+
+### The uses kept on a service with several accounts
+
+For each use of a library (a research run, a chat turn, a quick answer, a page added), a service with several accounts keeps when
+it began and ended, its kind, the library, the job's number, what it came to and how it ended; and who made it: how
+the caller came (a browser, a key, an app, the service, a caller with no account) and, for a key or an app, its id and its label
+as it was then. It keeps no words of a question, no title and no address. The library's keeper sees every use of it, by whoever
+made it: each of its people's uses, with their name and what each came to. A person let into a library sees their own uses of it.
+An operator key sees the same list as the account's person, so it too sees each member's uses of a library that account keeps; one
+of those people who runs the service is shown to it with no id and no name.
+The uses are kept as long as the audit log keeps its entries (`accounts_audit_days`, 400 days unless set); a removed account's uses
+lose the labels of its keys and apps. With `accounts_notices` set, the service tells a program of its operator's when each use has
+ended: the account's id and ref, the library's id, the kind, the job's number, how and when it ended and what it came to, signed
+with the service's key. That program then holds those records, and is the operator's to keep safe.
 
 ### The places your library avoids
 

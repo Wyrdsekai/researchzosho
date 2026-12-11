@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -43,7 +44,7 @@ public final class Vault {
     public static Path dir(LibraryStore store) {
         String v = Config.get("RESEARCHZOSHO_VAULT");
         if (v != null && !v.isBlank()) return Path.of(v);
-        Path root = store.root().toAbsolutePath().normalize();
+        Path root = Layer.besideRoot(store.root()).toAbsolutePath().normalize();   // beside the library, not in it: a plain folder, as a set one is
         return root.resolveSibling(root.getFileName() + "-vault");
     }
 
@@ -67,7 +68,7 @@ public final class Vault {
     }
 
     /** Whether the person has asked for a vault at all: the folder exists. A vault is never created unasked. */
-    public static boolean exists(LibraryStore store) { return Files.exists(manifest(dir(store))); }
+    public static boolean exists(LibraryStore store) { return !Layer.encrypted(store.root()) && Files.exists(manifest(dir(store))); }
 
     /** Refresh when the library changed since {@code seen}; returns the new mark, or {@code seen} when nothing was to do. */
     public static long followUp(LibraryStore store, long seen) {
@@ -78,7 +79,11 @@ public final class Vault {
         return now;
     }
 
+    /** What an encrypted library says of a vault (owner's decision 4, stage 3): none, since a vault is a clear copy. */
+    static final String ENCRYPTED = "This library is encrypted, so it keeps no clear copy of itself in a vault: the vault is off for it.";
+
     public static String refresh(LibraryStore store) throws IOException {
+        if (Layer.encrypted(store.root())) return "no vault: " + ENCRYPTED;
         Path v = dir(store);
         if (!Files.exists(manifest(v))) return "no vault (researchzosho vault makes one)";
         Outcome o = generate(store, v);
@@ -86,6 +91,7 @@ public final class Vault {
     }
 
     public static Outcome generate(LibraryStore store, Path vault) throws IOException {
+        if (Layer.encrypted(store.root())) throw new IOException(ENCRYPTED);   // nothing of it is written in the clear beside it
         Files.createDirectories(vault);
         Map<String, String> ours = new LinkedHashMap<>();   // relative path → sha256 of what we wrote
         Map<String, String> before = readManifest(vault);
@@ -119,6 +125,27 @@ public final class Vault {
         for (Map.Entry<String, String> e : ours.entrySet()) m.append(e.getKey()).append('\t').append(e.getValue()).append('\n');
         Files.writeString(manifest(vault), m.toString(), StandardCharsets.UTF_8);
         return new Outcome(vault, written, unchanged, removed);
+    }
+
+    /**
+     * The vault's files the library wrote and nobody changed since, removed, with the manifest (an encrypted library keeps no vault: the
+     * owner's decision, carried out once the library is encrypted). Notes of a person's own, and notes they changed, are left; the folder
+     * goes when nothing is left in it. How many files were removed.
+     */
+    static int removeOwn(Path vault) throws IOException {
+        if (!Files.exists(manifest(vault))) return 0;
+        int removed = 0;
+        for (Map.Entry<String, String> e : readManifest(vault).entrySet()) {
+            Path p = vault.resolve(e.getKey());
+            if (Files.isRegularFile(p) && !changedSince(p, e.getValue())) { Files.delete(p); removed++; }
+        }
+        Files.deleteIfExists(manifest(vault));
+        try (var s = Files.walk(vault)) {   // the folders left empty, deepest first
+            for (Path d : s.filter(Files::isDirectory).sorted((a, b) -> b.getNameCount() - a.getNameCount()).toList()) {
+                try (var in = Files.list(d)) { if (in.findAny().isEmpty()) Files.delete(d); }
+            }
+        }
+        return removed;
     }
 
     /** Whether the note at {@code p} is no longer what the library wrote there, {@code was} being the sum the manifest keeps of that: a person changed it. A note that cannot be read is left alone as one of theirs. */

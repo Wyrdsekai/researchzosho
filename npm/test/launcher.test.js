@@ -52,7 +52,7 @@ const PATH_KEY = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH'
  * plus the system directories; on Windows the process's PATH minus any entry that names the program.
  */
 function bareEnv(home) {
-  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  const env = { ...process.env, HOME: home, USERPROFILE: home, DO_NOT_TRACK: '1' };   // a test install is never counted (0.8.8)
   delete env[`${ENV}_PREFIX`]; delete env[`${ENV}_DOWNLOAD_BASE`];
   env[`${ENV}_LIBRARY`] = path.join(home, 'library');
   env[`${ENV}_CONFIG`] = path.join(home, 'config');
@@ -126,6 +126,7 @@ test('a release is fetched, checked against SHA256SUMS, unpacked once, and speak
     let r = await runLauncher(env, lines);
     assert.strictEqual(r.status, 0, r.stderr);
     assert.match(r.stderr, /checksum verified/);
+    assert.match(r.stderr, /ResearchZosho checks researchzosho\.org for a newer version once a day[^]*turn the count off: researchzosho settings set install_count off \(or set DO_NOT_TRACK=1\)\.\nWhat is kept, and for how long: https:\/\/researchzosho\.org\/privacy\.html/, 'the notice, when it installs');
     assert.match(r.stderr, new RegExp(`installed .*${TOOL}-${RELEASE.replace(/\./g, '\\.')}`));
     const replies = r.stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
     const tools = replies.find((m) => m.id === 2);

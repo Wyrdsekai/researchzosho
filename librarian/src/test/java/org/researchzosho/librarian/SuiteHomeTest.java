@@ -35,7 +35,7 @@ class SuiteHomeTest {
 
     /** The variables the librarian's test task sets itself (build.gradle.kts). */
     static final Set<String> PINNED = Set.of("RESEARCHZOSHO_CTX", "RESEARCHZOSHO_EMBED", "RESEARCHZOSHO_RERANK", "RESEARCHZOSHO_ENRICH", "RESEARCHZOSHO_DRIVE_DEFAULT",
-            "RESEARCHZOSHO_FALLBACK_SEARCH_DEFAULT", "RESEARCHZOSHO_HOME");
+            "RESEARCHZOSHO_FALLBACK_SEARCH_DEFAULT", "RESEARCHZOSHO_HOME", "RESEARCHZOSHO_AWS_CLI");
 
     /**
      * Nothing of the shell's own settings reaches a test. The program reads every RESEARCHZOSHO_ and CODEZAIKU_ variable before any

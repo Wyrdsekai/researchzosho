@@ -1,9 +1,9 @@
 package org.researchzosho.librarian;
 
+import org.apache.lucene.store.Directory;
 import org.apache.lucene.analysis.cjk.CJKAnalyzer;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
-import org.apache.lucene.store.FSDirectory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -37,7 +37,7 @@ class IndexLockTest {
                 Finding.Confidence.high, "person", Instant.now().toString(), "2026-09-03", Finding.Volatility.stable, "",
                 List.of(new Finding.Source("https://a.org", "n/a", "s")), List.of(), null, "x\n");
         // hold the lock as "another process" would, release it after 2.5s
-        var dir = FSDirectory.open(store.luceneDir());
+        var dir = LibrarianIndex.openDir(store.luceneDir());
         IndexWriter holder = new IndexWriter(dir, new IndexWriterConfig(new CJKAnalyzer()));
         Thread releaser = new Thread(() -> { try { Thread.sleep(2500); holder.close(); } catch (Exception ignored) { } });
         releaser.start();

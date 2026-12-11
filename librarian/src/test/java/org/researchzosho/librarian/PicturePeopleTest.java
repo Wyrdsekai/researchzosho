@@ -40,6 +40,9 @@ class PicturePeopleTest {
         Images.FETCHER = url -> url.endsWith(".svg") ? new Images.Fetched("<svg/>".getBytes(StandardCharsets.UTF_8), "image/svg+xml") : new Images.Fetched(ImagesTest.square(url), "image/png");
         Images.CHECK = (e, got) -> new ContentJudge.Reading(ContentJudge.Verdict.NO, 0.0, "test");
         ImagesTest.seeingDefault();
+        // the requests counted below include the probe of whether the model takes two pictures, which a process makes once an entry: an
+        // earlier class in the same test process that probed the same entry would leave it made (2026-12-09: 3 requests where 4 were counted)
+        Vision.TWO.clear(); Vision.TWO_IMAGES = null;
     }
     @AfterEach void restore() { System.setProperty("user.home", home); Config.invalidate(); Images.ENGINES = engines; Images.FETCHER = fetcher; Vision.DRIVES = drives; Images.CHECK = check; }
 

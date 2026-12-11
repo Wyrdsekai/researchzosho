@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -109,7 +110,7 @@ final class CareerPlacing {
         try (Stream<Path> fs = Files.list(dir)) {
             for (Path f : fs.filter(p -> p.getFileName().toString().startsWith("near3-")).toList()) {
                 try {
-                    JsonNode j = M.readTree(f.toFile());
+                    JsonNode j = JsonFiles.read(M, f);
                     String c = countryAt(j.path("where").asText(""));
                     if (c.isEmpty() || CareerCut.unsettled(j)) continue;
                     out.putIfAbsent(j.path("city").asText("").toLowerCase(Locale.ROOT), c);
@@ -137,7 +138,7 @@ final class CareerPlacing {
         if (!Files.isRegularFile(f)) return null;
         try {
             List<Candidate> cs = new ArrayList<>();
-            for (JsonNode c : M.readTree(f.toFile()).path("candidates")) cs.add(new Candidate(c.path("item").asText(""), c.path("label").asText(""), c.path("people").asDouble(0), c.path("within").asText("")));
+            for (JsonNode c : JsonFiles.read(M, f).path("candidates")) cs.add(new Candidate(c.path("item").asText(""), c.path("label").asText(""), c.path("people").asDouble(0), c.path("within").asText("")));
             return new Kept(cs);
         } catch (IOException | RuntimeException e) { return null; }
     }
@@ -152,7 +153,7 @@ final class CareerPlacing {
             ObjectNode o = M.createObjectNode().put("town", town).put("at", LocalDate.now().toString());
             ArrayNode a = o.putArray("candidates");
             for (Candidate c : cs) a.addObject().put("item", c.item()).put("label", c.label()).put("people", c.people()).put("within", c.within());
-            M.writerWithDefaultPrettyPrinter().writeValue(file(store, town).toFile(), o);
+            JsonFiles.write(M.writerWithDefaultPrettyPrinter(), file(store, town), o);
         } catch (IOException kept) { /* used now, asked again later */ }
         return new Kept(cs);
     }

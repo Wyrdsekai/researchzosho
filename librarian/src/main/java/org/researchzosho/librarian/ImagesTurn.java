@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -79,9 +80,9 @@ final class ImagesTurn {
     }
 
     /** Whether a picture is attached to this turn: a file there, a picture by its name or by its first bytes. */
-    static boolean pictureAttached(Librarian.Session session) {
+    static boolean pictureAttached(LibraryStore store, Librarian.Session session) {
         if (session == null || session.att == null || !session.att.hasNonNull("path")) return false;
-        Path p = Path.of(session.att.get("path").asText());
+        Path p = Layer.kept(store.root(), session.att.get("path").asText());
         if (!Files.isRegularFile(p)) return false;
         if (Images.contentType(session.att.path("name").asText(p.getFileName().toString())).startsWith("image/")) return true;
         try (InputStream in = Files.newInputStream(p)) { return Images.extension("", in.readNBytes(16)) != null; }
@@ -123,11 +124,11 @@ final class ImagesTurn {
         if (m != null && m.get("what") != null) return found(store, session, m.get("what").strip(), count(m.get("n")));
         // "what is this?" describes the picture attached; with none attached, a form that names no picture is about what the conversation
         // shows (a report, a page), and the model's; "describe this picture" with none is told to attach one, as before
-        if (describes(w)) return pictureAttached(session) || namesAPicture(w) ? described(store, session) : null;
+        if (describes(w)) return pictureAttached(store, session) || namesAPicture(w) ? described(store, session) : null;
         Map<String, String> s = same(w);
         // "show me more like this", "find places like this": likewise with no picture attached and none found in this conversation, a form
         // that names no picture is about what the conversation shows, and the model's; "find more pictures of this person" keeps "Attach …"
-        if ((s != null || ChatWords.ask("pictures.like", w, places()) != null) && !pictureAttached(session) && !namesAPicture(w) && (session == null || session.imagesFound().isEmpty())) return null;
+        if ((s != null || ChatWords.ask("pictures.like", w, places()) != null) && !pictureAttached(store, session) && !namesAPicture(w) && (session == null || session.imagesFound().isEmpty())) return null;
         if (s != null) return liked(store, session, patron, Images.SAME, s.get("what") == null ? "thing" : kind(s.get("what")), s.get("more") == null ? "" : s.get("more").strip(), count(s.get("n")));
         Map<String, String> c = ChatWords.ask("pictures.like", w, places());
         if (c != null) return c.get("x") != null ? liked(store, session, patron, Images.CONCEPT, "look and style, showing " + c.get("x").strip(), c.get("x").strip(), Images.DEFAULT_COUNT)
@@ -253,7 +254,7 @@ final class ImagesTurn {
     static String liked(LibraryStore store, Librarian.Session session, Patrons.Patron patron, String mode, String what, String words, int count) throws IOException {
         Chrome c = Chrome.now();
         if (session == null || session.att == null || !session.att.hasNonNull("path")) return c.t(ATTACH);
-        Path p = Path.of(session.att.get("path").asText());
+        Path p = Layer.kept(store.root(), session.att.get("path").asText());
         if (!Files.isRegularFile(p)) return c.t(GONE);
         byte[] bytes = Files.readAllBytes(p);
         String name = session.att.path("name").asText(p.getFileName().toString());
@@ -301,7 +302,7 @@ final class ImagesTurn {
     static String described(LibraryStore store, Librarian.Session session) throws IOException {
         Chrome c = Chrome.now();
         if (session == null || session.att == null || !session.att.hasNonNull("path")) return c.t(ATTACH);
-        Path p = Path.of(session.att.get("path").asText());
+        Path p = Layer.kept(store.root(), session.att.get("path").asText());
         if (!Files.isRegularFile(p)) return c.t(GONE);
         byte[] bytes = Files.readAllBytes(p);
         String name = session.att.path("name").asText(p.getFileName().toString());

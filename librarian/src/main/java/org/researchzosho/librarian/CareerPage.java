@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -263,7 +264,7 @@ public final class CareerPage {
         for (Path p : files) {
             if (shown++ >= 20) { b.append("<tr><td colspan=\"7\" class=\"k\">").append(t("and {0} earlier", files.size() - 20)).append("</td></tr>"); break; }
             JsonNode j;
-            try { j = M.readTree(p.toFile()); } catch (IOException e) { continue; }
+            try { j = JsonFiles.read(M, p); } catch (IOException e) { continue; }
             int looked = 0, readable = 0, research = 0;
             List<String> names = new ArrayList<>();
             for (JsonNode x : j.path("companies")) {

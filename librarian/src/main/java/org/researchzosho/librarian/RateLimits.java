@@ -53,7 +53,9 @@ final class RateLimits {
         /** Free calls from every address together. */
         FREE_TOTAL("free_total", true, "200 per day"),
         /** Apps registered by request from one address (2026-12-05, AppSignIn): counted when one is kept, never by {@link #take}. */
-        REGISTER("register", true, "30 per hour");
+        REGISTER("register", true, "30 per hour"),
+        /** The requests of one operator key (2026-12-09, OperatorApi): by the key, never by its address, from which it acts for many accounts. */
+        OPERATOR("operator", false, "600 per minute, burst 60");
 
         final String word, standard;
         final boolean stored;
@@ -118,6 +120,7 @@ final class RateLimits {
             case API, PAGES -> Pages.t("Too many requests from this account. Try again in {0}.", in);
             case FREE, FREE_TOTAL -> Pages.t("Too many requests from this address. Try again in {0}.", in);   // never asked: a free call is told FreeCalls' sentences
             case REGISTER -> Pages.t("Too many new apps from this address. Try again in {0}.", in);   // registered by asking, or a description fetched (2026-12-05)
+            case OPERATOR -> Pages.t("Too many requests with this operator key. Try again in {0}.", in);
         };
     }
 
@@ -137,10 +140,11 @@ final class RateLimits {
 
     // ---- the keys ----
 
-    /** A key's kinds: an address's, an account's. */
-    static final String ADDRESSED = "addr|", ACCOUNT = "acct|";
+    /** A key's kinds: an address's, an account's, an operator key's. */
+    static final String ADDRESSED = "addr|", ACCOUNT = "acct|", OPERATOR_KEY = "opkey|";
 
     static String ofAccount(String id) { return ACCOUNT + id; }
+    static String ofOperatorKey(String id) { return OPERATOR_KEY + id; }
     static String ofAddress(HttpExchange x) { return ADDRESSED + address(x); }
 
     /**

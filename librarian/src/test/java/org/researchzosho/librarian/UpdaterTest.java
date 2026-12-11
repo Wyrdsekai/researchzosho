@@ -2,6 +2,11 @@ package org.researchzosho.librarian;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
+import org.researchzosho.files.Layer;
+import org.researchzosho.files.RootRecord;
+import org.researchzosho.files.LibraryKey;
+import org.researchzosho.Config;
+import org.researchzosho.files.Keys;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -147,8 +152,49 @@ class UpdaterTest {
         } finally { s.stop(0); }
     }
 
+    /**
+     * The way back to a version older than the first that reads an encrypted library (stage 4b) is refused while a library here is
+     * encrypted, with the sentence that says to turn encryption off first; nothing changes. With none encrypted it goes back as ever.
+     */
+    @Test @DisabledOnOs(OS.WINDOWS)
+    void backToAVersionThatCannotReadAnEncryptedLibraryIsRefusedWhileOneIsHere(@TempDir Path tmp) throws Exception {
+        String realHome = System.getProperty("user.home");
+        System.setProperty("user.home", tmp.resolve("home").toString());
+        Config.invalidate();
+        UseLock.forget();
+        try {
+            Path root = tmp.resolve("share").resolve("researchzosho"); fakeRoot(root, "0.1.1");
+            Path release = release(tmp);
+            HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            try { update(Service.Os.linux, root, "0.1.1", "0.1.2", serve(release, s), tmp, null); } finally { s.stop(0); }
+            Updater.Layout l = new Updater.Layout(root, Service.Os.linux);
+            assertEquals("0.1.2", l.current());
+            assertFalse(Updater.encryptedHere(), "a plain library");
+            // the person's library encrypted (its record, as the conversion leaves it)
+            LibraryStore lib = LibraryStore.open();
+            Path folder = PersonEncryption.folder(lib);
+            Keys.record(folder, new LibraryKey(Keys.newKeyBytes()), RootRecord.PERSON, "lib_00000000000000bb", Layer.LIBRARY);
+            assertTrue(Updater.encryptedHere());
+            Updater.Outcome refused = Updater.backLocked(Service.Os.linux, root, false, places(tmp), quiet(), cmd -> { });
+            assertEquals(Updater.Result.FAILED, refused.result(), refused.toString());
+            assertTrue(refused.toString().contains("Going back to 0.1.1 was refused: that version cannot read an encrypted library, and a library here is encrypted or being converted. Turn encryption off first (researchzosho settings set encryption off), then go back."), refused.toString());
+            assertEquals("0.1.2", l.current(), "nothing changed");
+            Files.delete(folder.resolve(RootRecord.NAME));
+            assertFalse(Updater.encryptedHere());
+            // a library this install encrypted at another place (another RESEARCHZOSHO_LIBRARY, an agent host's): the settings folder keeps its folder
+            Path elsewhere = Files.createDirectories(tmp.resolve("elsewhere").resolve("library"));
+            Keys.record(elsewhere, new LibraryKey(Keys.newKeyBytes()), RootRecord.PERSON, "lib_00000000000000cc", Layer.LIBRARY);
+            PersonEncryption.remember(elsewhere, true);
+            assertTrue(Updater.encryptedHere(), "every library this install encrypted, wherever its folder is");
+            assertEquals(Updater.Result.FAILED, Updater.backLocked(Service.Os.linux, root, false, places(tmp), quiet(), cmd -> { }).result());
+            PersonEncryption.remember(elsewhere, false);   // opened again: taken off the list
+            assertTrue(Updater.backLocked(Service.Os.linux, root, false, places(tmp), quiet(), cmd -> { }).updated(), "with none encrypted: back as ever");
+        } finally { UseLock.forget(); System.setProperty("user.home", realHome); Config.invalidate(); }
+    }
+
     @Test @DisabledOnOs(OS.WINDOWS)
     void backRunsTheVersionBeforeAndTheAutoUpdateDoesNotTakeTheOtherAgain(@TempDir Path tmp) throws Exception {
+        try (AutoCloseable own = ownHome(tmp)) {
         Path root = tmp.resolve("share").resolve("researchzosho"); fakeRoot(root, "0.1.1");
         Path release = release(tmp);
         Updater.Layout l = new Updater.Layout(root, Service.Os.linux);
@@ -173,6 +219,19 @@ class UpdaterTest {
         assertTrue(again.updated(), again.toString());
         assertTrue(out.toString().contains("0.1.2 is kept from before; nothing to download"), out.toString());
         assertEquals("0.1.2", l.current());
+        }
+    }
+
+    /**
+     * A home of the test's own until it is closed: the way back looks at what is encrypted in the home, and the suite's shared one may hold
+     * a part another test left (in the encrypted run every part made there is encrypted, and the way back is then rightly refused).
+     */
+    static AutoCloseable ownHome(Path tmp) {
+        String real = System.getProperty("user.home");
+        System.setProperty("user.home", tmp.resolve("home").toString());
+        Config.invalidate();
+        UseLock.forget();
+        return () -> { UseLock.forget(); System.setProperty("user.home", real); Config.invalidate(); };
     }
 
     @Test @DisabledOnOs(OS.WINDOWS)
@@ -297,7 +356,7 @@ class UpdaterTest {
     @Test
     void aNightThatDoesNothingSaysWhy() {
         assertEquals("this is not an installed release, so nothing is installed", Updater.whyNot(false, "0.6.9", "0.6.8-dev", null));
-        assertEquals("the latest release could not be read from GitHub; the next try is tomorrow night", Updater.whyNot(true, null, "0.6.8", null));
+        assertEquals("the latest release could not be read from researchzosho.org or GitHub; the next try is tomorrow night", Updater.whyNot(true, null, "0.6.8", null));
         assertEquals("up to date (0.6.8)", Updater.whyNot(true, "0.6.8", "0.6.8", null));
         assertEquals("up to date (0.6.8)", Updater.whyNot(true, "0.6.7", "0.6.8", null));
         assertEquals("", Updater.whyNot(true, "0.6.9", "0.6.8", null), "a newer release: install it, whether or not a job runs");
@@ -420,11 +479,13 @@ class UpdaterTest {
 
     @Test
     void onWindowsBackRewritesTheFile(@TempDir Path tmp) throws Exception {
+        try (AutoCloseable own = ownHome(tmp)) {
         Path root = tmp.resolve("Programs").resolve("researchzosho"); windowsVersioned(root, "0.1.2");
         fakeRoot(root.resolve("versions").resolve("0.1.1"), "0.1.1");
         Updater.Outcome o = Updater.backLocked(Service.Os.windows, root, true, places(tmp), quiet(), cmd -> fail("no server runs: no helper"));
         assertTrue(o.updated() && o.to().equals("0.1.1"), o.toString());
         assertEquals("0.1.1\r\n", Files.readString(root.resolve("current.txt")));
         assertEquals("0.1.2", Updater.held());
+        }
     }
 }

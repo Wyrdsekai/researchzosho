@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -160,7 +161,7 @@ class ServiceJavaFallbackTest {
 
     static Path exe(Path p, String text) throws Exception {
         Files.writeString(p, text, StandardCharsets.UTF_8);
-        assertTrue(p.toFile().setExecutable(true));
+        assertTrue(Layer.asItLies(p).toFile().setExecutable(true));
         return p;
     }
 

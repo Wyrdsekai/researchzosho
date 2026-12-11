@@ -47,7 +47,8 @@ The setup writes a folder (`--folder` names it) with:
   forwarded address is believed. The caps and the rate limits hold at their defaults, which are those of a service open to the public. Change a setting
   with `docker compose exec service researchzosho settings set <name> <value>`.
 - `data/`: the accounts' libraries, the file of the key that seals the persons' own keys (`data/keys`), and the libraries' sockets.
-  The service sees it at the same path as the server, because Docker is handed these paths for each library's container.
+  The service sees it at the same path as the server, because Docker is handed these paths for each library's container. The
+  master key of encrypted libraries, once you make it, is `data/home/accounts-master.key` ([ENCRYPTION.md](ENCRYPTION.md)).
 
 **Docker's socket.** The service manages its libraries' containers through Docker. Docker's own socket is root on the server, and
 only a proxy (`tecnativa/docker-socket-proxy`) holds it. The proxy lets through the calls on containers and images and refuses the
@@ -102,6 +103,10 @@ researchzosho accounts library "Ann Example" "Harbour history"      # another li
 researchzosho accounts member ann-example "Ben Example" read        # or write, or remove
 researchzosho accounts key "Ann Example" --write "her agent"        # a key, shown once
 ```
+
+When the service encrypts libraries, or keeps one that is encrypted, `accounts` ends each library's line with its state:
+`encrypted`, `not encrypted`, or what comes next for it, such as `not encrypted yet: encrypted once nobody has used it for ten
+minutes` or `being encrypted: 12 of 480 files` ([Encrypted libraries](#encrypted-libraries)).
 
 `accounts add` makes the account and its library and prints a join link. The link works once, for seven days. The person opens
 it and chooses a password; from then on they sign in with their name and that password.
@@ -158,7 +163,7 @@ without its keeper's word; whoever runs the service can hand one over with `acco
 
 **What a removed account leaves behind.** On its day, the account's libraries are removed, with their copies and anything set
 aside for them. Its name, sign-in name, mail address, password, sessions, program keys, own keys, join links, sign-ins through an
-identity provider, sign-in attempts, the counts that held its rate limits and its caps are deleted, and its place in other
+identity provider, sign-in attempts, the counts that held its rate limits, its caps and the ref a program gave it are deleted, and its place in other
 people's libraries ends. What stays is only what
 the service's bills need:
 
@@ -169,22 +174,43 @@ the service's bills need:
 - its entries in the audit log, with the act, the day and the id, and nothing else: the address and any detail are cleared at
   removal. They go when the log removes its old entries, 400 days after each was written (`accounts_audit_days`).
 
-With a spending plug-in, what is waiting in the outbox for it keeps the account's id and loses its name; what the plug-in was
-told before is the plug-in's.
+With a spending plug-in, what is waiting in the outbox for it keeps the account's id, and its ref when a program gave it one, and
+loses its name; what the plug-in was told before is the plug-in's.
 
 ## The audit log
 
 The service writes down, one entry an act: sign-ins and failed sign-ins (with the address they came from; a name that is nobody's
 is not written down), signing out everywhere, program keys made and revoked, own keys set and taken away, passwords changed,
 people let into a library, changed and taken out, caps changed, accounts made, suspended, let back, deleted, kept and removed, and
-libraries made, moved, taken in, released, deleted, restored, handed over and packed to take home, and limits an account reached (below), at most once a
-minute for each account. Each entry says when, who did it (an account, the
-command line, or the service itself), how (a browser, a key, the command line), to which account and library, and from which
-address. Nothing changes an entry once written, except clearing a removed account's addresses and details.
+libraries made, moved, taken in, released, deleted, restored, handed over and packed to take home, operator keys made and
+revoked, and limits an account reached (below), at most once a minute for each account. Each entry says when, who did it (an
+account, the command line, the service itself, or a program by its operator key's label), how (a browser, a key, the command line,
+an operator key), to which account and library, and from which address. Nothing changes an entry once written, except clearing a removed account's addresses and details.
 
 Whoever runs the service reads it whole with `researchzosho accounts audit` (one account's with its name; `--days` for how far
 back). A person sees what was done with their own account in the last 90 days under "Recent activity" on their account page.
 Entries are kept 400 days (`accounts_audit_days`).
+
+## What the logs keep of what people ask
+
+The logs of a service keep nothing of what people ask: not the words of a question, not a report's title, not the address of a
+page. Where a line is written about such a thing, it keeps the number of the run or report and, for the library's tools, who
+asked. This holds for each library's circulation log, research log and log of what it sent to subscribed programs, each library's
+own log (`serve.log` in its folder), the service's and the nodes' logs, and the library's spending ledger. The audit log and the
+store's uses and spending never held any of it. Three working records of each library, which it reads back by a report's id, keep
+whole ids, and an id carries words of the report's title: SECURITY.md names them.
+
+This is the setting `log_words`: unset, it is `none` under a service and `keep` in a library of one's own. Up to 0.8.7 a library
+under a service kept the first words of each question in its circulation log, and the research log quoted a run's sub-questions;
+after the update they keep none of it. Whoever runs the service can keep them as before:
+
+```
+researchzosho settings set log_words keep
+```
+
+It holds for every library under the service, on every machine, and a library's keeper cannot change it. A library's own records
+are not touched: its runs, their records, its reports and its catalogue keep the person's words, because they are the person's
+library. [SECURITY.md](../SECURITY.md) ("What the logs keep of what people ask") says exactly what is and is not kept out.
 
 ## Rate limits
 
@@ -204,6 +230,7 @@ a limit off. The single-person program has none of these.
 | `limit.free` | free calls from one address with no account ([below](#callers-with-no-account)), in any 24 hours | 5 per day |
 | `limit.free_total` | free calls from every address together, in any 24 hours | 200 per day |
 | `limit.register` | new apps from one address: registered by asking, or their descriptions fetched ([below](#signing-in-from-an-assistant)) | 30 per hour |
+| `limit.operator` | requests with one operator key ([below](#running-accounts-from-a-program)), from whatever address | 600 per minute, burst 60 |
 
 A name tried wrongly 10 times in 10 minutes from one address also waits 10 minutes there, whatever `limit.signin` says: wrong
 passwords from somewhere else do not lock its person out.
@@ -212,7 +239,7 @@ The service's own files (`/static/`, the icon), `/healthz`, and what its librari
 **Where the counts are kept.** The first four, the free calls' two and the registrations are counted in the store, one row an act, so every process
 of the service reads the same count. Those rows hold the address or the account's id they count (a free call's, a mark worked out
 from the address with the service's own key, never the address itself), and are removed once they are older than the longest of these
-limits' windows, a day as they are set. The other three are counted
+limits' windows, a day as they are set. The other four are counted
 in each process's memory, each process holding its share: the limit divided among the service's processes seen in the last minute
 (each writes itself down in the store every 20 seconds, and takes itself out when it stops). With a router that spreads requests
 across the processes, the whole limit holds; one that keeps an account on one process gives it that process's share.
@@ -256,6 +283,13 @@ library they keep, its people.
   reports, its jobs' records, its search index and its own settings. ResearchZosho on their own computer opens it with
   `researchzosho take <file>`. A program with a key made for the library gets the same file at `GET /v1/library/archive`. The
   format and what is left out are in [LIBRARY_ARCHIVE.md](LIBRARY_ARCHIVE.md).
+- **See what was done with your libraries.** Under "Recent activity" on the account page, "Uses of your libraries" lists every use
+  of a library you keep, whoever made it, and your own uses of libraries others keep, the latest first, thirty at a time. Each says
+  when it began, what it was (a research run, a chat turn, a quick answer, the library's night…), in which library, the job's
+  number when it was a job, who made it, what it came to, and how it ended. Who made it is you in a browser, one of your
+  keys by its label, an app by its name, the service itself, or one of the library's people by their name. No words of a question
+  are kept there: open the library and find the job by its number to see what it was. Uses from before this list are marked "not
+  recorded" for who made them. See [The uses of a library](#the-uses-of-a-library).
 
 ## Programs
 
@@ -293,6 +327,180 @@ researchzosho access key revoke K-1a2b3c4d
 
 The routes are the library's own ([the protocol](LIBRARY_PROTOCOL.md)). `/v1/access` lists a library's people, lets someone in,
 removes them, and makes and revokes the caller's keys.
+
+A program that starts research runs from a queue that may deliver a job twice, or that asks again after a time-out, sends a key of
+its own with each run: the header `Idempotency-Key` on `POST /v1/research`, or `idempotency_key` over MCP. For seven days a second
+ask with the same key and the same question is the first run, however that run has ended, and starts no second use of the account's
+month. Since 0.8.8 the same key with another question is refused ("This key was used for another ask. Send a new key for a new
+ask."): it starts no run, and the only use it makes is the model's first reading of the question, which every question gets. Before
+0.8.8 it got the first run while that run waited or ran. The key is the caller's own: another account's same key is another key. It
+works through the service as in a library of one's own.
+
+## Running accounts from a program
+
+A program that runs ResearchZosho for other people (a service's sign-up and billing, a company that gives each of its staff a
+library, an application that keeps a library for each of its own users) can do what `researchzosho accounts` does without a person
+at the command line: make an account with its library, give it a key, suspend it, remove it, and take its library out. It does
+this with an operator key.
+
+```
+researchzosho accounts operator-key new "the sign-up program"     # shown once
+researchzosho accounts operator-key list
+researchzosho accounts operator-key revoke O-1a2b3c4d
+```
+
+An operator key begins with `rzop_`. The service keeps only its hash, as it does for every key. Its label is one of a kind,
+because the audit log names the program by it: everything the key changes, and each library it takes out, is written down with
+the label as who and "operator key" as how. What it only reads is not written down.
+
+**What it can do.** It makes accounts, each with a library of its own. On the accounts that do not run the service it reads and
+lists them, makes and revokes their keys, suspends them and lets them back, removes them or keeps them from removal, takes their
+libraries out, reads and sets their caps, and reads their month's use and the uses of their libraries.
+
+**What it cannot do, and what it can reach all the same.** Sent to a library's own address, or to `/mcp`, it is refused: it does
+not use a library itself. It does not see the accounts that run the service, does not act on them, and makes none, and it does not
+change the service's own caps or settings. But it can take out, whole, any library an account it sees keeps, reports and all; and
+it can make a key that opens such a library. So whoever holds it can read every library of every ordinary account. It makes keys
+only for a library the account keeps, never for one the account is only let into.
+
+The key it makes for an account is an ordinary key of that account's, the same as `accounts key` makes. The program keeps it and
+opens that account's library with it, as any program does ([Programs](#programs)). A person can still be let in later, with
+`accounts link` or through the identity provider.
+
+Revoking an operator key does not revoke the keys it made for accounts: they are the accounts' own, and work until they are
+revoked one by one. To find them, look in the audit log (`researchzosho accounts audit`) for `key_made` entries made by the
+operator key's label; each names its account. Revoke each with `DELETE …/keys/<id>` (below), using another operator key, or have
+the person revoke it on their account page. Suspending an account also stops every key of its at once.
+
+Every request sends the operator key as `Authorization: Bearer rzop_…`, with JSON in and out, at the service's own address. In
+the examples `$OP` holds the operator key and `$A` an account's id.
+
+**Make an account.**
+
+```
+curl -X POST https://<your address>/v1/operator/accounts -H "Authorization: Bearer $OP" -H 'Content-Type: application/json' \
+     -d '{"name": "Ann Example", "mail": "ann@mail.example", "ref": "user-1042"}'
+```
+
+The answer is `{"account": {…}, "existed": false}`, with 201. `mail` may be left out. `ref` is a reference of the program's own:
+one line of text, up to 200 characters, one of a kind on the service. `name`, `mail` and `ref` are text, in quotes; anything else is
+refused. Asked again with a ref the service has, the answer is that account as it is, with `"existed": true` and 200, whatever name
+or mail the second request carried. Nothing is made or changed, so a program that asks twice gets one account.
+
+While another request is still making the account with that ref (it has no library yet, and was made less than ten minutes ago),
+the answer is 503 with `Retry-After`: ask again in a moment. An account with that ref that keeps no library because its library was
+handed to one of its people is answered as it is once those ten minutes have passed, with `"existed": true` and no library listed.
+When the account's library cannot be made, the answer is 503 with a plain sentence, and no account is left: the same request, asked
+again, makes it.
+
+The name is the account's sign-in name, and it is one of a kind on the service: a second account with the same name is refused.
+So a program sends a name of its own for each account, or leaves the name out and lets the ref stand for it (the ref must then fit
+a name: at most 120 characters).
+
+An account reads as:
+
+```
+{"id": "a…", "name": "Ann Example", "mail": "ann@mail.example", "ref": "user-1042", "state": "active",
+ "made_at": "2026-12-09T10:00:00Z",
+ "libraries": [{"id": "lib_…", "name": "ann-example", "title": "Ann Example", "level": "keeper", "encryption": "plain"}]}
+```
+
+`state` is `active`, `suspended`, or `deleting`, with `remove_at`, the moment it will be removed. Each library's `encryption` is
+`encrypted` (also while it waits to be opened), `plain`, `pending` (to be encrypted) or `converting`. While a library is being
+encrypted or opened, or when that stopped, it also has `conversion`: `to` (`encrypted` or `plain`), `files_done`, `files`,
+`bytes_done`, `bytes`, `since` (when it began, in milliseconds since 1970), `node` (the machine doing it), and, when it stopped,
+`stopped` with why and `next_try`, when it is tried again (in milliseconds since 1970): within a minute when it had begun, a day
+after it stopped when it had not.
+
+**Read one, or list them.**
+
+```
+curl -H "Authorization: Bearer $OP" https://<your address>/v1/operator/accounts/$A
+curl -H "Authorization: Bearer $OP" 'https://<your address>/v1/operator/accounts?ref=user-1042'
+curl -H "Authorization: Bearer $OP" 'https://<your address>/v1/operator/accounts?limit=50'
+```
+
+A list is one page, in the order the accounts were made: `{"accounts": […], "next_cursor": "…"}`. Send that `cursor` with the next
+request for the next page; `next_cursor` is null on the last. `limit` is 1 to 200, 50 unless sent.
+
+**A key for its library.**
+
+```
+curl -X POST https://<your address>/v1/operator/accounts/$A/keys -H "Authorization: Bearer $OP" -H 'Content-Type: application/json' \
+     -d '{"level": "write", "label": "the app"}'
+curl -H "Authorization: Bearer $OP" https://<your address>/v1/operator/accounts/$A/keys
+curl -X DELETE -H "Authorization: Bearer $OP" https://<your address>/v1/operator/accounts/$A/keys/K-1a2b3c4d
+```
+
+Making one answers `{"secret": "rz_…", "key": {"id", "label", "level", "library", "made_at", "used_day"}}`, with 201. The secret
+is shown this once. `level` is `read` unless it says `write`. `library` names one of the libraries the account keeps, by its id or
+name; without it the key is for the first library it keeps. A library the account is only let into gets no key this way, and an
+account that keeps no library gets none (`forbidden`). The list holds the keys' ids, labels, levels and libraries, never a key
+itself.
+
+**Suspend, let back, remove, keep.**
+
+```
+curl -X POST -H "Authorization: Bearer $OP" https://<your address>/v1/operator/accounts/$A/suspend
+curl -X POST -H "Authorization: Bearer $OP" https://<your address>/v1/operator/accounts/$A/unsuspend
+curl -X POST -H "Authorization: Bearer $OP" https://<your address>/v1/operator/accounts/$A/remove
+curl -X POST -H "Authorization: Bearer $OP" -H 'Content-Type: application/json' -d '{"grace": true}' \
+     https://<your address>/v1/operator/accounts/$A/remove
+curl -X POST -H "Authorization: Bearer $OP" https://<your address>/v1/operator/accounts/$A/keep
+```
+
+These are `accounts suspend`, `unsuspend`, `remove`, `remove --grace` and `keep`, as
+[above](#suspending-and-deleting-an-account). Removed at once, the answer is `{"id": "…", "removed": true}`. With the days of
+grace it is `"removed": false`, the moment in `remove_at`, and the account.
+
+**Take its library out.**
+
+```
+curl -H "Authorization: Bearer $OP" -o library.rzlib.zip https://<your address>/v1/operator/accounts/$A/archive
+```
+
+This is the file its keeper takes home ([LIBRARY_ARCHIVE.md](LIBRARY_ARCHIVE.md)): of the first library the account keeps, or of
+another it keeps with `?library=<its id or name>`. It can be taken while the account is suspended or waiting to be removed, so a
+library can be taken out before it goes.
+
+**Take a library back.**
+
+```
+curl -X POST https://<your address>/v1/operator/accounts/$A/take -H "Authorization: Bearer $OP" -H 'Content-Type: application/json' \
+     -d '{"folder": "<the folder the service set it aside in>"}'
+```
+
+This takes back a library of the account's that this service set aside and still keeps (deleted or released, within its 30 days),
+from the folder the operator's page shows for it, as its "Take it back" does. It takes nothing else: no other folder and no key file. The
+answer is `{"id", "title", "account", "encryption"}`, with 200. Anything else is refused with one sentence, `invalid_args`, whatever
+is at the place named. A library's folder of this machine's own, or an archive, is taken in at the service's machine with
+`researchzosho accounts take`.
+
+**Caps and the month.**
+
+```
+curl -H "Authorization: Bearer $OP" https://<your address>/v1/operator/accounts/$A/caps
+curl -X POST https://<your address>/v1/operator/accounts/$A/caps -H "Authorization: Bearer $OP" -H 'Content-Type: application/json' \
+     -d '{"month_dollars": "5.00", "searches": "off", "fetches": "default"}'
+curl -H "Authorization: Bearer $OP" https://<your address>/v1/operator/accounts/$A/usage
+curl -H "Authorization: Bearer $OP" 'https://<your address>/v1/operator/accounts/$A/uses?since=2026-12-01'
+```
+
+Caps are written as `accounts caps` takes them: a number, dollars as 5.00, `off` for no cap, or `default` for the service's
+again. The answer gives every cap under `caps` and the account's own under `own`. When one value in a request is not a value,
+nothing is set. The month is what the account's own `GET /v1/account/usage` gives. The uses are what the account's own
+`GET /v1/account/uses` gives ([The uses of a library](#the-uses-of-a-library)): what its person sees.
+
+**Refusals** are the protocol's errors ([its section 5](LIBRARY_PROTOCOL.md#5-errors)): `forbidden` (403) for no operator key, a
+wrong one or a revoked one, and for a key asked for a library the account does not keep; `not_found` (404) for an account the key does not see; `invalid_args` (400) for a ref that is too long,
+a name that is taken, or a value that is not one; `rate_limited` (429), with `Retry-After`, when the key's limit is reached.
+
+**Limits.** An operator key's requests count against `limit.operator` (600 a minute, up to 60 at once, unless set), by the key and
+not by its address: such a program calls from one or a few addresses for all its accounts. A program that calls with many
+accounts' keys from one address is counted by account, not by address: each account's requests count against its own
+`limit.api`. A request with an operator key that is no good counts against its address, as any key that is no good does.
+
+The Java client has the same acts as methods: `org.researchzosho.client.OperatorClient`.
 
 ## Callers with no account
 
@@ -465,6 +673,25 @@ The person who keeps a library here does not own the computer it runs on. So a l
 Every library uses the model and the search keys the service is set to. When that model does not answer, a library's first page
 says so, and that whoever runs the service has to look; there is nothing there to connect.
 
+## Encrypted libraries
+
+A service can keep its libraries encrypted on its disks, each under a key of its own, which the store keeps locked under the
+service's master key. It is off unless you turn it on. Make the master key first, then say which libraries are encrypted:
+
+```
+researchzosho accounts master-key new                        # the master key, readable by its owner alone; keep a copy away from here
+researchzosho settings set accounts_encryption required     # off (unset), optional, default or required
+researchzosho accounts master-key                            # what it keeps; changes nothing
+researchzosho accounts master-key rotate --begin             # a new master key, then: researchzosho accounts master-key rotate
+```
+
+Every machine that runs the service's libraries needs a copy of the master key. Losing it loses every encrypted library. A rotation
+makes a new master key: put a copy of it away from the machines as soon as `rotate --begin` has made it, beside the copy of the old
+one, and keep both until the rotation has ended. The person
+who keeps a library turns its encryption on or off on their account page, as `accounts_encryption` allows, and a library is
+encrypted or opened once nobody has used it for ten minutes. [ENCRYPTION.md](ENCRYPTION.md) is the whole of it: the four values,
+what each surface says, taking a library in with its key file, and what "destroyed" means when a library is removed.
+
 ## Where things are kept
 
 | setting | what | unset |
@@ -488,16 +715,23 @@ says so, and that whoever runs the service has to look; there is nothing there t
 | `accounts_takeover_after` | minutes of a machine's silence before its libraries come back from their copies elsewhere; `off` | 15 |
 | `accounts_copy_after` | after how many minutes a copy is brought up to date at a quiet moment when something changed | 10 |
 | `accounts_delete_days` | how many days a deleted account waits, frozen, before it is removed | 30 |
-| `accounts_audit_days` | how many days the audit log keeps an entry | 400 |
+| `accounts_audit_days` | how many days the audit log keeps an entry, and each use of a library is kept | 400 |
 | `accounts_keys_file` | the file of the key that seals the persons' own keys; outside the root, and kept apart from the store's copies | `accounts-own-keys.key` in the settings folder |
+| `accounts_encryption` | which libraries are encrypted on the disk: `off`, `optional` (a library's keeper turns it on), `default` (every library, unless its keeper turns it off) or `required` (every library). Any value but `off`, or an encrypted library kept under `off`, needs the master key on every machine of the service ([ENCRYPTION.md](ENCRYPTION.md)) | off |
+| `accounts_master_key_file` | the file of the master key that every encrypted library's key is kept under, on this machine; outside the root, readable by its owner alone. Not the same file as `accounts_keys_file` | `accounts-master.key` in the settings folder |
 | `accounts_sockets` | with containers: the folder the node makes each library's sockets in, a short path (a socket's path holds at most 107 bytes) | a folder in the temporary folder |
 | `accounts_sockets_host` | with a node in a container: the same folder as the server Docker runs on sees it | the same path |
 | `accounts_spending` | the address of a spending plug-in ([SPENDING_PLUGIN.md](SPENDING_PLUGIN.md)) | the built-in caps |
+| `accounts_notices` | the address told after each use has ended ([the use-ended notice](SPENDING_PLUGIN.md#the-use-ended-notice)). Turned off, nothing more is written or sent and the notices that wait are kept, to be sent when an address is named again. Set it once every process of the service runs this version, and before going back to an older one, unset it and restart: an older process would send a waiting notice to the plug-in's address, where a plug-in that checks `typ` refuses it and it is set aside | no notice |
 | `accounts_free` | `on`: a caller with no account gets a few free answers ([Callers with no account](#callers-with-no-account)) | off |
 | `accounts_free_tools` | which tools a caller with no account may use: `library_quick`, `library_verify`, or both with a comma | `library_quick` |
 
-Each library is a folder of its own under the root, with its own settings folder. A backup of the root is a backup of every
-account and every library.
+Each library is a folder of its own under the root, with its own settings folder. A backup of the service is a backup of the root
+and of the store: the store is the file `accounts.db` under the root with SQLite, and the PostgreSQL database otherwise. With
+encrypted libraries it needs one thing more. Reading an encrypted library takes its folder, the store's row for its key and the
+master key, so a backup needs all three: the root; the store, backed up after the last library was encrypted (a store backed up
+before has no row for a library encrypted since); and the master key file, which lies outside the root and is kept apart from the
+other two. A restore of the root alone leaves every encrypted library unreadable.
 
 Behind a router that ends TLS (Caddy, a load balancer): send everything to the service, name the router in `trusted_proxy`, and
 set `accounts_address` to the public address. The router may run on the same machine as the service: name it as `127.0.0.1`.
@@ -548,6 +782,7 @@ researchzosho accounts delete "<library>"                # out of service; remov
 researchzosho accounts delete "<library>" --now          # removed with its copy at once
 researchzosho accounts take ~/researchzosho-library --for "<name>"   # a library of this machine's own, taken in
 researchzosho accounts take ann-example.rzlib.zip --for "<name>"     # a library's archive, taken in
+researchzosho accounts take ~/researchzosho-library --for "<name>" --key-file ~/.researchzosho/keys/lib_….key   # an encrypted one
 researchzosho accounts release "<library>" ~/harbour     # released: an ordinary library again, at that folder
 ```
 
@@ -560,7 +795,9 @@ are over; until then `accounts take` brings it back.
 and the original is then left where it was). The library keeps its id, its shelves and its jobs. Its own settings of how reports are
 written come with it. Its own readers and the keys of their programs do not open it under the service: the command lists them, and
 you let the people in again on the account page. Nothing of theirs is removed from its files, so `accounts release` gives back an
-ordinary library in which they sign in as before.
+ordinary library in which they sign in as before. An encrypted library is taken in with its key file (`--key-file`), at the
+service's machine only; from then on the service keeps its key ([ENCRYPTION.md](ENCRYPTION.md)). `accounts release` gives an
+encrypted library back still encrypted, its key written as a key file into the keys folder of the machine that holds it.
 
 ## Several machines
 
@@ -742,6 +979,51 @@ account's key (`Authorization: Bearer rz_…`), as JSON with the rows, their val
 of the account's libraries, through the API or MCP, which asks the service; and `researchzosho accounts usage "<name>"` for whoever
 runs the service. A refusal is the same sentence in each: a page, an API's error message, an MCP tool's error, a run's line.
 
+### The uses of a library
+
+Each use is written down when it starts, with who made it, and again when it ends. A person sees every use of a library they
+keep, whoever made it, and every use charged to their own account in a library someone else keeps; nobody sees a use of a library
+they neither keep nor were charged for. So a library's keeper, and an operator key that reads the keeper's account, sees each of the
+library's people's uses of it, with their name and what each use came to. The account page shows them under "Recent activity". A program reads the same with the
+account's key, or a signed-in browser, at the service:
+
+```
+curl -H 'Authorization: Bearer rz_…' 'https://<your address>/v1/account/uses?since=2026-12-01&limit=50'
+```
+
+The answer is one page, the newest first: `{"uses": […], "next_cursor": "…"}`. Send that `cursor` with the next request for the
+next page; `next_cursor` is null on the last. `limit` is 1 to 200, 50 unless sent. `since` is a moment (`2026-12-01T09:00:00Z`) or
+a day (`2026-12-01`, from its start in UTC); without it, everything kept. A use reads as:
+
+```
+{"id": "use_…", "library": {"id": "lib_…", "name": "field-notes"}, "kind": "research", "what": "a research run",
+ "began_at": "2026-12-09T10:00:00Z", "ended_at": "2026-12-09T10:12:31Z", "ended": "done",
+ "by": {"how": "key", "id": "K-1a2b3c4d", "label": "the nightly script"}, "by_said": "the key the nightly script",
+ "job": "J-0042", "payer": "operator",
+ "actual": {"dollars": 0.31, "model_tokens": 48210, "searches": 6, "fetches": 14, "estimated": false, "totals": […]}}
+```
+
+| field | what |
+|---|---|
+| `kind`, `what` | the kind, as the spending plug-in's `use` names it ([SPENDING_PLUGIN.md](SPENDING_PLUGIN.md)), and in words, in the language asked for (`?lang=`, else the browser's) |
+| `ended` | `going` while it runs; then `done`, `failed`, `stopped`, `capped` (a cap stopped it), or `refused` (it never started) |
+| `ended_at` | null while it runs, and for a refused use |
+| `by.how` | `browser` (the person, signed in), `key` (one of the account's keys: `id` and `label`), `app` (an assistant's app that signed in: `id` and its name in `label`), `service` (the service's own work, the library's night), `no_account` (a caller with no account), `member` (one of the library's people: their account's `id` and their name), or `not_recorded` (a use from before who made it was written down) |
+| `by_said` | who made it, in words |
+| `job` | the job's number in the library, empty when the use is no job |
+| `actual` | what it came to: the numbers the month adds up, as `spent` gives them |
+
+No use holds the words of a question, a title or an address. The label of a key or an app is the one it had when the use started.
+An operator key reads the same list for an account at `/v1/operator/accounts/<id>/uses`
+([Running accounts from a program](#running-accounts-from-a-program)), but one of the library's people who runs the service reads
+there as one of its people with no id and no name. The uses are kept as long as the audit log keeps its
+entries, `accounts_audit_days` (400 days unless set); what was counted under them, and so the months, stays. When an account is
+removed, its uses stay without the labels of its keys and apps.
+
+A program of whoever runs the service can also be told each time a use ends: `accounts_notices` names its address. The notice
+says the account, the library, the kind, the job, how and when it ended, and what it came to, signed as the spending plug-in's
+calls are. [SPENDING_PLUGIN.md, "The use-ended notice"](SPENDING_PLUGIN.md#the-use-ended-notice) is the whole of it.
+
 ### The account page and the operator's page
 
 **This month**, on each person's account page: the service's dollars they spent (the model and the paid searches), their
@@ -757,10 +1039,11 @@ service" in `accounts list`). Nobody else opens it. It has five parts:
   link is shown once), suspend one, let it back, delete it after its days of grace or at once, keep one being deleted, or give it
   a new join link.
 - **Libraries:** each library's keeper, where it runs (awake on which machine, or asleep), its size as last measured and the age of
-  its copy. Make a library for an account, move one under another folder, hand it to one of its people, release it to a folder outside the service,
+  its copy, and its encryption as `accounts` says it, when the service encrypts libraries or keeps an encrypted one. Make a library
+  for an account, move one under another folder, hand it to one of its people, release it to a folder outside the service,
   delete it after its grace or at once, or bring it back from its copy. Libraries out of service are listed with the day they go,
-  and a deleted one can be taken back until then. A library's folder or archive on the service's machine is taken in for an
-  account.
+  and a deleted one can be taken back until then ("Take it back"). Any other library's folder, or an archive, is taken in at the
+  service's machine with `researchzosho accounts take`.
 - **Machines:** each node's address, folder and version, when it last wrote itself down, and how many libraries are awake on it
   and kept on its disk.
 - **The caps:** the service's caps, and one account's own.
@@ -818,7 +1101,7 @@ are refused. Work on a person's own key is not stopped by the operator's month; 
 
 | kind | counted at | what is counted | dollars |
 |---|---|---|---|
-| model | model gate | tokens read, cached and written, from the server's answer (streamed or not, OpenAI's form or Anthropic's); when it says nothing, worked out from the call's size and the answer's text at four bytes a token, and marked so. An answer cut short (the work stopped, a time limit, the server broke off) is counted from what passed, and marked so | at the model entry's prices |
+| model | model gate | tokens read, cached and written, from the server's answer (streamed or not, OpenAI's form, Anthropic's or Amazon Bedrock's); when it says nothing, worked out from the call's size and the answer's text at four bytes a token, and marked so. An answer cut short (the work stopped, a time limit, the server broke off) is counted from what passed, and marked so | at the model entry's prices |
 | search | search gate | each search | at the place's price, below |
 | fetch | web gate | each connection the library opens to a site (a page, or several pages of one site over one connection), counted as it opens, and its bytes both ways when it closes | none |
 | helper | helper gate | the helper's seconds, each call that does work | none |
@@ -854,8 +1137,8 @@ that carries no use is its keeper's too. A server the service's settings name (a
 network) is the service's own, and is not counted as a fetch.
 
 The other keys in the service's settings (the data sources': Census, PubMed, YouTube and the rest) are not handed to a library at
-all; a library under the service reads those sources without a key where it can. Amazon Bedrock is not offered to a library under
-the service in this version: a model setting that is not an address is left out of what a library is given.
+all; a library under the service reads those sources without a key where it can. A model setting that is neither an address nor
+Amazon Bedrock is left out of what a library is given.
 
 ### What a search costs
 
@@ -874,6 +1157,31 @@ Each search is counted at its place's price, `search_price.<place>` in dollars (
 Exa's answer says what each search cost, and that is what is counted. A Tavily advanced search and a Firecrawl search count two
 credits. The prices are the smallest paid plan's where a place sells plans; a service on a larger plan pays less a search, and sets
 its own. Brave's free credits are not taken off.
+
+### Amazon Bedrock
+
+A service that runs on AWS can give its libraries a model in its own AWS account: `drive` set to `bedrock:<region>` and `model` to
+a Bedrock model id or inference profile id, as for one library ([BEDROCK.md](BEDROCK.md#for-a-service-with-accounts)). Each library
+is given the node's gate for Bedrock in that region, and sends its calls there unsigned. The node signs each call with the
+service's own AWS identity and sends it on. A library holds no AWS credentials, and nothing in a library's settings changes where
+the node sends a call.
+
+The node finds the service's AWS identity where AWS's own tools look: the AWS environment variables, then a container service's
+credentials address (the task role), then the `aws` command if it is installed, then the machine's own role. Temporary credentials
+are renewed before they run out. `bedrock.profile` names a profile of the `aws` command, and `bedrock.endpoint` sends the signed
+calls to another address, such as a VPC endpoint.
+
+A Bedrock call is counted like any other model call: the tokens Converse's answer says it read and wrote, or the counts
+InvokeModel's answer gives for embeddings, at the model entry's prices (`researchzosho models set default --prices 3/15`, from the
+model's page on AWS). With no prices it is counted at the estimate above and the operator's page says so. Bedrock has no limit at
+the gate unless its entry sets `calls`. Embeddings work the same way: `embed` set to `bedrock:<region>`, and `embed.model` to a
+Bedrock embedding model (Titan Text Embeddings V2 when unset).
+
+When AWS refuses the service's identity (no permission, credentials it does not accept, a model the account may not use), the
+person is told "The service's model could not be used just now. Whoever runs the service can see why in the service's log." The
+service's log has AWS's answer and what usually puts it right. A request AWS finds wrong, such as a model id it does not know in
+the region, is told as "The service's model did not take this request as it was asked." When Bedrock is busy, the library waits and asks again. Nothing of AWS's answer
+reaches a library: no account number and no role name.
 
 ### Two lanes at each model server of one's own
 
@@ -925,7 +1233,6 @@ spend, nothing starts.
   changed by this and runs on Linux, macOS and Windows.
 - A person's own keys are for the service's model API and its paid search places. A person cannot bring a model of their own,
   and a server of the operator's own (on this machine or the private network) takes no person's key.
-- Amazon Bedrock is not offered to a library under the service: the gate does not sign its requests yet.
 - A fetch is a connection: several pages of one site fetched over one connection count once.
 - Speech and the helpers' time are counted, not priced or capped. An embeddings or rerank server is priced only when a model entry
   names it.

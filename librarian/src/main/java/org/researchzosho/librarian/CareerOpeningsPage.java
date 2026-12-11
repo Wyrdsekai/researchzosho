@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -208,7 +209,7 @@ public final class CareerOpeningsPage {
         String link = "<a href=\"/career/openings?seeker=" + Pages.esc(s.slug()) + "\">";
         Path f = run.matches("[0-9A-Za-z:_-]+") ? CareerFind.dir(store, s).resolve("runs").resolve(run + ".json") : null;
         if (f == null || !Files.isRegularFile(f)) return b.append("<p>There is no record of a search called ").append(Pages.esc(run)).append(". ").append(link).append("The openings as they stand</a>.</p>").toString();
-        JsonNode j = M.readTree(f.toFile());
+        JsonNode j = JsonFiles.read(M, f);
         Set<String> then = new HashSet<>(), readThen = new HashSet<>();
         for (JsonNode id : j.path("passing")) then.add(id.asText());
         for (JsonNode id : j.path("read")) readThen.add(id.asText());

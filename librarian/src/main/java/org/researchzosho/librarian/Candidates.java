@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import org.researchzosho.tools.Outbound;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -898,7 +899,7 @@ public final class Candidates {
         Path f = poolFile(store, ask);
         if (!Files.isRegularFile(f)) return null;
         try {
-            JsonNode o = M.readTree(f.toFile());
+            JsonNode o = JsonFiles.read(M, f);
             List<Hit> pool = new ArrayList<>();
             for (JsonNode h : o.path("pool")) { Hit hit = Hit.of(h); if (!ask.exclude().contains(hit.id)) pool.add(hit); }
             Map<String, Integer> by = new LinkedHashMap<>();
@@ -916,7 +917,7 @@ public final class Candidates {
 
     public static Kept read(Path poolFile) {
         try {
-            JsonNode o = M.readTree(poolFile.toFile());
+            JsonNode o = JsonFiles.read(M, poolFile);
             List<String> things = new ArrayList<>(); for (JsonNode t : o.path("things")) things.add(t.asText());
             List<Hit> pool = new ArrayList<>(); for (JsonNode h : o.path("pool")) pool.add(Hit.of(h));
             return new Kept(things, pool, poolFile.getFileName().toString().replaceAll("\\.json$", ""));

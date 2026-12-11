@@ -36,10 +36,21 @@ RUN chmod +x /usr/local/bin/researchzosho-entrypoint
 # the /config volume, so a container recreated or moved to another server keeps them; and no heavy helper on the node itself (the image
 # has neither Python nor Docker, so LaBSE and MetricX-24 could not be set up here): a checked translation scores on a helpers machine,
 # named in the library's settings (helpers, helpers_secret), as docs/CLOUD.md says
+# The check for a newer version, and the install count (0.8.8). ResearchZosho checks researchzosho.org for a newer version
+# once a day (sooner only to try again after a check that failed), with the version it runs and the system (such as Linux
+# on x64); when the site does not answer, and once a week, GitHub as well. When it is installed, when it updates, and once a
+# month after that, the check to researchzosho.org also sends a random id made for this install (kept in
+# /config/home/install-id), from the container's first check, at most once a day. The site keeps the id with the country;
+# its web server's log holds a shortened address, enough for the country, for 14 days. The count tells which versions and systems to keep supporting, how fast a
+# fix reaches people, and which languages and countries' sources to work on. Nothing from a library is sent. To turn the
+# count off: docker run -e DO_NOT_TRACK=1 … from the first start, or researchzosho settings set install_count off inside the container.
+# What is kept, and for how long: https://researchzosho.org/privacy.html. A container is an install nobody watches, so this
+# image says the notice in its documents (here) and in the first lines it writes when it starts: RESEARCHZOSHO_NOTICE=image.
 ENV RESEARCHZOSHO_LIBRARY=/library \
     RESEARCHZOSHO_CONFIG=/config/config \
     RESEARCHZOSHO_HOME=/config/home \
-    RESEARCHZOSHO_LOCAL_HELPERS=off
+    RESEARCHZOSHO_LOCAL_HELPERS=off \
+    RESEARCHZOSHO_NOTICE=image
 VOLUME ["/library", "/config"]
 EXPOSE 4649
 ENTRYPOINT ["researchzosho-entrypoint"]

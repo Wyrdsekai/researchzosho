@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -91,14 +92,14 @@ public final class CareerFind {
 
     static ObjectNode readObject(Path f) throws IOException {
         if (!Files.isRegularFile(f)) return M.createObjectNode();
-        JsonNode j = M.readTree(f.toFile());
+        JsonNode j = JsonFiles.read(M, f);
         return j.isObject() ? (ObjectNode) j : M.createObjectNode();
     }
 
     static synchronized void write(Path f, JsonNode o) throws IOException {
         Files.createDirectories(f.getParent());
         Path tmp = f.resolveSibling(f.getFileName() + ".tmp");
-        M.writerWithDefaultPrettyPrinter().writeValue(tmp.toFile(), o);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), tmp, o);
         Files.move(tmp, f, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 
@@ -1035,7 +1036,7 @@ public final class CareerFind {
         List<Path> files;
         try (var st = Files.list(dir)) { files = st.filter(p -> p.getFileName().toString().endsWith(".json")).sorted(Comparator.reverseOrder()).toList(); }
         for (Path f : files) {
-            try { JsonNode j = M.readTree(f.toFile()); if (j.path("job").asText("").equals(id)) return j; } catch (IOException e) { /* a record that cannot be read is not this one */ }
+            try { JsonNode j = JsonFiles.read(M, f); if (j.path("job").asText("").equals(id)) return j; } catch (IOException e) { /* a record that cannot be read is not this one */ }
         }
         return null;
     }

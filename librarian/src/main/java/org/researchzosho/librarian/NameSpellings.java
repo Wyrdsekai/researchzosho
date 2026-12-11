@@ -1,5 +1,7 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.KeyProblem;
+import org.researchzosho.files.Layer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -484,13 +486,13 @@ public final class NameSpellings {
         String key = code + "\u0000" + System.getProperty("user.home", "");
         Language cached = CACHE.get(key);
         if (cached != null) return cached == NONE ? null : cached;
-        Path own = Config.home().resolve("spellings").resolve(code + ".txt");
+        Path own = Layer.part(Config.home().resolve("spellings"), "spellings").resolve(code + ".txt");   // the person's: through the file layer when one is asked for
         List<String> lines = new ArrayList<>();
         try (InputStream in = NameSpellings.class.getResourceAsStream("spellings/" + code + ".txt")) {
             if (in != null) lines.addAll(List.of(new String(in.readAllBytes(), StandardCharsets.UTF_8).split("\\R")));
         } catch (IOException unreadable) { }
         // the person's own rules, after the program's: a rule of theirs adds to the program's, and a style or a line of the same name replaces it
-        try { if (Files.isRegularFile(own)) lines.addAll(Files.readAllLines(own, StandardCharsets.UTF_8)); } catch (IOException unreadable) { }
+        try { if (Files.isRegularFile(own)) lines.addAll(Files.readAllLines(own, StandardCharsets.UTF_8)); } catch (IOException unreadable) { KeyProblem.loud(unreadable); }
         if (lines.isEmpty()) { CACHE.put(key, NONE); return null; }
         Language l = parse(code, lines);
         CACHE.put(key, l);
@@ -500,9 +502,9 @@ public final class NameSpellings {
     /** Every language there are rules for: the program's, then any the person added. */
     public static List<Language> all() {
         Set<String> codes = new LinkedHashSet<>(SHIPPED);
-        Path dir = Config.home().resolve("spellings");
+        Path dir = Layer.part(Config.home().resolve("spellings"), "spellings");
         if (Files.isDirectory(dir)) try (var s = Files.list(dir)) { s.map(p -> p.getFileName().toString()).filter(f -> f.endsWith(".txt")).sorted().forEach(f -> codes.add(f.substring(0, f.length() - 4))); }
-        catch (IOException unreadable) { }
+        catch (IOException unreadable) { KeyProblem.loud(unreadable); }   // the person's spellings with their key missing: its sentence, never left out
         List<Language> out = new ArrayList<>();
         for (String c : codes) { Language l = of(c); if (l != null) out.add(l); }
         return out;

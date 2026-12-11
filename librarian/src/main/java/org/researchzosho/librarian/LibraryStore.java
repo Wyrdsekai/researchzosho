@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -46,10 +47,30 @@ import java.util.regex.Pattern;
  */
 public final class LibraryStore {
 
-    private final Path root;
+    static { LibraryKeys.install(); }   // the file layer knows where a person's key files are before any library is opened
 
+    private volatile Path root;
+    /** The folder as it was given: a new library made encrypted from its birth is opened again through the layer by it. */
+    private final Path given;
+
+    /**
+     * A library at {@code root}, worked in through the file layer when one is asked for ({@link Layer#root}); as given otherwise. A single
+     * person's process holds the library's use lock from here on ({@link UseLock}); while a conversion holds it, the library is refused in
+     * a sentence.
+     */
     public LibraryStore(Path root) {
-        this.root = root;
+        this.given = root;
+        this.root = UseLock.shared(root) ? Layer.root(root) : Layer.refused(root, EncryptionWords.inUseByConversion(root));
+        PersonEncryption.atOpen();   // with encryption on, the settings folder's own content's key is held from the first library opened
+    }
+
+    /**
+     * The library opened afresh where it was given: a long-lived process that stepped aside while it was encrypted or opened in place
+     * (StepAside) reads its form again, and takes its use lock again.
+     */
+    public void reopen() {
+        this.root = UseLock.shared(given) ? Layer.root(given) : Layer.refused(given, EncryptionWords.inUseByConversion(given));
+        PersonEncryption.atOpen();
     }
 
     /**
@@ -68,7 +89,7 @@ public final class LibraryStore {
     static Path defaultRoot(Path userHome) {
         Path now = userHome.resolve("researchzosho-library");
         Path was = userHome.resolve("codezaiku-library");
-        return (!Files.isDirectory(now) && Files.isDirectory(was)) ? was : now;
+        return (!Files.isDirectory(Layer.asItLies(now)) && Files.isDirectory(Layer.asItLies(was))) ? was : now;   // which folder is the root: looked at as it lies
     }
 
     public Path root() { return root; }
@@ -107,10 +128,32 @@ public final class LibraryStore {
         String dirName = root.getFileName() == null ? "library" : root.getFileName().toString();
         if (name == null || name.isBlank()) name = dirName;
         if (id == null || id.isBlank()) {
-            byte[] b = new byte[8];
-            new SecureRandom().nextBytes(b);
-            id = "lib_" + HexFormat.of().formatHex(b);
-            Files.createDirectories(p.getParent());
+            id = newId();
+            write(p, id);
+        }
+        return new Identity(id, name);
+    }
+
+    /** A new library's id, in the form {@link #identity} mints. */
+    public static String newId() {
+        byte[] b = new byte[8];
+        new SecureRandom().nextBytes(b);
+        return "lib_" + HexFormat.of().formatHex(b);
+    }
+
+    /**
+     * The library's id fixed to {@code id} before anyone asks for it: a library made encrypted gets its key made for its id first. Nothing
+     * is changed when it has an id.
+     */
+    public synchronized void mint(String id) throws IOException {
+        Path p = libraryFile();
+        if (Files.exists(p)) for (String line : Files.readAllLines(p, StandardCharsets.UTF_8)) if (line.startsWith("id: ") && !line.substring(4).isBlank()) return;
+        write(p, id);
+    }
+
+    private void write(Path p, String id) throws IOException {
+        Files.createDirectories(p.getParent());
+        {
             if (Files.exists(p)) {
                 // the file already carries other lines (a `profiles:` line, say): insert the id, keep the rest
                 // (measured live 2026-09-07: minting the id rewrote the file and lost the enabled profiles)
@@ -126,7 +169,6 @@ public final class LibraryStore {
                         StandardCharsets.UTF_8);
             }
         }
-        return new Identity(id, name);
     }
 
     /**
@@ -147,6 +189,10 @@ public final class LibraryStore {
 
     /** Create the tree and seed the catalog files. Idempotent — never touches existing content. */
     public synchronized void init() throws IOException {
+        if (!Layer.encrypted(root)) {   // a person's new library while their encryption is on: its id, its key file and its record first (stage 4b)
+            String id = newId(), said = PersonEncryption.newLibrary(given, id);
+            if (said != null) { root = Layer.root(given); mint(id); System.out.println(said); }
+        }
         for (Path d : new Path[]{rawDir(), extractsDir(), findingsDir(), investigationsDir(),
                 articlesDir(), frontierFile().getParent(), indexFile().getParent(), luceneDir()}) {
             Files.createDirectories(d);
@@ -400,8 +446,20 @@ public final class LibraryStore {
         Frontier.forgetWhy(this, text.strip().replaceAll("\\s+", " "));   // filed again: a reason the earlier line was parked with is not this one's
     }
 
-    /** Log one circulation event (a desk query, a push, a submission). TSV: instant, kind, detail. */
-    public synchronized void circulate(String kind, String detail) {
+    /**
+     * Log one circulation event (a desk query, a push, a submission). TSV: instant, kind, detail. Where the setting log_words keeps no
+     * words ({@link LogWords}), the detail is only the number of the job or report it begins with, or nothing.
+     */
+    public void circulate(String kind, String detail) { circulated(kind, LogWords.of(this, detail)); }
+
+    /**
+     * The same, with who asked and the ids ({@code head}, values of their own, which hold no one's words) apart from the words ({@code
+     * words}: a question, a title, an address; null for none): {@code head :: words}, or only {@code head} where the setting log_words
+     * keeps no words.
+     */
+    public void circulate(String kind, String head, String words) { circulated(kind, words == null || !LogWords.kept(this) ? head : head + " :: " + words); }
+
+    private synchronized void circulated(String kind, String detail) {
         try {
             NotHolder.check(circulationFile());
             Files.createDirectories(circulationFile().getParent());

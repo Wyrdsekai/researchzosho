@@ -12,6 +12,7 @@ import org.researchzosho.drive.PageGuard;
 import org.researchzosho.drive.DriveClient;
 import org.researchzosho.drive.Gated;
 import org.researchzosho.drive.anthropic.Anthropic;
+import org.researchzosho.drive.aws.Bedrock;
 import org.researchzosho.drive.openai.OpenAI;
 import org.researchzosho.tools.Addresses;
 import org.researchzosho.tools.ExaSearchTool;
@@ -131,7 +132,7 @@ public final class NodeGates implements Closeable {
     }
 
     /** Whether a model server's address is an API on the internet that charges; a test says yes for its own stand-in. */
-    static final Predicate<String> HOSTED_BY_ADDRESS = d -> DriveClient.hostedApi(d) || OpenAI.is(d) || Anthropic.is(d);
+    static final Predicate<String> HOSTED_BY_ADDRESS = d -> DriveClient.hostedApi(d) || OpenAI.is(d) || Anthropic.is(d) || Bedrock.is(d);
     static volatile Predicate<String> HOSTED = HOSTED_BY_ADDRESS;
 
     /**
@@ -176,7 +177,7 @@ public final class NodeGates implements Closeable {
     /** What a library is given in place of a paid place's key: a word, so it knows the place may be used, and no key. */
     static final String KEPT = "kept-by-the-node";
     /** The setting that tells a library where the search gate is. */
-    static final String SEARCH_GATE = "RESEARCHZOSHO_SEARCH_GATE";
+    static final String SEARCH_GATE = Gated.SEARCH_GATE;
     /** The settings that name a model server (an address, or several with commas). */
     static final List<String> MODEL_SETTINGS = List.of("RESEARCHZOSHO_DRIVE", "RESEARCHZOSHO_JUDGE_DRIVE", "RESEARCHZOSHO_VISION_DRIVE", ContentJudge.PAGE_DRIVE, PageGuard.DRIVE, "RESEARCHZOSHO_JOB_DRIVES", "RESEARCHZOSHO_EMBED", "RESEARCHZOSHO_RERANK");
     /** How many calls at once a model server of one's own is given when it does not say and its entry sets none ({@code entry.<name>.calls}). */
@@ -241,10 +242,13 @@ public final class NodeGates implements Closeable {
                 List<String> out = new ArrayList<>();
                 for (String one : v.split(",")) {
                     String u = one.strip();
-                    // only a server by its address goes through the gate; Amazon Bedrock (a word, signed with AWS's keys) is not offered to
-                    // a library under the service in this version, and a library given it would reach for the service's own AWS files
+                    // a server by its address goes through the gate; so does Amazon Bedrock, as AWS's address of its runtime in the region the
+                    // setting names, whose calls the gate signs with the service's own AWS identity (BedrockGate): a library holds none
+                    String aws = u.startsWith("http://") || u.startsWith("https://") ? null : BedrockGate.address(u);
                     if (u.startsWith("http://") || u.startsWith("https://")) out.add(through(u, at));
-                    else if (!u.isEmpty()) LOG.warn("{} is {} in the service's settings; a library under the service is not given it (only a model server by its address goes through the node's gate).", key, u);
+                    else if (aws != null) out.add(through(aws, at));
+                    else if (Bedrock.is(u)) LOG.warn("{} is {} in the service's settings, and no AWS region is set for it (bedrock.region, or bedrock:<region>); a library under the service is not given it.", key, u);
+                    else if (!u.isEmpty()) LOG.warn("{} is {} in the service's settings; a library under the service is not given it (only a model server by its address, or Amazon Bedrock, goes through the node's gate).", key, u);
                 }
                 if (out.isEmpty()) env.remove(key); else env.put(key, String.join(",", out));
             }
@@ -344,17 +348,31 @@ public final class NodeGates implements Closeable {
             refuse(x, 403, "forbidden", Pages.t("The service passes on only the calls this program makes to a model server, and this is not one of them."));
             return;
         }
+        // Amazon Bedrock: its calls are signed here with the service's own AWS identity, and its looks answered here (BedrockGate)
+        boolean aws = BedrockGate.is(upstream);
         AccountStore.Use use = null;
         String slot = null, own = null, payer = "operator", reservation = null;
-        String drive = driveOf(up), model = modelOf(body);
+        String drive = driveOf(up), model = aws ? BedrockGate.model(up.getRawPath()) : modelOf(body);
+        if (aws && !costs) { BedrockGate.look(x, up, drive, library); return; }
         if (costs) {
             use = store.use(x.getRequestHeaders().getFirst(Gated.USE));
             if (use != null && (library == null || !use.library().equals(library))) use = null;   // another library's use is not this one's to spend
-            if (use != null && use.open()) { own = OwnKeys.keyFor(store, use.account(), up.getHost()); if (own != null) payer = "own"; }   // the person's own key for this host: their work, their dollars
+            if (use != null && use.open() && !aws) { own = OwnKeys.keyFor(store, use.account(), up.getHost()); if (own != null) payer = "own"; }   // the person's own key for this host: their work, their dollars; none signs for AWS
             if (use == null || !use.open()) { refusedNoUse.incrementAndGet(); LOG.warn("A call to {} ({}) came with no use the service let start; it is refused.", origin(up), path); refuse(x, 403, "forbidden", Pages.t("A call that costs must be part of work the service let start, and this one is not.")); return; }
+            // Amazon Bedrock: only the two calls the program makes, in the shape it makes them, are signed with the service's identity (one
+            // check, before anything is signed or counted)
+            BedrockGate.Checked checked = aws ? BedrockGate.check(x.getRequestMethod(), up, drive, model, body) : null;
+            BedrockGate.Refusal notOurs = checked == null ? null : checked.refusal();
+            if (checked != null && notOurs == null) body = checked.body();   // what was checked is what is held, counted, signed and sent
+            if (notOurs != null) {
+                LOG.warn("A call of the library {} to Amazon Bedrock carries {}, which this program never sends; it is refused, and nothing was sent.", library, notOurs.why());
+                refuse(x, 403, "forbidden", notOurs.model() ? Pages.t("That model is not one this library's entries name.")
+                        : Pages.t("The service passes on only the calls this program makes to a model server, and this is not one of them."));
+                return;
+            }
             // a call on the service's key names a model one of the service's entries names, at the server that entry names (round F: a model
             // no entry names was counted at nothing, or at a flat price far under its own)
-            if (!"own".equals(payer) && !entryNames(drive, model, path)) {
+            if (!aws && !"own".equals(payer) && !entryNames(drive, model, path)) {
                 LOG.warn("A call to {} for the model {} names no entry of the service; it is refused.", origin(up), model == null ? "(none)" : model);
                 refuse(x, 403, "forbidden", Pages.t("That model is not one this library's entries name."));
                 return;
@@ -362,7 +380,7 @@ public final class NodeGates implements Closeable {
             String over = over(use, payer);
             if (over != null) { refuse(x, 402, overCode(use), over, use.id()); return; }
             if (!"own".equals(payer)) {   // what the call may cost, put aside against the use's ceiling and the month first: calls at once see each other (BILL 11)
-                Reserved held = reserve(use, drive, body);
+                Reserved held = reserve(use, drive, model, body);
                 reservation = held.answer();
                 if (reservation.startsWith("!")) { refuse(x, 402, "budget_exceeded", capSaid(use, reservation, held.most()), use.id(), notStartedSaid(use, reservation, held.most()), held.most()); return; }
                 if (reservation.startsWith("~")) {   // other calls of the use hold what is left
@@ -397,16 +415,30 @@ public final class NodeGates implements Closeable {
         ByteArrayOutputStream kept = new ByteArrayOutputStream();
         boolean whole = false;
         try {
-            HttpRequest.Builder b = HttpRequest.newBuilder(up).timeout(Duration.ofMinutes(30)).method(x.getRequestMethod(), body.length == 0 && !x.getRequestMethod().equals("POST") ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
-            copyRequestHeaders(x, b);
-            String key = own != null ? own : DriveClient.keyFor(drive.isEmpty() ? upstream : drive);
-            if (key == null) key = DriveClient.hostKey(up.getHost());
-            if (key != null && !key.isBlank()) {
-                if (Anthropic.is(upstream)) b.header("x-api-key", key.strip());
-                else b.header("Authorization", key.strip().regionMatches(true, 0, "Bearer ", 0, 7) ? key.strip() : "Bearer " + key.strip());
-            } else if (Helpers.ours(upstream) && !Config.get(Helpers.SECRET_NAME, "").isBlank()) b.header("Authorization", "Bearer " + Config.get(Helpers.SECRET_NAME, "").strip());   // the helpers machine's embeddings
-            try { r = HTTP.send(b.build(), HttpResponse.BodyHandlers.ofInputStream()); }
-            catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("interrupted"); }
+            if (aws) {   // signed with the service's AWS identity, the library's own headers left here; what AWS refused is said in the service's words
+                BedrockGate.Sent sent;
+                try { sent = BedrockGate.send(HTTP, up, x.getRequestMethod(), body); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("interrupted"); }
+                if (!sent.ok()) {
+                    BedrockGate.logged(sent, library, model);
+                    BedrockGate.Said said = BedrockGate.said(sent);
+                    if (said.marked()) refuse(x, said.status(), "unavailable", said.text(), use == null ? null : use.id());
+                    else plain(x, said.status(), said.text());
+                    return;
+                }
+                r = sent.answer();
+            } else {
+                HttpRequest.Builder b = HttpRequest.newBuilder(up).timeout(Duration.ofMinutes(30)).method(x.getRequestMethod(), body.length == 0 && !x.getRequestMethod().equals("POST") ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
+                copyRequestHeaders(x, b);
+                String key = own != null ? own : DriveClient.keyFor(drive.isEmpty() ? upstream : drive);
+                if (key == null) key = DriveClient.hostKey(up.getHost());
+                if (key != null && !key.isBlank()) {
+                    if (Anthropic.is(upstream)) b.header("x-api-key", key.strip());
+                    else b.header("Authorization", key.strip().regionMatches(true, 0, "Bearer ", 0, 7) ? key.strip() : "Bearer " + key.strip());
+                } else if (Helpers.ours(upstream) && !Config.get(Helpers.SECRET_NAME, "").isBlank()) b.header("Authorization", "Bearer " + Config.get(Helpers.SECRET_NAME, "").strip());   // the helpers machine's embeddings
+                try { r = HTTP.send(b.build(), HttpResponse.BodyHandlers.ofInputStream()); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("interrupted"); }
+            }
             pass(x, r, kept);
             whole = true;
             if (costs) passed.incrementAndGet();
@@ -415,7 +447,7 @@ public final class NodeGates implements Closeable {
             // counted from what passed, whether it ended or not: a reply the caller left (a run stopped, a time limit) or the server broke
             // off was answered, and is paid for, all the same
             if (costs && r != null && r.statusCode() >= 200 && r.statusCode() < 300)
-                count(use, payer, drive, model, body, kept.toByteArray(), r.headers().firstValue("content-type").orElse(""), whole);
+                count(use, payer, drive, model, body, kept.toByteArray(), r.headers().firstValue("content-type").orElse(""), whole, aws ? BedrockGate.tokens(r.headers()) : null);
             if (reservation != null) { try { store.unreserve(reservation); } catch (IOException e) { /* it runs out by itself */ } finally { DriveClient.givenBack(); } }   // settled: what it cost is written
         }
     }
@@ -430,10 +462,13 @@ public final class NodeGates implements Closeable {
      * once: while only other calls' holds leave no room it says not now, and the library waits and asks again (the caller's wait,
      * {@link DriveClient#billed}), so a call whose asker has gone is never passed on. A body that is not JSON is read at a token a byte.
      */
-    Reserved reserve(AccountStore.Use use, String drive, byte[] body) throws IOException {
+    Reserved reserve(AccountStore.Use use, String drive, byte[] body) throws IOException { return reserve(use, drive, modelOf(body), body); }
+
+    /** The same for a call that names its model elsewhere than in its body (Bedrock's, in its path). */
+    Reserved reserve(AccountStore.Use use, String drive, String model, byte[] body) throws IOException {
         JsonNode j;
         try { j = M.readTree(body); } catch (IOException | RuntimeException notJson) { j = null; }
-        long most = j != null && j.isObject() ? Holds.mostMicros(drive, j, HOSTED.test(drive), UNPRICED)
+        long most = j != null && j.isObject() ? Holds.mostMicros(Spend.entryOf(drive, model == null ? "" : model), drive, HOSTED.test(drive), UNPRICED, Holds.mostRead(j), Holds.mostWritten(j))
                 : Holds.mostMicros(Spend.entryOf(drive, ""), drive, HOSTED.test(drive), UNPRICED, body.length, DriveClient.OUTPUT_UNSAID);
         long useLimit = use.ceilingMicros(), monthLimit = Uses.builtIn() ? Caps.of(store, use.account()).get(Caps.MONTH_DOLLARS) : -1, dayLimit = Uses.builtIn() ? Caps.dayCap(store, use.account()) : -1;
         long now = System.currentTimeMillis();
@@ -657,7 +692,7 @@ public final class NodeGates implements Closeable {
         String drive = drives.values().stream().filter(d -> origin(URI.create(d)).equals(origin)).findFirst().orElse(up.getScheme() + "://" + up.getRawAuthority());
         ModelEntries.Entry e = Spend.entryOf(drive, model == null ? "" : model);
         Integer calls = whole(e == null ? null : Config.get(ModelEntries.key(e.name(), "CALLS"))), kept = whole(e == null ? null : Config.get(ModelEntries.key(e.name(), "KEPT")));
-        boolean hosted = DriveClient.hostedApi(drive) || OpenAI.is(drive) || Anthropic.is(drive);
+        boolean hosted = DriveClient.hostedApi(drive) || OpenAI.is(drive) || Anthropic.is(drive) || Bedrock.is(drive);
         Integer said = calls != null || hosted ? null : ModelSlots.saidSlots(drive, model);
         boolean own = !hosted && calls == null && said == null && ownAddress(up.getHost());
         int guessed = own ? ModelSlots.probe(drive, model).slots() : 0;
@@ -705,9 +740,10 @@ public final class NodeGates implements Closeable {
     /** Tests: what runs just before a call is written down, to show that a caller with the whole answer finds it written. */
     static volatile Runnable COUNTING = () -> { };
 
-    private void count(AccountStore.Use use, String payer, String drive, String model, byte[] request, byte[] reply, String type, boolean whole) {
+    private void count(AccountStore.Use use, String payer, String drive, String model, byte[] request, byte[] reply, String type, boolean whole, long[] told) {
         COUNTING.run();
         long[] t = usage(reply, type);
+        if (t == null && told != null) t = told;   // what the answer's headers say it read and wrote (Bedrock's InvokeModel)
         long streamed = streamedTokens(reply, type);
         boolean estimated = t == null || !whole;
         if (t == null) t = new long[]{Math.max(1, request.length / BYTES_PER_TOKEN), 0, streamed >= 0 ? streamed : Math.max(whole ? 1 : 0, reply.length / BYTES_PER_TOKEN)};   // never none for a call that was made
@@ -734,7 +770,7 @@ public final class NodeGates implements Closeable {
 
     /**
      * Tokens read, of them cached, and written, as a server's answer says them: OpenAI's chat completions and responses, Anthropic's
-     * messages, embeddings; a streamed answer's events or a whole one. Null when it says nothing of them.
+     * messages, Bedrock's Converse, embeddings; a streamed answer's events or a whole one. Null when it says nothing of them.
      */
     static long[] usage(byte[] reply, String type) {
         String s = new String(reply, StandardCharsets.UTF_8);
@@ -759,7 +795,11 @@ public final class NodeGates implements Closeable {
             // what the model wrote is billed as output, its thinking among it: OpenAI counts that in completion_tokens (and says it again in its
             // details), Gemini's OpenAI door leaves it out and has it in total_tokens (849 of 2,203 on the check of 2026-11-18); the larger of the
             // two counts it once either way
-            if (u.has("prompt_tokens")) { in = u.path("prompt_tokens").asLong(); cached = u.path("prompt_tokens_details").path("cached_tokens").asLong(0); out = written(u.path("completion_tokens").asLong(0), u, in); found = true; }
+            if (u.has("inputTokens") || u.has("outputTokens")) {   // Bedrock's Converse: its cache's reads and writes as Anthropic's, beside what it read
+                long read = u.path("cacheReadInputTokens").asLong(0), made = u.path("cacheWriteInputTokens").asLong(0);
+                in = u.path("inputTokens").asLong(0) + read + made; cached = read; written = made; out = u.path("outputTokens").asLong(0); found = true;
+            }
+            else if (u.has("prompt_tokens")) { in = u.path("prompt_tokens").asLong(); cached = u.path("prompt_tokens_details").path("cached_tokens").asLong(0); out = written(u.path("completion_tokens").asLong(0), u, in); found = true; }
             else if (u.has("input_tokens") && u.has("input_tokens_details")) { in = u.path("input_tokens").asLong(); cached = u.path("input_tokens_details").path("cached_tokens").asLong(0); out = written(u.path("output_tokens").asLong(0), u, in); found = true; }
             else if (u.has("input_tokens") || u.has("output_tokens")) {
                 long read = u.path("cache_read_input_tokens").asLong(0), made = u.path("cache_creation_input_tokens").asLong(0);
@@ -961,6 +1001,14 @@ public final class NodeGates implements Closeable {
         if (nextStep >= 0) o.put("next_step_dollars", nextStep / 1_000_000.0);   // what the call that was not made could have cost: a resume waits until there is room for it
         o.putObject("error").put("code", code).put("message", said);
         byte[] b = M.writeValueAsBytes(o);
+        x.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        x.sendResponseHeaders(status, b.length);
+        try (OutputStream out = x.getResponseBody()) { out.write(b); }
+    }
+
+    /** An answer of the gate's own that is not a refusal of its own (no mark): a status and a sentence the caller reads as the server's. */
+    private static void plain(HttpExchange x, int status, String said) throws IOException {
+        byte[] b = M.writeValueAsBytes(M.createObjectNode().put("message", said));
         x.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         x.sendResponseHeaders(status, b.length);
         try (OutputStream out = x.getResponseBody()) { out.write(b); }

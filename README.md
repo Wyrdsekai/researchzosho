@@ -133,7 +133,7 @@ The service draws it in your browser. This connects the research you have built 
 **Open it in a browser.** The service has basic pages: search, ask, read a claim with its sources,
 walk the subjects, see what changed and what is running, send a question, and download any write-up
 as Markdown or PDF. For a desktop editor, `researchzosho vault` writes a folder that Obsidian, SoloMD
-or SilverBullet can import.
+or SilverBullet can import, unless the library is encrypted.
 
 **Let other programs use it.** Claude Code, Codex, Gemini CLI and any other MCP host can ask the
 library directly. A small HTTP service with Python and Java clients covers everything else.
@@ -151,14 +151,16 @@ a second step. Programs still use tokens.
 
 ## What leaves your machine
 
-Your library stays in a folder on your disk.
+Your library stays in a folder on your disk. You can keep it encrypted there, so that a copy of the folder cannot be read without
+its keys; a backup of your whole home folder holds the keys too. [ENCRYPTION.md](docs/ENCRYPTION.md) says how, and what it does not cover.
 
 Measured on 2026-11-20 with version 0.8.0 on Linux and a Qwen model: in two 25-minute sessions of research and chat, one of
 them a research run over a private document, the model server sent no packet to any address outside the machine and looked
 up no name.
 
 What does go out is what research needs, and it is written down host by host: the words of a search to the search engines,
-the pages a run opens, the paper indexes, the check for a new version, the downloads when you install a model. Through
+the pages a run opens, the paper indexes, the check for a new version (with, on three occasions, a random id that counts
+the installs: [PRIVACY.md](docs/PRIVACY.md) says what it sends and how to turn it off), the downloads when you install a model. Through
 OpenRouter a hosted model is never served by a provider in a place your library avoids, nor by one owned from there. The
 whole account is in [SECURITY.md](SECURITY.md#what-leaves-your-machine).
 
@@ -220,7 +222,8 @@ the ones you are most likely to change:
 | `RESEARCHZOSHO_FIRECRAWL_KEY` | a page a plain fetch cannot read (built by scripts, a bot wall, a 403) is read through Firecrawl's browser (firecrawl.dev); paid per page after the free credits, at most twenty pages a run |
 | `RESEARCHZOSHO_BRAVE_KEY` / `RESEARCHZOSHO_SEARXNG` | the web search backend: a Brave Search API key (used before SearXNG), a SearXNG address (default `http://localhost:8888`; `researchzosho search start` runs one with Docker); with neither, the built-in fallback, Wikipedia plus Crossref and OpenAlex (`RESEARCHZOSHO_FALLBACK_SEARCH=off` turns it off) |
 | `RESEARCHZOSHO_API_KEY` | the key for a hosted API; it is sent only to that server |
-| `RESEARCHZOSHO_UPDATE` | `check` (default): say when a newer release exists; `auto`: the service installs it after the housekeeping and restarts at once; `off` |
+| `RESEARCHZOSHO_UPDATE` | `check` (default): say when a newer release exists; `auto`: the service installs it after the housekeeping and restarts at once; `off`: no check at all |
+| `RESEARCHZOSHO_INSTALL_COUNT` | `on` (default): when it is installed, when it updates and once a month, the check for a newer version carries a random id for this install, to count the installs by version, system and country; `off`, or `DO_NOT_TRACK=1` in the environment (seen once, kept for the whole install until it is set `on`): never ([PRIVACY.md](docs/PRIVACY.md)) |
 | `RESEARCHZOSHO_EXPLORER_PER_NIGHT` / `RESEARCHZOSHO_EXPLORER_TYPES` | how many open questions the housekeeping researches a night (default 2), and of which types (default report, asked, person) |
 | `RESEARCHZOSHO_PODCASTINDEX_KEY` / `RESEARCHZOSHO_PODCASTINDEX_SECRET` | the Podcast Index key and secret (api.podcastindex.org/signup, free): the open podcast directory and search by person. Apple's directory answers without them. `researchzosho podcast index download` keeps the directory's weekly file on the machine (1.8 GB) for searching and browsing shows by word, category and language without the API; `RESEARCHZOSHO_PODCASTINDEX_LOCAL=on` has the housekeeping refresh it. |
 | `RESEARCHZOSHO_YAHOO_JP_CLIENT_ID`, `RESEARCHZOSHO_RAKUTEN_APP_ID` + `RESEARCHZOSHO_RAKUTEN_ACCESS_KEY`, `RESEARCHZOSHO_ICECAT_USER`, `RESEARCHZOSHO_REDDIT_CLIENT_ID` + `RESEARCHZOSHO_REDDIT_CLIENT_SECRET` | the shops and catalogues a shopping question may ask, all free: Yahoo!ショッピング and 楽天市場 listings with prices (Japan), Open Icecat datasheets, what owners wrote on Reddit through an app of your own. Without them the run uses the open sources and points at shops. |
@@ -276,7 +279,7 @@ Nothing to buy. In this order:
 - **A browser.** Open `http://127.0.0.1:4649/` once the service runs. Search, ask, read a claim
   with its sources, have it explained, see the map, send a question, download a write-up. Nothing
   to install. This is also how the rest of the house uses the library.
-- **Obsidian or SoloMD.** Open the folder that `researchzosho vault` writes.
+- **Obsidian or SoloMD.** Open the folder that `researchzosho vault` writes (an encrypted library has none).
 - **`codezaiku chat`**, to talk to the library on a local model, for free. It connects to the
   service. What the library holds is pushed into each turn, `/librarian` asks it, and `/research`
   files runs with it.

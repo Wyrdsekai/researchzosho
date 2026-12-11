@@ -113,6 +113,10 @@ Both need a first step by a person:
 ## The site
 
 `researchzosho.org` serves `scripts/install-remote.sh` as `/install` and `scripts/install.ps1` as
-`/install.ps1`, copied at deploy time. Neither pins a version — both resolve the latest release
+`/install.ps1`, copied at deploy time. It also serves `/v1/latest`, `{"latest":"X.Y.Z"}`, the answer to every install's
+daily check for a newer version: `scripts/release-build.sh` writes it with the release's version (`scripts/site/write-latest`)
+and refuses when the site's pages name another, and it is deployed after the release is published;
+`scripts/site/check-latest X.Y.Z` then reads it from outside. `scripts/site/count-installs` makes the install count from the
+web server's log of those requests ([PRIVACY.md](PRIVACY.md)). Neither pins a version — both resolve the latest release
 when run — so a release does not need them edited. The download page lists every asset with its
 checksum.

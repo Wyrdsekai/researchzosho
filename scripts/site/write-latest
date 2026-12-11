@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""write-latest: the site's answer to ResearchZosho's check for a newer version, written at a release.
+
+    write-latest <site folder> <version>
+
+Writes <site folder>/v1/latest as {"latest":"<version>"}, the small file every install reads once a day. It refuses,
+and writes nothing, when the front page (index.html) or the download page (download/index.html) of the site names
+another version, or names none: the three are deployed together, so the file cannot say a version the pages do not.
+scripts/release-build.sh runs it with the version of build.gradle.kts.
+"""
+import json
+import os
+import re
+import sys
+
+VERSION = re.compile(r"\d+\.\d+\.\d+")
+# where the pages name the release: the button, the line under the install, the tagline, the download links
+SAID = [re.compile(p) for p in (r"Install (\d+\.\d+\.\d+)", r"Current release: (\d+\.\d+\.\d+)", r"ResearchZosho (\d+\.\d+\.\d+)",
+                                r"/releases/download/v(\d+\.\d+\.\d+)/", r"researchzosho-(\d+\.\d+\.\d+)")]
+PAGES = ("index.html", os.path.join("download", "index.html"))
+
+
+def versions_on(page):
+    with open(page, encoding="utf-8") as f:
+        text = f.read()
+    return {m.group(1) for p in SAID for m in p.finditer(text)}
+
+
+def problems(site, version):
+    out = []
+    for name in PAGES:
+        page = os.path.join(site, name)
+        if not os.path.isfile(page):
+            out.append("%s is not there" % page)
+            continue
+        seen = versions_on(page)
+        if not seen:
+            out.append("%s names no version" % page)
+        for other in sorted(seen - {version}):
+            out.append("%s names %s" % (page, other))
+    return out
+
+
+def main(argv):
+    if len(argv) != 2 or not VERSION.fullmatch(argv[1]):
+        sys.stderr.write("usage: write-latest <site folder> <version, as 0.8.8>\n")
+        return 2
+    site, version = argv
+    found = problems(site, version)
+    if found:
+        sys.stderr.write("site/v1/latest was not written: the pages must name %s and no other version first.\n  %s\n"
+                         % (version, "\n  ".join(found)))
+        return 1
+    target = os.path.join(site, "v1", "latest")
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"latest": version}, separators=(",", ":")) + "\n")
+    print("%s says %s, as the front page and the download page do" % (target, version))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -84,6 +84,18 @@ Not in it:
 | `counts` | the files under each folder at the top of the library |
 | `settings` | the library's own settings, as `home/config` holds them, by their short names |
 
+## An encrypted library
+
+An archive is plain, also of a library kept encrypted on its disk ([ENCRYPTION.md](ENCRYPTION.md)): its files are read through
+the library's key and written into the zip as they read, with their names. Whoever has the archive can read the library, so keep
+it as you would keep the library unencrypted. `--key-file` goes with an encrypted library's folder, never with an archive.
+
+A library taken in from an archive is made as a new library is made there. `researchzosho take` on a computer where the setting
+`encryption` is on makes it encrypted from its start, with a key file of its own in the keys folder: `<library id>.key`, the
+manifest's `library_id`. The take names the file it made; copy it beside your other key files. When a key file for that library
+is in the keys folder already, the take uses it and makes none. A service makes the library encrypted when its
+`accounts_encryption` is `default` or `required`, and plain otherwise.
+
 ## Taking one in
 
 `researchzosho take` and `accounts take` read the manifest first and refuse, saying why, and leave nothing behind:

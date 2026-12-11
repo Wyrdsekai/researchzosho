@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import java.io.BufferedInputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -161,7 +162,8 @@ public final class Archives {
                 if (kind == 'd') { Files.createDirectories(target); return true; }
                 if (isArchive(segs.get(segs.size() - 1))) { leftOut.add(shown + ": an archive inside the archive, not opened"); return true; }
                 Files.createDirectories(target.getParent());
-                if (!target.getParent().toRealPath().startsWith(real)) { leftOut.add(shown + ": its path points outside the folder, skipped"); return true; }
+                if (!Layer.under(target.getParent().toRealPath(), real)) {   // a link out of a library leads to a plain path: compared by place
+                    leftOut.add(shown + ": its path points outside the folder, skipped"); return true; }
                 if (Files.isDirectory(target)) { leftOut.add(shown + ": a file named as a folder is, skipped"); return true; }
                 try (OutputStream out = Files.newOutputStream(target)) {
                     byte[] buf = new byte[1 << 16];

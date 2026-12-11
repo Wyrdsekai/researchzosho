@@ -1,5 +1,6 @@
 package org.researchzosho.librarian.dna;
 
+import org.researchzosho.files.FileTimes;
 import org.researchzosho.tools.Outbound;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -113,7 +114,7 @@ public final class Pool {
         Files.createDirectories(outbox());
         Path to = outbox().resolve(kind + "s-" + LocalDate.now() + ".jsonl.gz");
         if (Files.isRegularFile(to)) return "today's pack is in the outbox already";
-        try (var s = Files.list(outbox())) { if (s.anyMatch(p -> p.getFileName().toString().startsWith(kind + "s-") && p.toFile().lastModified() > System.currentTimeMillis() - 6L * 86_400_000L)) return "this week's pack is in the outbox"; }
+        try (var s = Files.list(outbox())) { if (s.anyMatch(p -> p.getFileName().toString().startsWith(kind + "s-") && FileTimes.modified(p) > System.currentTimeMillis() - 6L * 86_400_000L)) return "this week's pack is in the outbox"; }
         int n = export(kind, to, Config.get("RESEARCHZOSHO_DNA_CONTRIBUTOR", ""));
         return n + " document(s) packed to " + to + " for you to send";
     }

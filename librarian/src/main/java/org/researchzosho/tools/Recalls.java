@@ -1,5 +1,7 @@
 package org.researchzosho.tools;
 
+import org.researchzosho.files.KeyProblem;
+import org.researchzosho.files.Layer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -102,7 +104,7 @@ public final class Recalls {
     }
     public static final List<String> FEEDS = List.of("cpsc", "safetygate", "fda", "opss", "oecd");
     public static Path override;   // a test points the files at its own folder
-    public static Path dir() { return override != null ? override : Config.home().resolve("recalls"); }
+    public static Path dir() { return override != null ? override : Layer.part(Config.home().resolve("recalls"), "recalls"); }   // the person's: through the file layer when one is asked for
     static Path file(String feed) { return dir().resolve(feed + ".jsonl"); }
     static Path stamp(String feed) { return dir().resolve(feed + ".fetched"); }
 
@@ -119,7 +121,7 @@ public final class Recalls {
     /** True when a feed's file is missing or older than {@link #FRESH}. */
     public static boolean due(String feed) {
         try { return !Files.exists(stamp(feed)) || Instant.parse(Files.readString(stamp(feed)).strip()).plus(FRESH).isBefore(Instant.now()); }
-        catch (Exception e) { return true; }
+        catch (Exception e) { KeyProblem.loud(e); return true; }
     }
 
     /** Fetches every feed that is due (all of them when forced); a feed that fails keeps its old file. Returns one line per feed. */
@@ -143,7 +145,7 @@ public final class Recalls {
     }
 
     public static int count(String feed) {
-        try (Stream<String> s = Files.lines(file(feed), StandardCharsets.UTF_8)) { return (int) s.filter(l -> !l.isBlank()).count(); } catch (IOException e) { return 0; }
+        try (Stream<String> s = Files.lines(file(feed), StandardCharsets.UTF_8)) { return (int) s.filter(l -> !l.isBlank()).count(); } catch (IOException e) { KeyProblem.loud(e); return 0; }
     }
 
     /** Every notice on file, from every feed. */
@@ -153,7 +155,7 @@ public final class Recalls {
             if (!Files.exists(file(feed))) continue;
             try (Stream<String> s = Files.lines(file(feed), StandardCharsets.UTF_8)) {
                 s.forEach(l -> { if (!l.isBlank()) { try { out.add(Notice.from(M.readTree(l))); } catch (IOException ignored) { } } });
-            } catch (IOException ignored) { }
+            } catch (IOException e) { KeyProblem.loud(e); }
         }
         return out;
     }

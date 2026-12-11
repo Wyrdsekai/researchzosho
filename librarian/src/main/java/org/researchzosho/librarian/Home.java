@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -60,7 +61,7 @@ public final class Home {
         try (Stream<Path> s = Files.list(dir(store))) {
             for (Path p : s.sorted().toList()) {
                 Path rec = p.resolve("record.json");
-                if (Files.isRegularFile(rec)) out.add(new Search(p.getFileName().toString(), M.readTree(rec.toFile()).path("name").asText(p.getFileName().toString())));
+                if (Files.isRegularFile(rec)) out.add(new Search(p.getFileName().toString(), JsonFiles.read(M, rec).path("name").asText(p.getFileName().toString())));
             }
         }
         return out;
@@ -84,7 +85,7 @@ public final class Home {
         Search s = new Search(LibraryStore.slug(n), n);
         Files.createDirectories(s.dir(store));
         ObjectNode rec = M.createObjectNode().put("name", n).put("started", LocalDate.now().toString());
-        M.writerWithDefaultPrettyPrinter().writeValue(s.dir(store).resolve("record.json").toFile(), rec);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), s.dir(store).resolve("record.json"), rec);
         log(store, s, "The search \"" + n + "\" is started. Say what you want, topic by topic, or in your own words.");
         return s;
     }
@@ -102,7 +103,7 @@ public final class Home {
     /** The topics as kept: an object with "dimensions", one per topic in order, each {dimension, state, want, by, from, at}. */
     public static ObjectNode wantsKept(LibraryStore store, Search s) throws IOException {
         Path f = wantsFile(store, s);
-        ObjectNode o = Files.isRegularFile(f) ? (ObjectNode) M.readTree(f.toFile()) : M.createObjectNode();
+        ObjectNode o = Files.isRegularFile(f) ? (ObjectNode) JsonFiles.read(M, f) : M.createObjectNode();
         ArrayNode dims = o.withArray("dimensions");
         for (String d : DIMENSIONS) if (find(dims, d) == null) dims.addObject().put("dimension", d).put("state", "open").put("want", "").put("by", "").put("from", "").put("at", "");
         return o;
@@ -121,7 +122,7 @@ public final class Home {
         ObjectNode o = wantsKept(store, s);
         ObjectNode e = find(o.path("dimensions"), d);
         e.put("state", st).put("want", st.equals("open") ? "" : (want == null ? "" : want.strip())).put("by", by).put("from", from).put("at", LocalDate.now().toString());
-        M.writerWithDefaultPrettyPrinter().writeValue(wantsFile(store, s).toFile(), o);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), wantsFile(store, s), o);
         return e;
     }
 
@@ -152,7 +153,7 @@ public final class Home {
 
     static ObjectNode profile(LibraryStore store, Search s) throws IOException {
         Path f = profileFile(store, s);
-        return Files.isRegularFile(f) ? (ObjectNode) M.readTree(f.toFile()) : M.createObjectNode();
+        return Files.isRegularFile(f) ? (ObjectNode) JsonFiles.read(M, f) : M.createObjectNode();
     }
 
     public static List<String> keepOut(LibraryStore store, Search s) throws IOException {
@@ -168,7 +169,7 @@ public final class Home {
         ArrayNode a = p.withArray("keep_out");
         for (JsonNode k : a) if (k.asText("").equalsIgnoreCase(w)) return false;
         a.add(w);
-        M.writerWithDefaultPrettyPrinter().writeValue(profileFile(store, s).toFile(), p);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), profileFile(store, s), p);
         log(store, s, "The search keeps out " + w + ".");
         return true;
     }
@@ -179,7 +180,7 @@ public final class Home {
         boolean gone = false;
         for (JsonNode k : a) { if (k.asText("").equalsIgnoreCase(words == null ? "" : words.strip())) gone = true; else kept.add(k); }
         p.set("keep_out", kept);
-        M.writerWithDefaultPrettyPrinter().writeValue(profileFile(store, s).toFile(), p);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), profileFile(store, s), p);
         return gone;
     }
 
@@ -360,7 +361,7 @@ public final class Home {
         Map<String, Listing> out = new LinkedHashMap<>();
         Path f = listingsFile(store, s);
         if (!Files.isRegularFile(f)) return out;
-        for (JsonNode j : M.readTree(f.toFile()).path("listings")) { Listing l = of(j); out.put(l.id(), l); }
+        for (JsonNode j : JsonFiles.read(M, f).path("listings")) { Listing l = of(j); out.put(l.id(), l); }
         return out;
     }
 
@@ -398,7 +399,7 @@ public final class Home {
         ObjectNode o = M.createObjectNode(); ArrayNode a = o.putArray("listings");
         for (Listing l : all.values()) a.add(json(l));
         Files.createDirectories(listingsFile(store, s).getParent());
-        M.writerWithDefaultPrettyPrinter().writeValue(listingsFile(store, s).toFile(), o);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), listingsFile(store, s), o);
         return added;
     }
 
@@ -426,7 +427,7 @@ public final class Home {
 
     public static ObjectNode reactions(LibraryStore store, Search s) throws IOException {
         Path f = reactionsFile(store, s);
-        return Files.isRegularFile(f) ? (ObjectNode) M.readTree(f.toFile()) : M.createObjectNode();
+        return Files.isRegularFile(f) ? (ObjectNode) JsonFiles.read(M, f) : M.createObjectNode();
     }
 
     /** Like or pass on a listing, with why; "" undoes. The sentence said. */
@@ -438,7 +439,7 @@ public final class Home {
         if (reaction == null || reaction.isBlank()) r.remove(l.id());
         else r.putObject(l.id()).put("reaction", reaction).put("why", why == null ? "" : why.strip()).put("at", LocalDate.now().toString());
         Files.createDirectories(reactionsFile(store, s).getParent());
-        M.writerWithDefaultPrettyPrinter().writeValue(reactionsFile(store, s).toFile(), r);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), reactionsFile(store, s), r);
         String said = (reaction == null || reaction.isBlank() ? "Undone: " : reaction.equals("like") ? "Liked: " : "Passed on: ") + l.line() + ".";
         log(store, s, said);
         return said;

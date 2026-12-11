@@ -1,0 +1,848 @@
+#!/usr/bin/env python3
+"""count-installs: ResearchZosho's install count, made from the web server's log of /v1/latest.
+
+    count-installs digest --db FILE --log FILE [--log FILE ...] [--countries FILE] [--data FILE [--private]]
+    count-installs report --db FILE
+
+ResearchZosho asks the site at most once a day whether a newer version exists:
+
+    GET /v1/latest?v=0.8.8&os=linux&arch=x64
+
+and, when it is installed, when it updates and once a month after that, with a random id and why:
+
+    GET /v1/latest?v=0.8.8&os=linux&arch=x64&id=<32 hex>&why=install|update|month
+
+`digest` reads the web server's log of those requests (JSON lines, as Caddy writes them; a rolled file may be
+gzipped) and keeps, in a small SQLite file, ONE row per id: the id, the version, the system, the country, the
+month it was first seen, the month it was last seen, and why it was last sent. The address of a request is used to
+look up its country in the country database and is written nowhere. A row not seen for 12 whole months after the month
+it was last seen is removed. A line that is not one of these requests, or that carries an id the program would not
+make, is not counted.
+
+It also keeps the history, as totals only, for good: per day, the checks (every check, with an id or without: an
+install checks once a day, so these are the installs in use that day), the new installs and the updates, each also by
+version, by system and by country; per month, written at the first digest of the next month from the rows of the ids,
+the installs seen in the month, the new ones, and those seen the month before and not in this one (gone), by version,
+system and country; per year, written at the first digest of January, the installs seen in the year. No total holds an
+id, an address or a time of day. The checks without an id are also kept per day and version, as before.
+
+Every log file named, and every rolled file beside it (NAME.1, NAME.2.gz, ...), is read from where the last digest
+stopped in it, a line at a time, oldest file first. The file remembers how far it read each log file (the file known by
+a hash of its first line, and a position in it), never a time, so a line is never counted twice, and a line written late
+is not lost, however often the log is read and rolled. A file already read to its end is not read again.
+
+With --data, the digest then writes the page's data file: totals only, its size the same at ten installs or ten
+million (the last 120 days, the last 104 weeks, every month, every year; the 12 largest versions and countries, every
+system, the rest as "other"). The public form, the default, sums a country with fewer than 5 installs in a period into
+"other" for that period and never names it; --private keeps every country as counted.
+
+The country database is DB-IP's "IP to Country Lite" CSV (dbip-country-lite-YYYY-MM.csv.gz; rows of first address,
+last address, country code), placed by hand. It is never fetched from here, and it is read only when a run has a line to
+look up. When it is missing, the rows keep the country unknown and nothing else is lost; when it is more than three
+months old, the digest says so.
+Country data: IP Geolocation by DB-IP (https://db-ip.com), CC BY 4.0.
+
+`report` prints the counts for a person: installs by version, system and country (countries with fewer than 5
+installs summed as "other"), and the checks without an id of the last 30 days by version.
+
+Standard library only. Nothing is fetched or sent.
+"""
+import argparse
+import bisect
+import csv
+import datetime
+import gzip
+import hashlib
+import json
+import os
+import re
+import socket
+import sqlite3
+import struct
+import sys
+from urllib.parse import urlsplit, parse_qsl
+
+ATTRIBUTION = "Country data: IP Geolocation by DB-IP (https://db-ip.com)"
+ID = re.compile(r"[0-9a-f]{32}")
+VERSION = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}")
+COUNTRY = re.compile(r"[A-Z]{2}")
+ROLLED = re.compile(r"\.\d{1,3}(\.gz)?")
+SYSTEMS = {"linux", "macos", "windows", "other"}
+ARCHES = {"x64", "arm64", "other"}
+WHYS = {"install", "update", "month"}
+KEEP_MONTHS = 12
+OTHER_BELOW = 5
+SYSTEM_NAMES = {"linux": "Linux", "macos": "macOS", "windows": "Windows", "other": "another system"}
+DAYS_SHOWN, WEEKS_SHOWN, TOP = 120, 104, 12
+BATCH = 20000
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS installs (
+    id TEXT PRIMARY KEY,
+    version TEXT NOT NULL,
+    os TEXT NOT NULL,
+    arch TEXT NOT NULL,
+    country TEXT,
+    first_month TEXT NOT NULL,
+    last_month TEXT NOT NULL,
+    why TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS installs_by_last_month ON installs (last_month);
+CREATE INDEX IF NOT EXISTS installs_by_first_month ON installs (first_month);
+CREATE TABLE IF NOT EXISTS checks (
+    day TEXT NOT NULL,
+    version TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (day, version)
+);
+CREATE TABLE IF NOT EXISTS positions (
+    file TEXT PRIMARY KEY,
+    offset INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS days (
+    day TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    checks INTEGER NOT NULL,
+    new INTEGER NOT NULL,
+    updates INTEGER NOT NULL,
+    PRIMARY KEY (day, kind, key)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS months (
+    month TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    seen INTEGER NOT NULL,
+    new INTEGER NOT NULL,
+    gone INTEGER NOT NULL,
+    PRIMARY KEY (month, kind, key)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS years (
+    year TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    seen INTEGER NOT NULL,
+    new INTEGER NOT NULL,
+    PRIMARY KEY (year, kind, key)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS state (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+# kind '' with key '' is the day's (month's, year's) whole; kind 'version' keys a version, 'system' an os/arch,
+# 'country' a two-letter code ('' when the country is not known).
+
+
+# ── the country database ─────────────────────────────────────────────────────────────────────────────────────────
+
+def address_number(text):
+    """(4 or 6, the address as a number), or None."""
+    try:
+        if ":" in text:
+            return 6, int.from_bytes(socket.inet_pton(socket.AF_INET6, text), "big")
+        return 4, int.from_bytes(socket.inet_pton(socket.AF_INET, text), "big")
+    except (OSError, ValueError):
+        return None
+
+
+class Countries:
+    """DB-IP's IP to Country Lite, as CSV: first address, last address, two-letter country code. Looked up here only.
+    The file is read at the first lookup, so a run with nothing to look up does not read it."""
+
+    def __init__(self, path):
+        self.path = path
+        self.starts = None
+        self.rows = None
+        self.cache = {}
+
+    def load(self):
+        self.starts, self.rows = {4: [], 6: []}, {4: [], 6: []}
+        opener = gzip.open if self.path.endswith(".gz") else open
+        with opener(self.path, "rt", encoding="utf-8", newline="") as f:
+            for row in csv.reader(f):
+                if len(row) < 3:
+                    continue
+                first, last = address_number(row[0].strip()), address_number(row[1].strip())
+                if first is None or last is None or first[0] != last[0]:
+                    continue
+                self.rows[first[0]].append((first[1], last[1], row[2].strip().upper()))
+        for v in (4, 6):
+            self.rows[v].sort()
+            self.starts[v] = [r[0] for r in self.rows[v]]
+
+    def country(self, address):
+        """The two-letter code of the address, or None when it is not known."""
+        if address in self.cache:
+            return self.cache[address]
+        if self.rows is None:
+            self.load()
+        code = None
+        a = address_number(address)
+        if a is not None:
+            version, n = a
+            if version == 6 and n >> 32 == 0xffff:   # an IPv4 address written as IPv6 (::ffff:a.b.c.d)
+                version, n = 4, n & 0xffffffff
+            i = bisect.bisect_right(self.starts[version], n) - 1
+            if i >= 0:
+                first, last, c = self.rows[version][i]
+                if first <= n <= last and COUNTRY.fullmatch(c) and c != "ZZ":
+                    code = c
+        if len(self.cache) > 200000:   # the log's addresses are shortened, so few are new; this only bounds the memory
+            self.cache.clear()
+        self.cache[address] = code
+        return code
+
+    def month(self):
+        """The month the file is of: from its name as DB-IP names it, else from when it was written."""
+        m = re.search(r"(\d{4})-(\d{2})", os.path.basename(os.path.realpath(self.path)))   # a link named for no month: the file it names
+        if m:
+            return int(m.group(1)), int(m.group(2))
+        t = datetime.datetime.fromtimestamp(os.path.getmtime(self.path), datetime.timezone.utc)
+        return t.year, t.month
+
+
+# ── months ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def months_between(a, b):
+    """Whole months from month a to month b, each (year, month)."""
+    return (b[0] - a[0]) * 12 + (b[1] - a[1])
+
+
+def month_of(text):
+    y, m = text.split("-")
+    return int(y), int(m)
+
+
+def add_months(text, n):
+    """'YYYY-MM' moved by n months."""
+    y, m = month_of(text)
+    k = y * 12 + (m - 1) + n
+    return "%04d-%02d" % (k // 12, k % 12 + 1)
+
+
+# ── reading the log ──────────────────────────────────────────────────────────────────────────────────────────────
+
+def parse(line):
+    """A request of the check, as (time, address, query) with the query's fields checked; or a word for why it is not counted."""
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return "not ours"
+    if not isinstance(d, dict) or not isinstance(d.get("request"), dict):
+        return "not ours"
+    r = d["request"]
+    if r.get("method") != "GET":
+        return "not ours"
+    uri = urlsplit(str(r.get("uri", "")))
+    if uri.path != "/v1/latest":
+        return "not ours"
+    status = d.get("status", 200)
+    if not isinstance(status, int) or not 200 <= status < 300:
+        return "not ours"
+    try:
+        ts = float(d.get("ts"))
+    except (TypeError, ValueError):
+        return "not ours"
+    if not 0 <= ts < 1e11:
+        return "not ours"
+    pairs = parse_qsl(uri.query, keep_blank_values=True)
+    q = dict(pairs)
+    if len(q) != len(pairs) or not set(q) <= {"v", "os", "arch", "id", "why"}:
+        return "not ours"
+    if not VERSION.fullmatch(q.get("v", "")) or q.get("os") not in SYSTEMS or q.get("arch") not in ARCHES:
+        return "not ours"
+    if ("id" in q) != ("why" in q):
+        return "refused"
+    if "id" in q and (not ID.fullmatch(q["id"]) or q["why"] not in WHYS):
+        return "refused"
+    address = str(r.get("client_ip") or r.get("remote_ip") or "")
+    return ts, address, q
+
+
+def open_log(path):
+    return gzip.open(path, "rb") if path.endswith(".gz") else open(path, "rb")
+
+
+def with_rolled(logs):
+    """The log files named, each with the rolled files beside it (NAME.1, NAME.2.gz, ...), each path once."""
+    out, met = [], set()
+    for path in logs:
+        names = [path]
+        folder, base = os.path.split(path)
+        try:
+            beside = os.listdir(folder or ".")
+        except OSError:
+            beside = []
+        names += [os.path.join(folder, n) for n in sorted(beside) if n.startswith(base + ".") and ROLLED.fullmatch(n[len(base):])]
+        for n in names:
+            real = os.path.realpath(n)
+            if real not in met and os.path.isfile(n):
+                met.add(real)
+                out.append(n)
+    return out
+
+
+def head(path):
+    """(fingerprint, time of the first line) of a log file: which file it is, whatever its name after a roll, is a hash of its first
+    line. None for a file with no whole line yet."""
+    try:
+        with open_log(path) as f:
+            first = f.readline(1 << 20)
+    except (OSError, EOFError, gzip.BadGzipFile):
+        return None
+    if not first.endswith(b"\n"):
+        return None
+    try:
+        ts = float(json.loads(first).get("ts"))
+    except (ValueError, TypeError, AttributeError):
+        ts = float("inf")
+    return hashlib.sha256(first[:-1]).hexdigest(), ts
+
+
+def unpacked_size(path):
+    """A gzipped file's unpacked size, from its last four bytes (modulo 4 GiB, which no rolled log reaches)."""
+    with open(path, "rb") as f:
+        f.seek(-4, os.SEEK_END)
+        return struct.unpack("<I", f.read(4))[0]
+
+
+class Reading:
+    """One run's lines, tallied in memory and written to the file in batches: the totals are summed per day and kind of line
+    (so their memory is the number of days times versions, systems and countries met, never the number of lines), the ids
+    are written every BATCH lines, and everything is written before a month's snapshot is taken."""
+
+    def __init__(self, con, countries):
+        self.con = con
+        self.countries = countries
+        self.tally = {}       # (day, version, os, arch, country, why or None) -> lines
+        self.ids = []
+        self.days = {}        # epoch day -> 'YYYY-MM-DD'
+        self.said = {"with an id": 0, "without an id": 0, "not ours": 0, "refused": 0}
+        self.new = 0
+        self.closed = 0
+        row = con.execute("SELECT value FROM state WHERE name = 'open_month'").fetchone()
+        self.open_month = row[0] if row else None
+
+    def line(self, line):
+        p = parse(line)
+        if isinstance(p, str):
+            self.said[p] += 1
+            return
+        ts, address, q = p
+        n = int(ts // 86400)
+        day = self.days.get(n)
+        if day is None:
+            day = self.days[n] = (datetime.date(1970, 1, 1) + datetime.timedelta(days=n)).isoformat()
+        month = day[:7]
+        if self.open_month is None:
+            self.set_open(month)
+        elif month > self.open_month:
+            self.flush()
+            self.close_through(month)
+        country = self.countries.country(address) if self.countries else None   # the address goes no further than this line
+        why = q.get("why")
+        k = (day, q["v"], q["os"], q["arch"], country, why)
+        self.tally[k] = self.tally.get(k, 0) + 1
+        if why is None:
+            self.said["without an id"] += 1
+        else:
+            self.said["with an id"] += 1
+            self.ids.append((q["id"], q["v"], q["os"], q["arch"], country, month, why))
+            if len(self.ids) >= BATCH:
+                self.flush_ids()
+        if len(self.tally) >= BATCH:
+            self.flush()
+
+    def set_open(self, month):
+        self.open_month = month
+        self.con.execute("INSERT INTO state (name, value) VALUES ('open_month', ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value", (month,))
+
+    def close_through(self, month):
+        """Every month before `month` not yet written is written from the rows of the ids, as they stand now."""
+        m = self.open_month
+        while m < month:
+            if close_month(self.con, m):
+                self.closed += 1
+            m = add_months(m, 1)
+        self.set_open(month)
+
+    def flush_ids(self):
+        if not self.ids:
+            return
+        cur = self.con.executemany("INSERT OR IGNORE INTO installs (id, version, os, arch, country, first_month, last_month, why) "
+                                   "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [(i, v, o, a, c, m, m, w) for i, v, o, a, c, m, w in self.ids])
+        self.new += cur.rowcount
+        # the latest month wins; an unknown country never overwrites a known one; a late line of an earlier month only widens the months
+        self.con.executemany("""UPDATE installs SET
+                version = CASE WHEN :m >= last_month THEN :v ELSE version END,
+                os = CASE WHEN :m >= last_month THEN :o ELSE os END,
+                arch = CASE WHEN :m >= last_month THEN :a ELSE arch END,
+                country = CASE WHEN :m >= last_month AND :c IS NOT NULL THEN :c ELSE country END,
+                why = CASE WHEN :m >= last_month THEN :w ELSE why END,
+                first_month = MIN(first_month, :m),
+                last_month = MAX(last_month, :m)
+            WHERE id = :i""", [dict(i=i, v=v, o=o, a=a, c=c, m=m, w=w) for i, v, o, a, c, m, w in self.ids])
+        self.ids = []
+
+    def flush(self):
+        self.flush_ids()
+        days, checks = {}, {}
+        for (day, v, o, a, c, why), n in self.tally.items():
+            new, upd = (n if why == "install" else 0), (n if why == "update" else 0)
+            for kind, key in (("", ""), ("version", v), ("system", o + "/" + a), ("country", c or "")):
+                t = days.setdefault((day, kind, key), [0, 0, 0])
+                t[0] += n
+                t[1] += new
+                t[2] += upd
+            if why is None:
+                checks[(day, v)] = checks.get((day, v), 0) + n
+        self.con.executemany("INSERT INTO days (day, kind, key, checks, new, updates) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (day, kind, key) "
+                             "DO UPDATE SET checks = checks + excluded.checks, new = new + excluded.new, updates = updates + excluded.updates",
+                             [k + tuple(t) for k, t in days.items()])
+        self.con.executemany("INSERT INTO checks (day, version, count) VALUES (?, ?, ?) "
+                             "ON CONFLICT (day, version) DO UPDATE SET count = count + excluded.count", [k + (n,) for k, n in checks.items()])
+        self.tally = {}
+
+
+def read_logs(con, reading, logs):
+    """Every file not yet read to its end, oldest first, a line at a time from where the last run stopped in it."""
+    known = dict(con.execute("SELECT file, offset FROM positions").fetchall())
+    files = []
+    for path in with_rolled(logs):
+        h = head(path)
+        if h is not None:
+            files.append((h[1], len(files), path, h[0]))
+    files.sort()
+    seen = {}
+    for _, _, path, fp in files:
+        if fp in seen:
+            continue
+        packed = path.endswith(".gz")
+        start = known.get(fp, 0)
+        try:
+            size = unpacked_size(path) if packed else os.path.getsize(path)
+        except OSError:
+            continue
+        if start > size and not packed:
+            start = 0                      # not the file it was: read it whole
+        if start >= size and fp in known:
+            continue                       # read to its end already: not opened again
+        pos = start
+        with open_log(path) as f:
+            if start:
+                f.seek(start)
+            for line in f:
+                if not line.endswith(b"\n"):   # a line still being written is read next time; a packed file's last part is done
+                    if packed:
+                        pos += len(line)
+                    break
+                pos += len(line)
+                if line.strip():
+                    reading.line(line)
+        seen[fp] = pos
+    reading.flush()
+    con.executemany("INSERT INTO positions (file, offset) VALUES (?, ?) ON CONFLICT (file) DO UPDATE SET offset = excluded.offset", list(seen.items()))
+    # a file rolled away for good is forgotten after a while: the last 200 files met are kept (the log keeps 14)
+    con.execute("DELETE FROM positions WHERE rowid NOT IN (SELECT rowid FROM positions ORDER BY rowid DESC LIMIT 200)")
+
+
+# ── the history: snapshots of the months and years ─────────────────────────────────────────────────────────────────
+
+GROUPED = "SELECT version, os, arch, country, COUNT(*) FROM installs WHERE %s GROUP BY version, os, arch, country"
+
+
+def by_kind(rows):
+    """Rows of (version, os, arch, country, n) as {(kind, key): n}, the whole under ('', '')."""
+    out = {}
+    for v, o, a, c, n in rows:
+        for k in (("", ""), ("version", v), ("system", o + "/" + a), ("country", c or "")):
+            out[k] = out.get(k, 0) + n
+    return out
+
+
+def write_month(con, month, seen, new, gone):
+    keys = set(seen) | set(new) | set(gone) | {("", "")}
+    con.executemany("INSERT OR IGNORE INTO months (month, kind, key, seen, new, gone) VALUES (?, ?, ?, ?, ?, ?)",
+                    [(month, k, key, seen.get((k, key), 0), new.get((k, key), 0), gone.get((k, key), 0)) for k, key in sorted(keys)])
+
+
+def write_year(con, year, seen, new):
+    keys = set(seen) | set(new) | {("", "")}
+    con.executemany("INSERT OR IGNORE INTO years (year, kind, key, seen, new) VALUES (?, ?, ?, ?, ?)",
+                    [(year, k, key, seen.get((k, key), 0), new.get((k, key), 0)) for k, key in sorted(keys)])
+
+
+def close_month(con, month):
+    """The month's snapshot, from the rows of the ids before any line of a later month is applied: seen in the month (last seen in
+    it), new (first seen in it), gone (last seen the month before). Written once: False when it was there already. December's
+    also writes its year's."""
+    if con.execute("SELECT 1 FROM months WHERE month = ? AND kind = '' AND key = ''", (month,)).fetchone():
+        return False
+    write_month(con, month, by_kind(con.execute(GROUPED % "last_month = ?", (month,))),
+                by_kind(con.execute(GROUPED % "first_month = ?", (month,))),
+                by_kind(con.execute(GROUPED % "last_month = ?", (add_months(month, -1),))))
+    if month.endswith("-12"):
+        y = month[:4]
+        write_year(con, y, by_kind(con.execute(GROUPED % "last_month BETWEEN ? AND ?", (y + "-01", y + "-12"))),
+                   by_kind(con.execute(GROUPED % "first_month BETWEEN ? AND ?", (y + "-01", y + "-12"))))
+    return True
+
+
+def backfill(con, now, out):
+    """Once, on the first run that keeps a history: what the tables already held. The days from the checks without an id (per day and
+    version; the checks that carried an id, the new installs, the updates, the systems and the countries of those days are not
+    known); the months and years from each id's first and last month, taken as seen in every month between."""
+    if con.execute("SELECT 1 FROM state WHERE name = 'history_since'").fetchone():
+        return
+    today = now.date().isoformat()
+    con.execute("INSERT OR IGNORE INTO days (day, kind, key, checks, new, updates) SELECT day, '', '', SUM(count), 0, 0 FROM checks GROUP BY day")
+    con.execute("INSERT OR IGNORE INTO days (day, kind, key, checks, new, updates) SELECT day, 'version', version, count, 0, 0 FROM checks")
+    first = con.execute("SELECT MIN(first_month) FROM installs").fetchone()[0]
+    this_month = today[:7]
+    months = 0
+    if first is not None:
+        m = first
+        while m < this_month:
+            write_month(con, m, by_kind(con.execute(GROUPED % "first_month <= ? AND last_month >= ?", (m, m))),
+                        by_kind(con.execute(GROUPED % "first_month = ?", (m,))),
+                        by_kind(con.execute(GROUPED % "last_month = ?", (add_months(m, -1),))))
+            if m.endswith("-12"):
+                y = m[:4]
+                write_year(con, y, by_kind(con.execute(GROUPED % "first_month <= ? AND last_month >= ?", (y + "-12", y + "-01"))),
+                           by_kind(con.execute(GROUPED % "first_month BETWEEN ? AND ?", (y + "-01", y + "-12"))))
+            months += 1
+            m = add_months(m, 1)
+        con.execute("INSERT OR REPLACE INTO state (name, value) VALUES ('open_month', ?)", (this_month,))
+    con.execute("INSERT INTO state (name, value) VALUES ('history_since', ?)", (today,))
+    days = con.execute("SELECT COUNT(*) FROM days WHERE kind = ''").fetchone()[0]
+    if days or months:
+        out.write("The history starts with what the count held: %d day(s) of checks without an id, and %d month(s) from the installs' first "
+                  "and last months.\n" % (days, months))
+
+
+# ── the page's data file ─────────────────────────────────────────────────────────────────────────────────────────
+
+def iso_week(d):
+    y, w, _ = d.isocalendar()
+    return "%04d-W%02d" % (y, w)
+
+
+def split(raw, periods, divisors, limit, public):
+    """{key: {period: sum}} as {"keys": [...], "rows": [[...], ...]}: the `limit` largest keys by the latest full period (every key when
+    limit is None), the rest summed as "other". With divisors, each sum becomes the period's average per day. In the public form a
+    value under 5 of a country is summed into "other" for its period, so a country is named only where it has 5 or more."""
+    if not periods:
+        return {"keys": [], "rows": []}
+    full = len(periods) - 1 if divisors is None or not divisors[-1][1] else max(len(periods) - 2, 0)
+    rank_at = periods[full]
+
+    def value(s, i):
+        return round(s / divisors[i][0]) if divisors else s
+
+    ranked = sorted(raw, key=lambda k: (-raw[k].get(rank_at, 0), -sum(raw[k].get(p, 0) for p in periods), k))
+    if public:
+        ranked = [k for k in ranked if not COUNTRY.fullmatch(k) or any(value(raw[k].get(p, 0), i) >= OTHER_BELOW for i, p in enumerate(periods))]
+    named = [k for k in (ranked if limit is None else ranked[:limit]) if any(raw[k].get(p) for p in periods)]
+    chosen = set(named)
+    rest = [k for k in raw if k not in chosen]
+    rows = {k: [value(raw[k].get(p, 0), i) for i, p in enumerate(periods)] for k in named}
+    other = [value(sum(raw[k].get(p, 0) for k in rest), i) for i, p in enumerate(periods)]
+    if public:
+        for k in named:
+            if COUNTRY.fullmatch(k):
+                for i, v in enumerate(rows[k]):
+                    if 0 < v < OTHER_BELOW:
+                        other[i] += v
+                        rows[k][i] = 0
+        named = [k for k in named if any(rows[k])]
+    keys = [k or "unknown" for k in named]
+    out = [rows[k] for k in named]
+    if any(other):
+        keys.append("other")
+        out.append(other)
+    return {"keys": keys, "rows": out}
+
+
+def use_block(periods, totals, splits, divisors, public, partial):
+    """One switch position of the totals of the days: the installs in use (checks; an average per day past a day), new installs and
+    updates (summed), and the installs in use by version, system and country."""
+    def value(s, i):
+        return round(s / divisors[i][0]) if divisors else s
+    return {"t": periods, "partial": partial,
+            "in_use": [value(totals.get(p, (0, 0, 0))[0], i) for i, p in enumerate(periods)],
+            "new": [totals.get(p, (0, 0, 0))[1] for p in periods],
+            "updates": [totals.get(p, (0, 0, 0))[2] for p in periods],
+            "version": split(splits["version"], periods, divisors, TOP, public),
+            "system": split(splits["system"], periods, divisors, None, public),
+            "country": split(splits["country"], periods, divisors, TOP, public)}
+
+
+def periods_of(first, last, step):
+    """The periods from the day `first` to the day `last`, each as (key, days of it in that span, whether it goes on past `last`)."""
+    out, d = [], first
+    while d <= last:
+        key = step(d)
+        n, e = 0, d
+        while e <= last and step(e) == key:
+            n += 1
+            e += datetime.timedelta(days=1)
+        out.append((key, n, step(e) == key))
+        d = e
+    return out
+
+
+def gather(rows, step):
+    """Rows of (day or month, kind, key, checks, new, updates) summed per period: (totals {period: [c, n, u]}, splits {kind: {key: {period: c}}})."""
+    totals, splits = {}, {"version": {}, "system": {}, "country": {}}
+    for when, kind, key, c, n, u in rows:
+        p = step(when)
+        if kind == "":
+            t = totals.setdefault(p, [0, 0, 0])
+            t[0] += c
+            t[1] += n
+            t[2] += u
+        elif kind in splits:
+            s = splits[kind].setdefault(key, {})
+            s[p] = s.get(p, 0) + c
+    return totals, splits
+
+
+def data_file(con, now, private):
+    """The page's data, as a dict: totals only, and none of them grows in number with the installs."""
+    today = now.date()
+    yesterday = today - datetime.timedelta(days=1)
+    this_month = today.isoformat()[:7]
+    public = not private
+    first = con.execute("SELECT MIN(day) FROM days WHERE kind = ''").fetchone()[0]
+    use = {}
+    if first is not None and datetime.date.fromisoformat(first) <= yesterday:
+        first_day = datetime.date.fromisoformat(first)
+        # days and weeks: the days of the last 104 weeks, read once
+        week_start = yesterday - datetime.timedelta(days=yesterday.weekday() + 7 * (WEEKS_SHOWN - 1))
+        start = max(first_day, week_start)
+        rows = con.execute("SELECT day, kind, key, checks, new, updates FROM days WHERE day >= ? AND day <= ?",
+                           (start.isoformat(), yesterday.isoformat())).fetchall()
+        day_start = max(first_day, yesterday - datetime.timedelta(days=DAYS_SHOWN - 1))
+        days = [p[0] for p in periods_of(day_start, yesterday, lambda d: d.isoformat())]
+        totals, splits = gather([r for r in rows if r[0] >= day_start.isoformat()], lambda d: d)
+        use["day"] = use_block(days, totals, splits, None, public, False)
+        weeks = periods_of(start, yesterday, iso_week)
+        week_of = {}
+        totals, splits = gather(rows, lambda d: week_of.get(d) or week_of.setdefault(d, iso_week(datetime.date.fromisoformat(d))))
+        use["week"] = use_block([p[0] for p in weeks], totals, splits, [(p[1], p[2]) for p in weeks], public, weeks[-1][2])
+        # months and years: every day there is, summed per month by the file
+        rows = con.execute("SELECT substr(day, 1, 7), kind, key, SUM(checks), SUM(new), SUM(updates) FROM days WHERE day <= ? "
+                           "GROUP BY 1, 2, 3", (yesterday.isoformat(),)).fetchall()
+        months = periods_of(first_day, yesterday, lambda d: d.isoformat()[:7])
+        totals, splits = gather(rows, lambda m: m)
+        use["month"] = use_block([p[0] for p in months], totals, splits, [(p[1], p[2]) for p in months], public, months[-1][2])
+        years = periods_of(first_day, yesterday, lambda d: d.isoformat()[:4])
+        totals, splits = gather(rows, lambda m: m[:4])
+        use["year"] = use_block([p[0] for p in years], totals, splits, [(p[1], p[2]) for p in years], public, years[-1][2])
+
+    # the installs seen, from the snapshots of the months and years, and the month and year so far from the rows of the ids
+    def count(where, *args):
+        return con.execute("SELECT COUNT(*) FROM installs WHERE " + where, args).fetchone()[0]
+
+    snap = con.execute("SELECT month, seen, new, gone FROM months WHERE kind = '' AND key = '' AND month < ? ORDER BY month", (this_month,)).fetchall()
+    seen_now, new_now = count("last_month = ?", this_month), count("first_month = ?", this_month)
+    unique = {"month": {"t": [r[0] for r in snap] + [this_month], "partial": True,
+                        "seen": [r[1] for r in snap] + [seen_now], "new": [r[2] for r in snap] + [new_now],
+                        "gone": [r[3] for r in snap] + [None]}}
+    y = this_month[:4]
+    ysnap = con.execute("SELECT year, seen, new FROM years WHERE kind = '' AND key = '' AND year < ? ORDER BY year", (y,)).fetchall()
+    unique["year"] = {"t": [r[0] for r in ysnap] + [y], "partial": True,
+                      "seen": [r[1] for r in ysnap] + [count("last_month >= ?", y + "-01")],
+                      "new": [r[2] for r in ysnap] + [count("first_month >= ?", y + "-01")]}
+    if snap:
+        bar_month, partial = snap[-1][0], False
+        raw = {k: {bar_month: n} for k, n in con.execute("SELECT key, seen FROM months WHERE month = ? AND kind = 'country'", (bar_month,))}
+    else:
+        bar_month, partial = this_month, True
+        raw = {k or "": {bar_month: n} for k, n in con.execute("SELECT country, COUNT(*) FROM installs WHERE last_month = ? GROUP BY country", (this_month,))}
+    bars = split(raw, [bar_month], None, TOP, public)
+    unique["countries"] = {"month": bar_month, "partial": partial, "keys": bars["keys"], "seen": [r[0] for r in bars["rows"]]}
+
+    in_use = con.execute("SELECT checks FROM days WHERE day = ? AND kind = '' AND key = ''", (yesterday.isoformat(),)).fetchone()
+    all_time = con.execute("SELECT COALESCE(SUM(new), 0) FROM months WHERE kind = '' AND key = '' AND month < ?", (this_month,)).fetchone()[0] + new_now
+    return {"form": "private" if private else "public",
+            "written": now.strftime("%Y-%m-%dT%H:00Z"),
+            "attribution": ATTRIBUTION,
+            "numbers": {"yesterday": yesterday.isoformat(), "in_use": in_use[0] if in_use else None, "month": this_month,
+                        "unique": seen_now, "new": new_now, "all_time": all_time},
+            "use": use, "unique": unique}
+
+
+def write_data(con, path, now, private, changed):
+    """The data file, written whole beside itself and moved into place, readable by the web server. Not rewritten when nothing was read,
+    it is of the same form and it was written the same day."""
+    form = "private" if private else "public"
+    if not changed:
+        try:
+            with open(path, encoding="utf-8") as f:
+                was = json.load(f)
+            if was.get("form") == form and str(was.get("written", ""))[:10] == now.date().isoformat():
+                return False
+        except (OSError, ValueError, AttributeError):
+            pass
+    text = json.dumps(data_file(con, now, private), separators=(",", ":"), ensure_ascii=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, 0o644)   # the service's umask keeps its own files to itself; this one is the web server's to serve
+    os.replace(tmp, path)
+    return True
+
+
+# ── the digest ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+def digest(db, logs, countries_path, now, out, data=None, private=False):
+    con = sqlite3.connect(db)
+    con.execute("PRAGMA secure_delete = ON")   # a removed row's bytes are overwritten, not left behind in the file
+    con.executescript(SCHEMA)
+    today = (now.year, now.month)
+    this_month = "%04d-%02d" % today
+
+    countries = None
+    if countries_path and os.path.isfile(countries_path):
+        countries = Countries(countries_path)
+        age = months_between(countries.month(), today)
+        if age > 3:
+            out.write("The country database %s is from %04d-%02d, more than three months ago. Place this month's file from DB-IP "
+                      "(dbip-country-lite-YYYY-MM.csv.gz) as the instruction sheet says; until then the countries are as old as it.\n"
+                      % (countries_path, countries.month()[0], countries.month()[1]))
+    else:
+        out.write("The country database %s is missing. The installs are counted with the country unknown, and an install gets its "
+                  "country when it is next seen after the file is in place. The instruction sheet says where to get it.\n"
+                  % (countries_path or "(none named)"))
+
+    backfill(con, now, out)
+    reading = Reading(con, countries)
+    read_logs(con, reading, logs)
+    if reading.open_month is not None and reading.open_month < this_month:
+        reading.close_through(this_month)   # the first run of a month with no line of it yet
+
+    cur = con.execute("DELETE FROM installs WHERE last_month < ?", (add_months(this_month, -KEEP_MONTHS),))
+    removed = cur.rowcount
+    con.commit()
+    if removed:
+        con.execute("VACUUM")   # and the file shrinks back
+    said = reading.said
+    out.write("Read %d new check(s) with an id (%d install(s) seen for the first time) and %d without; %d line(s) were not "
+              "checks of the program, and %d carried an id the program does not make. %d install(s) not seen for 12 months were "
+              "removed.\n" % (said["with an id"], reading.new, said["without an id"], said["not ours"], said["refused"], removed))
+    if reading.closed:
+        out.write("Wrote the totals of %d month(s) that ended.\n" % reading.closed)
+    ok = True
+    if data:
+        changed = any(said.values()) or reading.closed or removed
+        try:
+            if write_data(con, data, now, private, changed):
+                out.write("Wrote the page's data, in its %s form, to %s.\n" % ("private" if private else "public", data))
+        except OSError as e:
+            out.write("The page's data could not be written to %s (%s). The count itself is kept; the instruction sheet says how the "
+                      "page's folder is made.\n" % (data, e.strerror or e))
+            ok = False
+    con.close()
+    return ok
+
+
+# ── the report ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+def version_key(v):
+    return tuple(int(x) for x in v.split("."))
+
+
+def report(db, now, out):
+    con = sqlite3.connect(db)
+    con.executescript(SCHEMA)
+    rows = con.execute("SELECT version, os, arch, country, last_month FROM installs").fetchall()
+    today = (now.year, now.month)
+    recent = sum(1 for r in rows if months_between(month_of(r[4]), today) <= 1)
+    out.write("ResearchZosho installs, counted %s from the site's log\n\n" % now.date().isoformat())
+    out.write("Installs seen in the last 12 months: %d\n" % len(rows))
+    out.write("  of them seen this month or last month: %d\n" % recent)
+
+    def table(title, counts, order=None):
+        out.write("\n%s\n" % title)
+        if not counts:
+            out.write("  none\n")
+            return
+        keys = order(counts) if order else sorted(counts, key=lambda k: (-counts[k], k))
+        width = max(len(k) for k in keys)
+        for k in keys:
+            out.write("  %-*s  %d\n" % (width, k, counts[k]))
+
+    versions = {}
+    for r in rows:
+        versions[r[0]] = versions.get(r[0], 0) + 1
+    table("By version", versions, lambda c: sorted(c, key=version_key, reverse=True))
+
+    systems = {}
+    for r in rows:
+        k = "%s on %s" % (SYSTEM_NAMES.get(r[1], r[1]), r[2])
+        systems[k] = systems.get(k, 0) + 1
+    table("By system", systems)
+
+    countries, unknown = {}, 0
+    for r in rows:
+        if r[3]:
+            countries[r[3]] = countries.get(r[3], 0) + 1
+        else:
+            unknown += 1
+    shown, other, few = {}, 0, 0
+    for c, n in countries.items():
+        if n < OTHER_BELOW:
+            other += n
+            few += 1
+        else:
+            shown[c] = n
+    keys = sorted(shown, key=lambda k: (-shown[k], k))
+    if other:
+        label = "other (%d countr%s with fewer than %d each)" % (few, "y" if few == 1 else "ies", OTHER_BELOW)
+        shown[label] = other
+        keys.append(label)
+    if unknown:
+        shown["unknown"] = unknown
+        keys.append("unknown")
+    table("By country", shown, lambda c: keys)
+
+    since = (now.date() - datetime.timedelta(days=30)).isoformat()
+    checks = dict(con.execute("SELECT version, SUM(count) FROM checks WHERE day > ? GROUP BY version", (since,)).fetchall())
+    table("Checks without an id in the last 30 days, by version", checks, lambda c: sorted(c, key=version_key, reverse=True))
+    con.close()
+    out.write("\n%s\n" % ATTRIBUTION)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="count-installs", description="ResearchZosho's install count, from the web server's log of /v1/latest.")
+    sub = p.add_subparsers(dest="command", required=True)
+    d = sub.add_parser("digest", help="read the log into the count")
+    d.add_argument("--db", required=True, help="the count's SQLite file (outside the web folder)")
+    d.add_argument("--log", action="append", required=True, help="the log file of /v1/latest; the rolled files beside it are read too")
+    d.add_argument("--countries", help="DB-IP's IP to Country Lite CSV (.csv or .csv.gz)")
+    d.add_argument("--data", help="write the page's data file here (JSON, totals only)")
+    d.add_argument("--private", action="store_true", help="the data file names every country as counted (the default sums the few as other)")
+    d.add_argument("--now", help=argparse.SUPPRESS)
+    r = sub.add_parser("report", help="print the counts")
+    r.add_argument("--db", required=True)
+    r.add_argument("--now", help=argparse.SUPPRESS)
+    a = p.parse_args(argv)
+    now = datetime.datetime.fromisoformat(a.now) if a.now else datetime.datetime.now(datetime.timezone.utc)
+    if a.command == "digest":
+        if a.private and not a.data:
+            p.error("--private is the form of the data file: name the file with --data")
+        return 0 if digest(a.db, a.log, a.countries, now, sys.stdout, a.data, a.private) else 1
+    else:
+        if not os.path.isfile(a.db):
+            sys.stderr.write("There is no count at %s yet: the digest makes it the first time it runs.\n" % a.db)
+            return 1
+        report(a.db, now, sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

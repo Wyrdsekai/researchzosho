@@ -68,6 +68,25 @@ class OperatorPagesTest {
 
     List<String> acts(String account) throws Exception { return store.audits(account, 0, 500).stream().map(AccountStore.Audit::act).toList(); }
 
+    /**
+     * A library removed at once is written down to go in its own folder, and then its key and that folder go ("delete now"). The operator's
+     * page drawn in that moment looks at the folder as it lies (is it there to take back?), never by a plain path into the library, which
+     * strict mode refuses.
+     */
+    @Test
+    void theOperatorsPageLooksAtALibrarysFolderWrittenDownToGoAsItLies(@TempDir Path tmp) throws Exception {
+        root = tmp.resolve("accounts");
+        Config.set(AccountService.ROOT, root.toString());
+        store = AccountStore.open(root.resolve("accounts.db").toString());
+        svc = AccountService.start(store, "127.0.0.1", 0, issuer -> new Nodes(store, issuer, null));
+        AccountStore.Library lib = AccountService.newAccount(store, root, "Ann Example", "", false, "the test").library();
+        store.libraryState(lib.id(), "removed");
+        store.aside(LibraryPlaces.folder(lib).toString(), lib.id(), "removed", System.currentTimeMillis(), "");
+        StringBuilder page = new StringBuilder();
+        OperatorPages.libraries(page, svc);
+        assertTrue(page.toString().contains("Take it back"), page.toString());
+    }
+
     @Test
     void aPersonMakesLibrariesUpToTheNumberAnAccountKeepsAndLetsOneGoAfterItIsAsked(@TempDir Path tmp) throws Exception {
         root = tmp.resolve("accounts");
@@ -131,9 +150,10 @@ class OperatorPagesTest {
         assertEquals(403, post(annCookie, AccountPages.OPERATOR, "op=account-suspend&account=" + b + "&confirm=yes").statusCode());
         assertEquals("active", store.account(b).state());
         String page = get(oc, AccountPages.OPERATOR).body();
-        for (String shown : List.of("href=\"#libraries\"", "id=\"accounts\"", "id=\"libraries\"", "id=\"nodes\"", "id=\"caps\"", "id=\"audit\"", "Make an account", "Make a library for", "Take in a library",
+        for (String shown : List.of("href=\"#libraries\"", "id=\"accounts\"", "id=\"libraries\"", "id=\"nodes\"", "id=\"caps\"", "id=\"audit\"", "Make an account", "Make a library for",
                 "value=\"account-suspend\"", "value=\"library-move\"", "node_one", "http://10.0.0.3:4690", "answers (", "12 MB", "asleep", "no copy", "your own account", "libraries an account keeps"))
             assertTrue(page.contains(shown), "the operator's page shows " + shown);
+        assertFalse(page.contains("value=\"library-take\"><label>"), "over the web no folder is named to take in: only a library the service set aside is taken back (stage 4b)");
 
         // an account made: asked, then made, its join link shown once
         HttpResponse<String> made = act(oc, "op=account-make&name=" + enc("Cy Example") + "&mail=&admin=", "Make an account for Cy Example?");
@@ -206,12 +226,16 @@ class OperatorPagesTest {
         for (String form : List.of("op=account-suspend&account=" + a, "op=account-unsuspend&account=" + a, "op=account-delete&account=" + a, "op=account-delete&account=" + a + "&when=now",
                 "op=account-make&name=" + enc("Dee Example") + "&mail=&admin=yes", "op=account-link&account=" + a, "op=library-make&account=" + a + "&title=" + enc("A third"),
                 "op=library-move&library=" + ann.library().id(), "op=library-release&library=" + ann.library().id(), "op=library-delete&library=" + ann.library().id(),
-                "op=library-delete&library=" + ann.library().id() + "&when=now", "op=library-take&path=" + enc(tmp.resolve("x").toString()) + "&account=" + a)) {
+                "op=library-delete&library=" + ann.library().id() + "&when=now")) {
             String q = post(oc, AccountPages.OPERATOR, form).body();
             String said = q.substring(q.indexOf("<main>"), q.indexOf("<form method=\"post\""));
             assertTrue(said.contains(" will "), form + " says what will happen: " + said);
             assertFalse(said.matches("(?s).*</b> (is|goes|gets) .*"), form + ": " + said);
         }
+
+        // over the web a folder that is not one the service set aside is not taken in, said one way whatever is there (stage 4b)
+        for (String path : List.of(tmp.resolve("x").toString(), tmp.toString(), "relative/x", "/etc"))
+            assertEquals("/operator?note=" + AccountsCli.NOT_SET_ASIDE + "#libraries", note(post(oc, AccountPages.OPERATOR, "op=library-take&path=" + enc(path) + "&account=" + a)), path);
 
         String dir = System.getenv("RZ_SCREENSHOTS");
         if (dir != null && !dir.isBlank()) {

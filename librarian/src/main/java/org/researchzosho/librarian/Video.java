@@ -2,6 +2,8 @@ package org.researchzosho.librarian;
 
 import org.researchzosho.tools.Outbound;
 import org.researchzosho.Config;
+import org.researchzosho.files.KeyProblem;
+import org.researchzosho.files.Layer;
 import org.researchzosho.tools.VideoText;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -11,10 +13,12 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.LongPredicate;
 import java.net.InetSocketAddress;
 import java.net.ProxySelector;
 import java.net.URI;
@@ -25,10 +29,14 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
 import java.time.Duration;
 import java.time.Instant;
@@ -533,32 +541,151 @@ public final class Video {
 
     // ── the captions kept ─────────────────────────────────────────────────────────────────────────────
 
-    /** Where the caption tracks read are kept: {@code <id>.<lang>.json3}, written by yt-dlp in the same call as the details, or by the fetch. */
-    public static Path captionsDir() {
-        Path d = dir().resolve("captions");
-        try { Files.createDirectories(d); } catch (IOException ignored) { }
-        return d;
-    }
+    /**
+     * Where the caption tracks read are kept: {@code <id>.<lang>.json3}, a part of the home of its own ({@code captions}), encrypted where
+     * the home's content is: they hold what was said in the videos a person read. The fetch writes a track here itself; yt-dlp, which writes
+     * files by their text and cannot write into an encrypted part, writes its tracks into the temporary folder ({@link #tracksOut}), and the
+     * program takes them in ({@link #ytdlpTracks}).
+     */
+    public static Path captionsDir() { return Layer.part(dir().resolve("captions"), "captions"); }   // made when the first track is kept, never by a look: a part made by a look would be an encrypted part of a home that keeps nothing in it
 
     /** The kept track for a video in a language — the language's own, else YouTube's original-language track ({@code -orig}) — or null. */
     public static Path keptCaption(String videoId, String language) {
         if (videoId == null || language == null || language.isBlank()) return null;
+        Path dir = captionsDir();
         for (String lang : new String[]{language, language + "-orig"}) {
-            Path p = captionsDir().resolve(videoId + "." + lang + ".json3");
-            if (Files.isRegularFile(p)) return p;
+            Path p = dir.resolve(videoId + "." + lang + ".json3");
+            try { if (Files.readAttributes(p, BasicFileAttributes.class).isRegularFile()) return p; }
+            catch (NoSuchFileException none) { /* not kept in this language */ }
+            catch (IOException e) { KeyProblem.loud(e); }   // the part with its key missing: its sentence, never "not kept"
         }
         return null;
     }
 
     /** Keeps a track fetched by its address, so the next question about the video reads it from here. */
     public static void keepCaption(String videoId, String language, String json3) {
-        try { Files.writeString(captionsDir().resolve(videoId + "." + language + ".json3"), json3); } catch (IOException ignored) { }
+        try { Path d = captionsDir(); Files.createDirectories(d); Files.writeString(d.resolve(videoId + "." + language + ".json3"), json3); } catch (IOException e) { KeyProblem.loud(e); }
     }
 
     /** How many caption tracks are kept. */
     public static int captionsHeld() {
         try (Stream<Path> s = Files.list(captionsDir())) { return (int) s.filter(p -> p.getFileName().toString().endsWith(".json3")).count(); }
-        catch (IOException e) { return 0; }
+        catch (IOException e) { KeyProblem.loud(e); return 0; }
+    }
+
+    /** The start of the name of a folder of tracks in the video tools' temporary folder; the rest is the number of the process that writes into it. */
+    static final String TRACKS = "captions-";
+    /** Held while tracks are taken in, and while a call of this process says it writes tracks. */
+    private static final Object TAKE = new Object();
+    /** How many calls of this process write tracks now (under {@link #TAKE}). */
+    private static int writing = 0;
+    /** Whether a process of the given number runs; a test stands in for it. */
+    public static volatile LongPredicate alive = pid -> ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false);
+
+    /** The folder this process's yt-dlp calls write caption tracks into: plain, short-lived, in the video tools' temporary folder. */
+    static Path tracksFolder() { return dir().resolve("tmp").resolve(TRACKS + ProcessHandle.current().pid()); }
+
+    /** yt-dlp's {@code -o} for a call that writes caption tracks ({@code <id>.<lang>.json3}), its folder made: give the call to {@link #ytdlpTracks}. */
+    public static String tracksOut() {
+        Path d = tracksFolder();
+        try { Files.createDirectories(d); } catch (IOException ignored) { }
+        return d.resolve("%(id)s").toString();
+    }
+
+    /**
+     * One yt-dlp call that writes caption tracks into {@link #tracksOut}, as {@link #ytdlp(List, Duration, long)}, and then the take: each
+     * whole track there moved into {@link #captionsDir} through the file layer, the same road whatever the home's form (a plain home keeps
+     * the same file in the same place, an encrypted one keeps it sealed).
+     */
+    public static Result ytdlpTracks(List<String> args, Duration timeout, long pace) {
+        synchronized (TAKE) { writing++; }
+        try { return ytdlp(args, timeout, pace); }
+        finally {
+            synchronized (TAKE) { writing--; takeTracks(); }
+        }
+    }
+
+    /**
+     * The tracks in the temporary folder taken into the captions' part, each removed there once it is in. This process's own folder gives
+     * its whole tracks (yt-dlp writes a track under another name until it is whole), and what else is in it goes once none of its calls
+     * writes. A folder of a process that has ended (stopped between its call and its take) is claimed by a rename, so one process takes it:
+     * its whole tracks taken in, the rest (a track cut off half way) removed with the folder. A folder of another process that runs is left
+     * to it. A track that cannot go in goes with the rest of its folder all the same, so nothing of one stays there in the clear; a missing
+     * key of the part is then said. The number of tracks taken in.
+     */
+    static int takeTracks() {
+        synchronized (TAKE) {
+            Path tmp = dir().resolve("tmp");
+            long me = ProcessHandle.current().pid();
+            List<Path> folders = new ArrayList<>();
+            try (DirectoryStream<Path> d = Files.newDirectoryStream(tmp, TRACKS + "*")) { for (Path f : d) folders.add(f); }
+            catch (IOException none) { return 0; }
+            Path into = captionsDir();
+            int taken = 0;
+            UncheckedIOException keyless = null;
+            for (Path f : folders) {
+                String name = f.getFileName().toString();
+                long owner = ownerOf(name);
+                if (owner < 0 || !Files.isDirectory(f, LinkOption.NOFOLLOW_LINKS)) continue;
+                boolean own = name.equals(TRACKS + me);
+                if (owner != me && alive.test(owner)) continue;   // another process's, at work
+                Path from = f;
+                if (owner != me) {
+                    try { from = Files.move(f, tmp.resolve(TRACKS + me + "-" + Long.toHexString(System.nanoTime()))); }
+                    catch (IOException claimed) { continue; }   // another process claimed it first
+                }
+                List<Path> in = new ArrayList<>();
+                try (DirectoryStream<Path> d = Files.newDirectoryStream(from)) { for (Path x : d) in.add(x); }
+                catch (IOException gone) { continue; }
+                for (Path x : in) {
+                    if (!x.getFileName().toString().endsWith(".json3") || !Files.isRegularFile(x, LinkOption.NOFOLLOW_LINKS)) continue;
+                    try { Files.createDirectories(into); Files.move(x, into.resolve(x.getFileName().toString()), StandardCopyOption.REPLACE_EXISTING); taken++; }
+                    catch (IOException e) {   // gone meanwhile (another take), or it cannot go in: it goes with the folder's rest below, or at the next take
+                        try { KeyProblem.loud(e); } catch (UncheckedIOException k) { if (keyless == null) keyless = k; }
+                    }
+                }
+                try {
+                    if (!own) LibraryPlaces.remove(from);
+                    else if (writing == 0) LibraryPlaces.empty(from);
+                } catch (IOException ignored) { /* the next take removes it */ }
+            }
+            if (keyless != null) throw keyless;
+            return taken;
+        }
+    }
+
+    /** The process a folder of tracks is named for ({@code captions-<pid>}, or {@code captions-<pid>-<claim>} once claimed); -1 when it is not one. */
+    static long ownerOf(String folder) { return ownerOf(folder, TRACKS); }
+
+    /**
+     * A folder of its own in the video tools' temporary folder {@code tmp} for one piece of work of a program outside the process, which reads
+     * and writes files by their text and so cannot reach into an encrypted part ({@code <kind><pid>-<n>}): plain and short-lived, removed by
+     * the caller when the work is done. A folder of the same kind that a process left when it was stopped in the middle is removed first, with
+     * what is in it, and never taken in (what it held is fetched or opened again when it is next needed); one of a process that runs is left
+     * to it.
+     */
+    static Path scratch(Path tmp, String kind) throws IOException {
+        long me = ProcessHandle.current().pid();
+        List<Path> folders = new ArrayList<>();
+        try (DirectoryStream<Path> d = Files.newDirectoryStream(tmp, kind + "*")) { for (Path f : d) folders.add(f); }
+        catch (NoSuchFileException none) { /* no temporary folder yet */ }
+        for (Path f : folders) {
+            long owner = ownerOf(f.getFileName().toString(), kind);
+            if (owner < 0 || owner == me || alive.test(owner)) continue;   // not one, this process's own, or another's at work
+            try { LibraryPlaces.remove(f); } catch (IOException ignored) { /* removed meanwhile, or by the next call */ }
+        }
+        Files.createDirectories(tmp);
+        return Files.createTempDirectory(tmp, kind + me + "-");
+    }
+
+    /** The process a folder in the temporary folder named {@code <prefix><pid>} or {@code <prefix><pid>-<more>} is named for; -1 when it is not one. */
+    static long ownerOf(String folder, String prefix) {
+        if (!folder.startsWith(prefix)) return -1;
+        String rest = folder.substring(prefix.length());
+        int dash = rest.indexOf('-');
+        String n = dash < 0 ? rest : rest.substring(0, dash);
+        if (n.isEmpty() || n.length() > 18 || !n.chars().allMatch(Character::isDigit)) return -1;
+        return Long.parseLong(n);
     }
 
     /**
@@ -649,7 +776,12 @@ public final class Video {
         sb.append("  tunnel (").append(CONTAINER_VPN).append("): ").append(state(CONTAINER_VPN)).append(state(CONTAINER_VPN).equals("running") ? (tunnelAnswers() ? ", YouTube answers through it" : ", YouTube does not answer through it") : "").append('\n');
         sb.append("  token provider (").append(CONTAINER_POT).append("): ").append(state(CONTAINER_POT)).append(state(CONTAINER_POT).equals("running") ? (providerAnswers() ? ", answers" : ", does not answer") : "").append('\n');
         sb.append("  yt-dlp: ").append(Files.exists(ytdlp()) ? ytdlp().toString() : "not installed").append('\n');
-        if (installed()) { int held = captionsHeld(); sb.append("  captions kept: ").append(held == 0 ? "none yet" : held + " track" + (held == 1 ? "" : "s")).append(" (").append(captionsDir()).append(")\n"); }
+        if (installed()) {
+            String kept;
+            try { int held = captionsHeld(); kept = held == 0 ? "none yet" : held + " track" + (held == 1 ? "" : "s"); }
+            catch (UncheckedIOException keyless) { kept = keyless.getMessage(); }   // the part's key missing: its sentence
+            sb.append("  captions kept: ").append(kept).append(" (").append(captionsDir()).append(")\n");
+        }
         String ws = state(CONTAINER_WHISPER);
         sb.append("  transcription (").append(CONTAINER_WHISPER).append(", ").append(whisperModel()).append("): ").append(ws).append(ws.equals("running") ? (transcriptionReady() ? ", answers" : ", not answering yet (its model downloads on first use)") : "").append('\n');
         String refusal = refusal();

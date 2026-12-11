@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.8.8
+
+What's new: your library can be encrypted on its disk, a program can run an account service's accounts, Amazon Bedrock under an account service, a check for new versions on researchzosho.org that also counts installs, and bug fixes.
+
+### New
+
+- **Encrypt your library on its disk.** `researchzosho settings set encryption on`, or the Settings page, or the chat. The first step makes the keys and says where they are; the second, once you have copied that folder, encrypts the library where it is. Turning it off opens it again. Read [ENCRYPTION.md](docs/ENCRYPTION.md) first: without the keys an encrypted library cannot be read again.
+- With the library, your own content in the settings folder is encrypted too: recalls, preferences, your shelf, and the pictures and captions kept from videos.
+- The second step and turning it off are taken only from you: at a terminal, on the Settings page in your own browser, or in the chat. An AI assistant's tools and API keys cannot take them.
+- Encrypting or opening a library can be stopped at any moment and finishes the next time.
+- Encryption works on Linux, macOS and Windows.
+- **Encryption under an account service.** `accounts_encryption` is `off`, `optional`, `default` or `required`. The person who keeps a library turns it on from their account page, the chat or their assistant, and off on their account page. `researchzosho accounts master-key` makes and rotates the service's master key.
+- **Operator keys.** A program can make and run an account service's accounts over HTTP.
+- **Amazon Bedrock under an account service.** The service's libraries can use Bedrock models through the service.
+- **One run per key.** A program that starts a research run can give a key of its own; asking again with that key within seven days gives the same run. The same key with another question is refused.
+- **`log_words`** says whether the program's log keeps the words of questions. Under an account service it keeps none unless you set it.
+- The person who keeps a library can read who used it, and a program can be told when a use ends.
+- **A check on researchzosho.org.** ResearchZosho asks its own site once a day whether a newer version is out, and GitHub when the site does not answer.
+- **Counting installs.** When it is installed, when it updates and once a month, that check carries a random id, so the project can count installs by version, system and country. `researchzosho settings set install_count off` or `DO_NOT_TRACK=1` turns it off. [PRIVACY.md](docs/PRIVACY.md) says what is sent and kept.
+- Over the web, whoever runs a service takes back only a library the service set aside. Any other folder is taken in with `researchzosho accounts take` at the service's machine.
+- For programs that use the API: a run stopped at a spending cap reads `capped`, and the `spent` notice carries three more fields.
+
+### Bug fixes
+
+- Turning updates off (`update off`) did not stop the check behind the pages and `status`.
+- A copy run from its source code asked GitHub for the latest version.
+- Each library under an account service asked GitHub once a day; now only the service asks.
+- A service that restarted again and again asked at each start, and an offline machine asked every hour.
+- `researchzosho accounts remove` at the command line did not tell the spending plug-in.
+- A research run started twice at the same moment with one key could start two runs.
+
 ## 0.8.7
 
 What's new: AI assistants like Claude and ChatGPT can use your library, a free try of the quick answer without an account, you can remove a picture, and bug fixes.

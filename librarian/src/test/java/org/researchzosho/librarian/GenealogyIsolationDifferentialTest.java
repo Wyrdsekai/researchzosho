@@ -143,7 +143,7 @@ class GenealogyIsolationDifferentialTest {
         }
     }
 
-    /** Every surface of one library, by name. */
+    /** Every surface of one library, by name; its vault is compared on its own (theVaultOfAnOrdinaryLibraryIsTheSameWithGenealogyOnAndOff). */
     static Map<String, String> surfaces(LibraryStore store, Path tmp) throws Exception {
         Map<String, String> out = new LinkedHashMap<>();
         Path root = store.root();
@@ -161,15 +161,6 @@ class GenealogyIsolationDifferentialTest {
             ObjectNode a = M.createObjectNode(); a.put("focus", focus); a.put("depth", 2); a.putObject("patron").put("did", "person");
             out.put("library_map " + focus, mask(p.map(a).toString(), root));
         }
-        // the vault's notes
-        Path vault = tmp.resolve(root.getFileName() + "-vault");
-        Vault.generate(store, vault);
-        StringBuilder v = new StringBuilder();
-        try (Stream<Path> s = Files.walk(vault)) {
-            for (Path f : s.filter(Files::isRegularFile).filter(f -> f.toString().endsWith(".md")).sorted().toList())
-                v.append("== ").append(vault.relativize(f)).append('\n').append(Files.readString(f, StandardCharsets.UTF_8)).append('\n');
-        }
-        out.put("vault", mask(v.toString(), root));
         // what each question's run is shown: the library's block, the planner, every worker, the critic, the writer, and the tools
         for (int i = 0; i < QUESTIONS.size(); i++) {
             String q = QUESTIONS.get(i);
@@ -315,6 +306,18 @@ class GenealogyIsolationDifferentialTest {
         if (n.isContainerNode()) n.forEach(c -> asked(c, question, out));
     }
 
+    /** The vault's notes of a library, masked as the other surfaces are. */
+    static String vault(LibraryStore store, Path tmp) throws Exception {
+        Path root = store.root(), vault = tmp.resolve(root.getFileName() + "-vault");
+        Vault.generate(store, vault);
+        StringBuilder v = new StringBuilder();
+        try (Stream<Path> s = Files.walk(vault)) {
+            for (Path f : s.filter(Files::isRegularFile).filter(f -> f.toString().endsWith(".md")).sorted().toList())
+                v.append("== ").append(vault.relativize(f)).append('\n').append(Files.readString(f, StandardCharsets.UTF_8)).append('\n');
+        }
+        return mask(v.toString(), root);
+    }
+
     @Test
     void anOrdinaryLibraryLooksTheSameWithGenealogyOnAndOff(@TempDir Path tmp) throws Exception {
         LibraryStore a = fixture(tmp.resolve("a").resolve("lib"), false);
@@ -363,6 +366,24 @@ class GenealogyIsolationDifferentialTest {
         checks.add(() -> assertFalse(where.stream().anyMatch(k -> k.matches("(protocol result|filed args|known|run) [a-f].*")), "and no ordinary one is: " + where));
         System.out.println("surfaces where the suggestion shows: " + where);
         assertAll(checks);
+    }
+
+    /**
+     * The vault, a clear copy of the library an editor opens, the same with genealogy on and off, byte for byte with suggestions off and
+     * differing in the suggestion alone with them on. (An encrypted library keeps no vault: encrypted-later.txt.)
+     */
+    @Test
+    void theVaultOfAnOrdinaryLibraryIsTheSameWithGenealogyOnAndOff(@TempDir Path tmp) throws Exception {
+        LibraryStore a = fixture(tmp.resolve("a").resolve("lib"), false);
+        LibraryStore b = fixture(tmp.resolve("b").resolve("lib"), true);
+        LibraryStore bOn = fixture(tmp.resolve("c").resolve("lib"), true);
+        String va = vault(a, tmp.resolve("a")), vb;
+        Fields.suggesting(false);
+        try { vb = vault(b, tmp.resolve("b")); } finally { Fields.suggesting(true); }
+        String vOn = vault(bOn, tmp.resolve("c"));
+        assertTrue(va.equals(vb), "the vault differs:" + firstDifference(va, vb));
+        List<String> added = new ArrayList<>(List.of(vOn.split("\n", -1))); for (String l : vb.split("\n", -1)) added.remove(l);
+        assertTrue(added.stream().allMatch(l -> l.isBlank() || l.contains("This looks like family history.")), "the vault changed in a line that is not the suggestion: " + added);
     }
 
     /**

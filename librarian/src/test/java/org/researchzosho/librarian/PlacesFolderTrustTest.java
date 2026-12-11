@@ -4,12 +4,17 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.researchzosho.Config;
+import org.researchzosho.files.Layer;
+import org.researchzosho.files.OnDisk;
 
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -75,6 +80,56 @@ class PlacesFolderTrustTest {
         Files.writeString(lib.resolve("catalog/library.md"), "id: lib_x\n");
         LibraryPlaces.putFrom(lib, "catalog/library.md", tmp.resolve("copy/files/catalog/library.md"), 1_000);
         assertEquals("id: lib_x\n", Files.readString(tmp.resolve("copy/files/catalog/library.md")));
+    }
+
+    @Test
+    void theCopyPassReadsALibraryWorkedThroughTheLayerAsItLiesOnBothRoads() throws Exception {
+        // a library's folder as the service hands it to the copy pass (marked for that act), its library also worked through the layer
+        Path folder = tmp.resolve("root/libraries/ann"), lib = folder.resolve("library");
+        LibraryStore store = new LibraryStore(lib); store.init();
+        Files.writeString(lib.resolve("catalog/library.md"), "id: lib_ann\n");
+        Path outside = Files.createDirectories(tmp.resolve("host-secrets"));
+        Files.writeString(outside.resolve("own-keys.key"), "THE-SEALING-KEY\n");
+        Files.createSymbolicLink(lib.resolve("catalog/link.md"), lib.resolve("catalog/library.md").getFileName());
+        Files.createSymbolicLink(lib.resolve("evil"), outside);
+        Path act = Layer.asItLies(folder);
+        // the pass is handed the names of its own listing, which are the library's names on disk: an encrypted library's sealed under its key
+        LibraryPlaces.Names names = LibraryPlaces.Names.of(act);
+        String link = names.inFolder("library/catalog/link.md"), beyond = names.inFolder("library/evil/own-keys.key"), catalog = names.inFolder("library/catalog/library.md");
+        boolean was = LibraryPlaces.OPEN_FOLDERS;
+        try {
+            for (boolean openFolders : new boolean[]{true, false}) {
+                LibraryPlaces.OPEN_FOLDERS = openFolders;   // false: the road of a system with no open folders
+                String road = openFolders ? "open folders" : "a name at a time";
+                Path copy = tmp.resolve("copy-" + openFolders);
+                assertThrows(LibraryPlaces.LinkOnTheWay.class, () -> LibraryPlaces.putFrom(act, link, copy.resolve("link.md"), 0), "a file that is a link: " + road);
+                assertThrows(LibraryPlaces.LinkOnTheWay.class, () -> LibraryPlaces.putFrom(act, beyond, copy.resolve("own-keys.key"), 0), "a folder that is a link: " + road);
+                LibraryPlaces.putFrom(act, catalog, copy.resolve("library.md"), 1_000);
+                if (names.sealed()) { try (InputStream disk = new FileInputStream(OnDisk.file(names.at(Layer.asItLies(lib), "catalog/library.md")))) { assertArrayEquals(disk.readAllBytes(), Files.readAllBytes(copy.resolve("library.md")), road + ": the file as it lies, sealed"); } }
+                else assertEquals("id: lib_ann\n", Files.readString(copy.resolve("library.md")), road);
+                assertFalse(Files.exists(copy.resolve("own-keys.key"), LinkOption.NOFOLLOW_LINKS), road);
+            }
+        } finally { LibraryPlaces.OPEN_FOLDERS = was; }
+    }
+
+    @Test
+    void aCopyPassWritesItsCopyAsItLiesWhenTheCopysOwnLibraryIsWorkedThroughTheLayer() throws Exception {
+        Config.set(LibraryPlaces.COPIES, tmp.resolve("copies").toString());
+        store = AccountStore.open(tmp.resolve("accounts.db").toString());
+        AccountStore.Account a = store.createAccount("Ann Example", "ann@example.org", false);
+        Path folder = tmp.resolve("root/libraries/ann"), lib = folder.resolve("library");
+        Files.createDirectories(lib.resolve("catalog"));
+        Files.writeString(lib.resolve("catalog/library.md"), "id: lib_ann\nname: ann\n");
+        store.addLibrary("lib_ann", "ann", "Ann", a.id(), folder.toString());
+        LibraryPlaces places = new LibraryPlaces(store);
+        places.bringUp(store.library("lib_ann"), 1, false);
+        new LibraryStore(tmp.resolve("copies/lib_ann/files/library"));   // the copy's library opened, as packing a held library opens it
+        Files.writeString(lib.resolve("catalog/more.md"), "more\n");
+        Files.delete(lib.resolve("catalog/library.md"));
+        Files.writeString(lib.resolve("catalog/library.md"), "id: lib_ann\nname: ann again\n");
+        places.bringUp(store.library("lib_ann"), 1, false);   // the next pass writes into that copy as it lies
+        assertEquals("more\n", Files.readString(tmp.resolve("copies/lib_ann/files/library/catalog/more.md")));
+        assertEquals("id: lib_ann\nname: ann again\n", Files.readString(tmp.resolve("copies/lib_ann/files/library/catalog/library.md")));
     }
 
     @Test

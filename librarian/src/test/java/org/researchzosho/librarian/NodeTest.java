@@ -6,6 +6,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.researchzosho.Version;
+import org.researchzosho.files.RootRecord;
 
 import java.io.File;
 import java.io.IOException;
@@ -262,4 +263,34 @@ class NodeTest {
         heard(again, id, 2, s -> s.quiet() && s.version().equals(Version.string()), "two rounds that heard the library of this build, quiet: neither starts it again");
         assertEquals(2, again.epoch(id), "once: a library of this build is left alone");
     }
+
+    /**
+     * With sleep turned off, a library its keeper asked to be encrypted is put to sleep for it once nobody has used it for the conversion's
+     * own quiet time (ten minutes; shortened here), converted, and woken at its next request in its new form (B-M5).
+     */
+    @Test
+    void withSleepTurnedOffALibraryToBeEncryptedIsPutToSleepOnceQuietAndConverted(@TempDir Path tmp) throws Exception {
+        long idle = ServiceEncryption.IDLE_MS, look = Node.CONVERT_LOOK_MS;
+        try {
+            LiveKeys.on(tmp, Encryption.OPTIONAL);
+            start(tmp);
+            Node.SLEEP_AFTER_MS = 0L;   // sleep turned off
+            ServiceEncryption.IDLE_MS = 2_000;
+            Node.CONVERT_LOOK_MS = 500;
+            AccountService.Made ann = AccountService.newAccount(store, root, "Ann Example", "", false, "the test");
+            AccountStore.Library lib = ann.library();
+            String id = lib.id(), key = store.mintKey(ann.account().id(), id, "write", "the test").secret();
+            assertEquals(200, get("/v1/status", key).statusCode());
+            assertTrue(node.awake(id));
+            ServiceEncryption.keeperPage(store, store.library(id), "on");
+            Path library = LibraryPlaces.library(store.library(id));
+            until("put to sleep for it once quiet, and encrypted", 60_000, () -> {
+                try { return RootRecord.in(library) && store.library(id).state().equals("active") && store.conversion(id) == null; } catch (IOException e) { return false; }
+            });
+            HttpResponse<String> woke = get("/v1/status", key);
+            assertEquals(200, woke.statusCode(), "woken at its next request, in its new form: " + woke.body());
+            assertEquals(id, M.readTree(woke.body()).path("library_id").asText());
+        } finally { ServiceEncryption.IDLE_MS = idle; Node.CONVERT_LOOK_MS = look; LiveKeys.off(); }
+    }
+
 }

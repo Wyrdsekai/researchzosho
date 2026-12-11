@@ -29,8 +29,8 @@ class WhoIsAPersonTest {
 
     private static Graph.Node node(LibraryStore store, String name) throws Exception { Graph g = Graph.build(store); return g.node(g.nodeIdOf(name)); }
 
-    @Test
-    void aClaimAboutACompanyOrAMachineMakesNobodyAPerson(@TempDir Path tmp) throws Exception {
+    /** A library whose run about the first computing machines made claims about a man, a company, its parent and the universe. */
+    static LibraryStore machines(Path tmp) throws Exception {
         LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
         claim(store, "Alan Turing", "invented", "Turing machine", "Alan Turing invented the Turing machine.", "cited by I-0001-machines");
         claim(store, "Instagram", "parent", "Meta", "Meta is the parent company of Instagram.", "cited by I-0001-machines");
@@ -38,10 +38,22 @@ class WhoIsAPersonTest {
         claim(store, "The universe", "age", "13.8 billion years", "The universe is 13.8 billion years old.", "cited by I-0001-machines");
         claim(store, "Meta-analysis", "pools", "effect sizes", "A meta-analysis pools effect sizes across studies.", "cited by I-0001-machines");
         store.write(new Investigation("I-0001-machines", "Who invented the first computing machines?", Finding.State.accepted, "model:research", Instant.now().toString(), List.of(), List.of(), "Notes.\n"));
+        return store;
+    }
+
+    @Test
+    void aClaimAboutACompanyOrAMachineMakesNobodyAPerson(@TempDir Path tmp) throws Exception {
+        LibraryStore store = machines(tmp);
         for (String n : List.of("Alan Turing", "Instagram", "Meta", "The universe")) {
             Graph.Node x = node(store, n);
             assertFalse(x.kind().equals("person") || x.mayBeLiving(), x.toString());
         }
+    }
+
+    /** The same claims in the vault's pages of things (a clear copy of the library, which an encrypted one does not keep: encrypted-later.txt). */
+    @Test
+    void theVaultKeepsAPageOfEachThingTheClaimsAreAbout(@TempDir Path tmp) throws Exception {
+        LibraryStore store = machines(tmp);
         Path vault = tmp.resolve("vault");
         Vault.generate(store, vault);
         for (String n : List.of("alan turing", "instagram", "meta")) assertTrue(Files.exists(vault.resolve("Things").resolve(n + ".md")), n);

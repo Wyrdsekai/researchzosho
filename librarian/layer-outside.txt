@@ -1,0 +1,159 @@
+# The places in the sources (librarian/src/main/java/org/researchzosho/) that leave the file layer, each with how many it holds and why.
+# LayerSourceTest counts them: a new one fails it until it goes through the layer or is named here.
+# Kinds that open or name a file by its text, round any layer, each with why that is no library's content or how a library's file reaches
+# it (a plain copy, PlainCopies): toFile (.toFile(), ::toFile), java.io (new File, FileInputStream, FileOutputStream, FileReader,
+# FileWriter, RandomAccessFile, ZipFile, JarFile, File.createTempFile), stream (new PrintStream, PrintWriter, Scanner: a file's when given
+# a File or a file's name), image (ImageIO read/write), pdf (PDFBox: loadPDF, RandomAccessRead...File, save), xml (StreamSource,
+# StreamResult, InputSource, a DocumentBuilder), program (ProcessBuilder, exec), database (DriverManager, a jdbc: address), url (toURL(),
+# new URL, URL.of).
+# The layer's own named ways out: exit (Layer.exit, Layer.textExit: a library's file found or written by its clear name, round the layer;
+# each says why it stays outside since stage 3 gave the acts their keys), beside (Layer.besideRoot: a place beside a library, from its plain
+# root), act (Layer.asItLies: a folder copied, moved, measured, removed or listed as it lies; a name looked up in it through its key,
+# DiskNames, is the act's own).
+#
+# This is a count of the forms known today, and a count of source patterns can never be complete. The complete guard is stage 2's duty:
+# with encryption on (-Player=encrypted), after each test, EVERY file found on disk under an encrypted root must be one the layer wrote (it
+# carries the layer's header), so a file written round the layer by any API whatever fails the test. A file the program wrote by a plain
+# path into a new library BEFORE it opened the library through the layer is taken in by the test switch, and reported then: the switch
+# knows who wrote each plain path in its process (a library process a test started says what it took in to the parent's guard), and fails
+# the test unless the writer's file is named below as an exit. Not seen that way: a file one process wrote and another took in, and a file
+# written by its text (java.io, a program, a database), which this list counts.
+# What a green encrypted run does not show (the test switch's devices): a road of the program that takes a caller's Path into a library
+# raw, when its only tests hand it a Path object (a test's own paths are routed through the layer, and so is the program's use of them);
+# a library folder inside another's root (the switch gives it the outer root's key; in production it would be a clear-named folder of
+# the outer library, or one with another key); the named exits below, which the switch serves through the root's layer (each is a plain
+# library's road since stage 3); a file written by its text, or by another process the guard does not hear from; a 0-byte file, a file
+# left as the guard last saw it (size, time, inode), and the top-level clear catalog folder's contents; a file the program holds a lock of
+# its own on in the guard's process, which the guard leaves for its next look (its descriptor closed would let that lock go).
+# For stage 4: an encrypted library does not follow a link out of it (LinkOutOfTheLibrary), so turning encryption on for a library that
+# has files must first find every link out of it (a folder moved to another disk) and bring what lies beyond inside, or say so.
+# Also for stage 2: LayerProvider.createDirectory makes a missing folder's parents by plain platform paths, which is right while names are
+# clear; an encrypting createDirectory must make them itself.
+#
+# Tab-separated: kind, file, count, why.
+toFile	files/ProgramOutput.java	1	a program's error log given to the system only when the log is a plain path
+toFile	librarian/ChildLibraries.java	1	the library process's own log, which the service keeps in the library's folder beside the library, not in it
+toFile	librarian/ComicHelper.java	1	the comic helper's own log, in the helper's folder (the program's)
+toFile	librarian/ComicPages.java	4	PDFs and zip files read from plain copies (PlainCopies)
+toFile	librarian/ContainerLibraries.java	1	the library container's own log, which the service keeps beside the library, not in it
+toFile	librarian/Deployment.java	2	the setup's own folder and log (the program's)
+toFile	librarian/ExportPdf.java	6	the machine's fonts
+toFile	librarian/HomeFiles.java	1	a dataset's zip read from a plain copy (PlainCopies)
+toFile	librarian/LibraryArchive.java	2	an archive read from a plain copy (PlainCopies)
+toFile	librarian/ModelServer.java	6	the model server's scripts and output (the program's)
+toFile	librarian/PdfReading.java	1	a page drawn by pdftoppm, in a scratch folder of its own that is removed after
+toFile	librarian/Removal.java	1	a nightly backup's zip read from a plain copy (PlainCopies)
+toFile	librarian/Searx.java	2	the search container's settings (the program's)
+toFile	librarian/Share.java	1	the tunnel program (the program's)
+toFile	librarian/Updater.java	1	the update's own output (the program's)
+toFile	librarian/Video.java	2	the video tools' folder (the program's)
+toFile	librarian/dna/EpubText.java	2	an epub read from a plain copy (PlainCopies)
+java.io	files/LayerPath.java	1	the plain world's own File for a plain path, as Java's own path gives it (a path of the layer refuses toFile())
+java.io	librarian/Brain.java	1	the brain's own File record (a question to look into), not java.io.File
+java.io	librarian/ChildLibraries.java	1	the null device, as a library process's input
+java.io	librarian/ComicPages.java	2	zip files read from plain copies (PlainCopies)
+java.io	librarian/ContainerLibraries.java	1	the null device, as a container's input
+java.io	librarian/Deployment.java	1	the null device, as the setup's input
+java.io	librarian/Export.java	5	Export's own File record (a name, a type and the bytes), not java.io.File
+java.io	librarian/HomeFiles.java	1	a dataset's zip read from a plain copy (PlainCopies)
+java.io	librarian/LibraryArchive.java	2	an archive read from a plain copy (PlainCopies)
+java.io	librarian/ModelServer.java	1	the null device, as the model server's input
+java.io	librarian/Removal.java	1	a nightly backup's zip read from a plain copy (PlainCopies)
+java.io	librarian/Video.java	1	the null device, as the video tools' input
+java.io	librarian/dna/EpubText.java	2	an epub read from a plain copy (PlainCopies)
+stream	librarian/AccountActs.java	1	a print stream over bytes in memory or a null stream; no file
+stream	librarian/AccountPages.java	1	a print stream over bytes in memory or a null stream; no file
+stream	librarian/AccountsCli.java	1	a print stream over a log opened through java.nio (Files.newOutputStream); no file named by text
+stream	librarian/ChatCapture.java	1	a print stream over bytes in memory or a null stream; no file
+stream	librarian/ChatCommands.java	4	a print stream over bytes in memory or a null stream; no file
+stream	librarian/FamilyAsking.java	2	a print stream over bytes in memory or a null stream; no file
+stream	librarian/FamilyNamePages.java	1	a print stream over bytes in memory or a null stream; no file
+stream	librarian/HelpersInstall.java	4	a print stream over bytes in memory or a null stream; no file
+stream	librarian/LibrarianCli.java	1	a print stream over a log opened through java.nio (Files.newOutputStream); no file named by text
+stream	librarian/LibraryProtocol.java	1	a print stream over bytes in memory or a null stream; no file
+stream	librarian/ModelServer.java	1	a print stream over bytes in memory or a null stream; no file
+stream	librarian/Node.java	2	a print stream over bytes in memory or a null stream; no file
+stream	librarian/OperatorPages.java	1	a print stream over bytes in memory or a null stream; no file
+stream	librarian/Service.java	4	a print stream over bytes in memory or a null stream; no file
+stream	librarian/Updater.java	3	a print stream over bytes in memory or a null stream; no file
+image	files/ImageFiles.java	1	a picture read from a stream the layer opened (the layer's own helper); written from bytes encoded in memory
+image	librarian/DocPictures.java	1	a picture encoded into bytes in memory, no file
+image	librarian/ExportDocx.java	1	a picture decoded from bytes in memory, no file
+image	librarian/Images.java	1	a picture's bytes in memory, no file
+image	librarian/PdfReading.java	2	a page encoded into bytes in memory; a page drawn by pdftoppm read in its scratch folder, removed after
+image	librarian/PictureHash.java	1	a picture's bytes in memory, no file
+image	librarian/Sift.java	3	pictures decoded from and encoded into bytes in memory, no file
+image	librarian/Storyboards.java	2	pictures decoded from and encoded into bytes in memory, no file
+image	librarian/VideoRecall.java	2	frames decoded from and encoded into bytes in memory, no file
+image	librarian/Vision.java	1	a picture encoded into bytes in memory, no file
+image	tools/ImageText.java	2	pictures decoded from and encoded into bytes in memory, no file
+pdf	librarian/ComicPages.java	5	PDFs loaded from bytes read through the layer or from plain copies (PlainCopies); a document saved to a stream the layer opened
+pdf	librarian/ComicTranslation.java	1	a PDF loaded from bytes read through the layer
+pdf	librarian/DocPictures.java	1	a PDF loaded from bytes in memory
+pdf	librarian/ExportPdf.java	3	an export saved to bytes in memory; the machine's fonts read by their files
+pdf	librarian/PdfReading.java	1	a PDF loaded from bytes in memory
+xml	librarian/DocUnits.java	3	a document's XML parsed from text in memory, external entities refused
+xml	records/Ops.java	2	an answer's XML parsed from bytes in memory
+xml	records/RecordSources.java	1	an answer's XML parsed from bytes in memory
+xml	tools/Books.java	1	an answer's XML parsed from bytes in memory
+xml	tools/OldNewspapers.java	1	an answer's XML parsed from bytes in memory
+xml	tools/Podcasts.java	1	a feed's XML parsed from bytes in memory
+xml	tools/PubMed.java	2	an answer's XML parsed from text in memory
+xml	tools/Recalls.java	1	an answer's XML parsed from bytes in memory
+program	drive/aws/AwsCredentials.java	1	the AWS command line for a session's credentials (the program's)
+program	librarian/ChildLibraries.java	1	a library's own process, which works through its own layer
+program	librarian/ComicHelper.java	3	the comic helper; the pictures it reads and writes go through PlainCopies
+program	librarian/ContainerLibraries.java	2	docker for a library's container, which works through its own layer
+program	librarian/Deployment.java	1	docker compose for the setup (the program's)
+program	librarian/HelperCards.java	1	the helpers' cards (the program's)
+program	librarian/HelperServer.java	1	the helpers server (the program's)
+program	librarian/HelpersInstall.java	9	the service manager of the machine through Service.exec, the service's own seam (the program's)
+program	librarian/HelpersRemote.java	1	the helpers on another machine (the program's)
+program	librarian/LikenessHelper.java	2	the likeness helper, given pictures as bytes on its input, no file
+program	librarian/ModelServer.java	4	the model server (the program's)
+program	librarian/PdfReading.java	1	pdftoppm on a scratch copy of the PDF's bytes, removed after
+program	librarian/ProcessProof.java	1	the system's process list (the program's)
+program	librarian/Repos.java	2	git; a repository in the library goes through PlainCopies
+program	librarian/Searx.java	2	the search container (the program's)
+program	librarian/Service.java	5	the service manager of the machine (the program's), and the program itself started to restart its service where the service cannot restart itself (Windows, from its own settings page)
+program	librarian/Setup.java	1	the setup (the program's)
+program	librarian/Share.java	2	the tunnel (the program's)
+program	librarian/TranslationScores.java	3	the scoring helpers and their containers, given text on their input, no file
+program	librarian/Updater.java	6	the update, and the service manager through Service.exec (the program's)
+program	librarian/Video.java	2	the video tools (the program's)
+program	librarian/VideoRecall.java	1	ffmpeg on a video in the video tools' folder (the program's)
+program	librarian/profiles/GenealogyProfile.java	1	the person's own editor on a transcript in a scratch file, plain by design while they edit it
+program	mcp/McpClient.java	1	an MCP server a person named; its error log goes through ProgramOutput
+database	librarian/AccountStore.java	8	the service's own store, never a library's content; the cut of its log after a key's deletion goes through a connection of its own, which waits less than the store's
+database	librarian/Calibre.java	2	a person's Calibre library, read where it lies, outside the library
+database	librarian/CapsStore.java	2	catalog/spend-caps.db, the caps of a library of a person's own: the one database inside a library, opened by SQLite by its text (exit, stage 3: SQLite cannot read it through the key; it needs a plain copy or its own encryption)
+database	librarian/Databases.java	14	a database a person names to be read, by its own address, read-only, never a library's file
+database	librarian/Shelf.java	2	a person's Calibre library, read where it lies, outside the library
+database	librarian/dna/ShelfDna.java	2	a person's Calibre library, read where it lies, outside the library
+database	tools/DocText.java	2	a database a person handed over, read from a scratch copy that is removed after
+database	tools/PodcastIndexLocal.java	4	the public podcast index in the settings folder (the program's)
+url	librarian/DbDrivers.java	2	a database driver downloaded from Maven Central into the program's own drivers folder, and its jars loaded from there (the program's)
+exit	librarian/CapsStore.java	1	the caps database (sums and model names, no content), opened by SQLite by its text, round the layer: clear by the owner's decision (stage 3), the one clear file of an encrypted library, in a clear catalog folder beside its sealed one
+exit	librarian/Holds.java	1	the caps database's place (Layer.textExit): SQLite opens it by its text, so every look at it, its checks and its setting aside, is on that side too; clear by the owner's decision (stage 3)
+exit	librarian/FamilyFolder.java	1	a person's own notes folder, outside any library, read by the notes' clear names, three folders deep; an encrypted library found inside it (a folder that holds a record) is skipped, never read
+exit	librarian/LibraryArchive.java	2	an archive unpacked into a new PLAIN library, file by file, by their clear names (an archive is plain); a library made encrypted from its unpacking gets its key and record first and is written through its layer instead; a plain default library looked for by the clear name of its catalog (an encrypted one by its record)
+exit	librarian/LibraryPlaces.java	2	a PLAIN library's notes from the service (moved-from.txt, brought-back.json) written into its catalog by their clear names, as ever; an encrypted library's go into its folder's clear home, and the service writes nothing into it
+beside	librarian/Backup.java	1	the backups' default folder, beside the library (<root>-backups): a plain folder, as a set one is
+beside	librarian/LibraryPlaces.java	1	where the service's notes of a library lie when they are not in its catalog (an encrypted library's): the home of its folder, beside its root, clear
+beside	librarian/Hosted.java	1	the folder round a hosted library (its settings, temporary folder and home), named so a page never shows it: beside the library
+beside	librarian/Vault.java	1	the vault's default folder, beside the library (<root>-vault): a plain folder, as a set one is; an encrypted library has none (owner's decision 4)
+act	librarian/Backup.java	2	whether the library is in the middle of a conversion (its mark, looked at as it lies), and an encrypted library's backup: its files as they lie, their names and bytes still sealed (owner's decision 3), each read with its descriptor closed as the layer closes its own
+act	librarian/AccountsCli.java	3	a folder or archive handed over to be taken in: moved or copied as it lies, and looked at as it lies to know an archive (a file) from a folder, and an encrypted folder, before a key file or the nodes' road is taken; the library in it is read through a LibraryStore
+act	librarian/FindOneBench.java	1	a bench's own scratch libraries, removed as they lie
+act	librarian/LibraryKeys.java	1	whether an encrypted library's folder is still empty at its start (a crash between its key's row and its record), looked at as it lies
+act	librarian/LibraryPlaces.java	22	a library's folder made, copied, moved, measured and removed as it lies (a new folder, a library's folder, a copy's folder, a removal, a take, a release); the copy pass's own names, from its listing and its list (the copy's folders and files and their half-written files, what it removes from the copy, what it brings back), and its reader opening each listed name with no link followed, on both roads; whether a library's folder holds a record; an encrypted library's temporary folder emptied at its start; whether a released library's folder has left the service (the sweep's rule for the key of a release that stopped; a release that stopped before it moved is served again)
+act	librarian/LibraryStore.java	2	which folder is the root, the old name or the new: looked at as it lies
+act	librarian/Node.java	2	a library's folder set aside as it lies; what was set aside measured as it lies (a folder's bytes on the disk, nothing read)
+act	librarian/OperatorPages.java	1	what was set aside for a library, looked at as it lies on the operator's page (is its folder there to take back)
+act	librarian/OwnFolders.java	1	a folder's real name, links followed: looked at as it lies
+act	librarian/PersonEncryption.java	3	the settings folder's own content's parts named as they lie (each a root of its own, converted with the library); a single person's library's folder as it lies, for its conversion (Conversion opens its roots by their record and the key it names, past its mark), and a new library's folder looked at to make it encrypted from its birth (its key file and its record before any file)
+act	librarian/ConvertingDoor.java	1	the library opened afresh after its conversion at the service's start: its folder as it lies, opened again through the layer by its new form
+act	librarian/ServiceEncryption.java	1	a hosted library's folder measured as it lies (how many files and bytes), for the estimate its keeper is told
+act	librarian/UseLock.java	1	a single person's library named as it lies, for its real place: the byte of its use lock in the settings folder, which names the folder and reads nothing in it
+act	librarian/StepAside.java	1	a single person's library named as it lies, for a long-lived process to forget its roots while it is encrypted or opened in place (it reads them afresh after)
+act	librarian/Nodes.java	1	a folder or archive handed to the nodes' road: looked at as it lies, to know an archive from a folder and an encrypted folder (refused) before a plain one is packed

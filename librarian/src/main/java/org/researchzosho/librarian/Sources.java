@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -71,7 +72,7 @@ public final class Sources {
     static synchronized ObjectNode doc(LibraryStore store) throws IOException {
         Path f = file(store);
         if (!Files.isRegularFile(f)) { ObjectNode o = M.createObjectNode(); o.putArray("sources"); o.put("next", 1); return o; }
-        JsonNode n = M.readTree(f.toFile());
+        JsonNode n = JsonFiles.read(M, f);
         if (!n.isObject() || !n.has("sources")) { ObjectNode o = M.createObjectNode(); o.putArray("sources"); o.put("next", 1); return o; }
         return (ObjectNode) n;
     }
@@ -79,7 +80,7 @@ public final class Sources {
     static synchronized void save(LibraryStore store, ObjectNode doc) throws IOException {
         Files.createDirectories(file(store).getParent());
         Path tmp = file(store).resolveSibling("sources.json.tmp");
-        M.writerWithDefaultPrettyPrinter().writeValue(tmp.toFile(), doc);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), tmp, doc);
         Files.move(tmp, file(store), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 

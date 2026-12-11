@@ -14,12 +14,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.net.http.HttpTimeoutException;
 import java.time.Duration;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.time.Instant;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -62,22 +58,22 @@ final class PluginSpending implements Spending {
     PluginSpending(AccountStore store, String url, String issuer) { this.store = store; this.url = url; this.issuer = issuer; }
 
     /** The plug-in's address, without a slash at its end; null when the setting names none. */
-    static String url() {
-        String v = Config.get(SETTING);
-        return v == null || v.isBlank() || v.strip().equalsIgnoreCase("off") ? null : v.strip().replaceAll("/+$", "");
+    static String url() { return address(Config.get(SETTING)); }
+
+    /**
+     * The plug-in's address for a process that closes uses or tells an account's removal: its own setting, else the one the service shares
+     * through the store ({@link ServiceSettings#NAMED}), as {@link UseNotices#url(AccountStore)} takes its own (2026-12-10). The command
+     * line's {@code accounts remove} closes the open uses of an account it removes in a process of its own, which reads no shared settings.
+     */
+    static String url(AccountStore store) throws IOException {
+        String own = url(), set = Config.explicit(SETTING);
+        return own != null || store == null || set != null && !set.isBlank() ? own : address(store.serviceSettings().get(SETTING));   // its own "off" holds
     }
 
-    /** The claims every call carries: who signs, for whom, when, how long, and its own id. */
-    /**
-     * A call to the plug-in with its whole answer, the connection included, within {@code ms}, as SPENDING_PLUGIN.md says (round F, money
-     * 10: the connection's own five seconds came on top of the answer's).
-     */
-    private HttpResponse<String> within(HttpRequest req, long ms) throws IOException, InterruptedException {
-        CompletableFuture<HttpResponse<String>> f = http.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        try { return f.get(ms, TimeUnit.MILLISECONDS); }
-        catch (TimeoutException e) { f.cancel(true); throw new HttpTimeoutException("no answer within " + ms + " ms"); }
-        catch (ExecutionException e) { throw e.getCause() instanceof IOException io ? io : new IOException(e.getCause()); }
-    }
+    private static String address(String v) { return v == null || v.isBlank() || v.strip().equalsIgnoreCase("off") ? null : v.strip().replaceAll("/+$", ""); }
+
+    /** A call to the plug-in with its whole answer, the connection included, within {@code ms} ({@link OutboxSender#within}). */
+    private HttpResponse<String> within(HttpRequest req, long ms) throws IOException, InterruptedException { return OutboxSender.within(http, req, ms); }
 
     /** How many times the plug-in refused an entry, as its last word on it carries the count. */
     static int refusals(String last) {
@@ -85,18 +81,16 @@ final class PluginSpending implements Spending {
         return m.find() ? Integer.parseInt(m.group(1)) : 0;
     }
 
-    private ObjectNode claims(String kind, String jti) {
-        long now = System.currentTimeMillis() / 1000;
-        ObjectNode c = Statement.M.createObjectNode();
-        c.put("iss", issuer); c.put("aud", url); c.put("iat", now); c.put("exp", now + VALID_S); c.put("jti", jti); c.put("kind", kind);
-        return c;
-    }
+    /** The claims every call carries: who signs, for whom, when, how long, and its own id. */
+    private ObjectNode claims(String kind, String jti) { return OutboxSender.claims(issuer, url, kind, jti); }
 
     ObjectNode useJson(Spending.Use u) throws IOException {
         ObjectNode o = Statement.M.createObjectNode();
         AccountStore.Account a = store.account(u.account());
         o.put("id", u.id()); o.put("account", u.account()); o.put("account_name", a == null ? "" : a.name()); o.put("library", u.library()); o.put("kind", u.kind()); o.put("entry", u.entry()); o.put("payer", u.payer());
         o.put("estimate_dollars", u.estimateMicros() / 1_000_000.0); o.put("estimate_minutes", u.estimateMinutes()); o.put("job", u.job());
+        String ref = a == null ? "" : store.accountRef(a.id());
+        if (!ref.isEmpty()) o.put("account_ref", ref);   // the reference the program that made the account gave it (OperatorApi), only when it has one
         return o;
     }
 
@@ -153,78 +147,41 @@ final class PluginSpending implements Spending {
     private void told(String jti, Use use, Actual actual) throws IOException {
         ObjectNode o = Statement.M.createObjectNode();
         o.set("use", useJson(use));
-        ObjectNode ac = o.putObject("actual");
-        ac.put("dollars", actual.micros() / 1_000_000.0); ac.put("model_tokens", actual.modelTokens()); ac.put("searches", actual.searches()); ac.put("fetches", actual.fetches()); ac.put("estimated", actual.estimated());
-        totals(ac.putArray("totals"), store.useTotals(use.id()));
+        o.set("actual", actualJson(store, use.id(), actual));
+        if (!actual.ended().isEmpty()) ended(o, actual);   // how and when it ended (2026-12-09)
         store.outboxAdd(jti, Statement.M.writeValueAsString(o));
         Sender s = sender;
         if (s != null) s.wake();
     }
 
-    /** The sender of the outbox, on a thread of its own, started with the service; one process of the service sends at a time. */
+    /** What a use came to, as {@code spent}, the use notice and the uses read back all say it: dollars, the counts, and the totals by kind and payer. */
+    static ObjectNode actualJson(AccountStore store, String useId, Actual actual) throws IOException {
+        ObjectNode ac = Statement.M.createObjectNode();
+        ac.put("dollars", actual.micros() / 1_000_000.0); ac.put("model_tokens", actual.modelTokens()); ac.put("searches", actual.searches()); ac.put("fetches", actual.fetches()); ac.put("estimated", actual.estimated());
+        totals(ac.putArray("totals"), store.useTotals(useId));
+        return ac;
+    }
+
+    /** How a use ended and when it began and ended, as {@code spent} and the use notice carry them: {@code ended}, {@code began_at}, {@code ended_at} (ISO 8601). */
+    static void ended(ObjectNode into, Actual actual) {
+        into.put("ended", actual.ended());
+        into.put("began_at", Instant.ofEpochMilli(actual.beganAt()).toString());
+        into.put("ended_at", Instant.ofEpochMilli(actual.endedAt()).toString());
+    }
+
+    /** The sender of the spending plug-in's line of the outbox, on a thread of its own, started with the service; one process of the service sends at a time. */
     Sender sender(String holder) { Sender s = new Sender(holder); sender = s; s.start(); return s; }
 
-    final class Sender {
-        private final String holder;
-        private final Object bell = new Object();
-        private volatile boolean stopped;
-        private Thread thread;
+    /** The spending plug-in's line: each use's {@code spent}, and an account's removal ({@code account_deleted}), at the plug-in's address. */
+    final class Sender extends OutboxSender {
+        Sender(String holder) { super(PluginSpending.this.store, holder, "", "outbox", PluginSpending.this.url, Statement.SPEND_TYP, "the spending plug-in", "spending-outbox", PluginSpending.this.http); }
 
-        Sender(String holder) { this.holder = holder; }
-
-        void start() { thread = Thread.ofPlatform().daemon().name("spending-outbox").start(this::run); }
-        void stop() { stopped = true; if (thread != null) thread.interrupt(); }
-        void wake() { synchronized (bell) { bell.notifyAll(); } }
-
-        private void pause(long ms) throws InterruptedException { synchronized (bell) { if (!stopped) bell.wait(Math.max(1, ms)); } }
-
-        private void run() {
-            while (!stopped) {
-                try {
-                    if (!store.duty("outbox", holder, 30_000)) { pause(5_000); continue; }   // another process of the service sends now
-                    AccountStore.Outgoing o = store.outboxHead();
-                    if (o == null) { pause(2_000); continue; }
-                    long now = System.currentTimeMillis();
-                    if (o.nextAt() > now) { pause(Math.min(o.nextAt() - now, 2_000)); continue; }   // the first waits its turn again; the rest wait behind it
-                    JsonNode body = Statement.M.readTree(o.body());
-                    boolean notice = body.has("notice");   // an account removed (BILL 12), told by its id
-                    String use = notice ? "" : o.id().split("~", 2)[0];
-                    // an older whole of a use, behind a newer one sent or waiting: dropped, never sent to overwrite it (round F, money 8)
-                    if (!notice && store.outboxNewerFor(use, o.seq())) { store.outboxTaken(o.seq()); LOG.info("An older count of the use {} was dropped: a newer one was told.", use); continue; }
-                    ObjectNode c = claims(notice ? body.path("notice").asText() : "spent", o.id());
-                    if (notice) c.put("account", body.path("account").asText(""));
-                    else body.fields().forEachRemaining(f -> c.set(f.getKey(), f.getValue()));
-                    AccountStore.Signing s = store.signing();
-                    String token = Statement.signJson(s.key(), s.kid(), c, Statement.SPEND_TYP);
-                    String why;
-                    try {
-                        HttpResponse<String> r = within(HttpRequest.newBuilder(URI.create(url + (notice ? ACCOUNT_DELETED : SPENT))).timeout(Duration.ofSeconds(10)).header("Content-Type", "application/jwt")
-                                .POST(HttpRequest.BodyPublishers.ofString(token, StandardCharsets.US_ASCII)).build(), 10_000);
-                        if (r.statusCode() / 100 == 2 || notice && (r.statusCode() == 404 || r.statusCode() == 405)) {   // a plug-in with no such call takes no notices
-                            store.outboxTaken(o.seq());
-                            if (!notice) store.outboxTakenFor(use, o.seq());
-                            continue;
-                        }
-                        // a refusal (a 4xx that is not "too slow" or "too many") counts on its own: timeouts between them neither park nor
-                        // reset it (round F, money 8: four timeouts and one 400 parked an entry, and a 429 parked as if final)
-                        boolean refusal = r.statusCode() / 100 == 4 && r.statusCode() != 408 && r.statusCode() != 429;
-                        int refused = refusals(o.last()) + (refusal ? 1 : 0);
-                        why = "HTTP " + r.statusCode() + (refused > 0 ? "; refused " + refused : "");
-                        if (refusal && refused >= PARK_AFTER) {   // refused, and refused again: it will not be taken; the rest go on
-                            store.outboxPark(o.seq(), why);
-                            LOG.warn("The spending plug-in refused what the use {} came to {} times ({}); it is set aside on the operator's page, and what comes after it is sent.", o.id(), PARK_AFTER, why);
-                            continue;
-                        }
-                    } catch (IOException e) { why = e.toString() + (refusals(o.last()) > 0 ? "; refused " + refusals(o.last()) : ""); }
-                    long wait = Math.min(BACKOFF_MOST_MS, BACKOFF_MS << Math.min(o.tries(), 20));
-                    store.outboxFailed(o.seq(), System.currentTimeMillis() + wait, why);
-                    if (o.tries() == 0 || o.tries() % 10 == 9) LOG.warn("The spending plug-in did not take what the use {} came to ({}); it is sent again in {} s, and what comes after it waits.", o.id(), why, wait / 1000);
-                } catch (InterruptedException e) { return; }
-                catch (IOException | RuntimeException e) {
-                    LOG.warn("The outbox of the spending plug-in could not be read: {}", e.getMessage());
-                    try { pause(5_000); } catch (InterruptedException ie) { return; }
-                }
-            }
+        @Override Call call(AccountStore.Outgoing o, JsonNode body) {
+            boolean notice = body.has("notice");   // an account removed (BILL 12), told by its id
+            ObjectNode c = PluginSpending.this.claims(notice ? body.path("notice").asText() : "spent", o.id());
+            if (notice) { c.put("account", body.path("account").asText("")); if (!body.path("account_ref").asText("").isEmpty()) c.put("account_ref", body.path("account_ref").asText()); }
+            else body.fields().forEachRemaining(f -> c.set(f.getKey(), f.getValue()));
+            return new Call(notice ? ACCOUNT_DELETED : SPENT, c, notice, notice ? "" : o.id().split("~", 2)[0]);
         }
     }
 }

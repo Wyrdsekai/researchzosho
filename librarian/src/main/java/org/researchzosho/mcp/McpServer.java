@@ -37,6 +37,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import org.researchzosho.Version;
 import org.researchzosho.librarian.LibraryStore;
+import org.researchzosho.librarian.StepAside;
 import org.researchzosho.drive.Declined;
 /**
  * The Librarian over MCP (JSON-RPC 2.0): the library protocol's tools ({@link #allTools}, every one of them a row of
@@ -109,7 +110,7 @@ public final class McpServer {
                     CallProgress.Sink told = token != null && (token.isTextual() || token.isIntegralNumber()) ? (done, total, message) -> { if (!stop.get()) write(protocol, progress(token, done, total, message)); } : null;
                     workers.submit(() -> {
                         try {
-                            ObjectNode env = Stopping.within(stop::get, () -> CallProgress.within(told, () -> stdioAnswer(req)));
+                            ObjectNode env = Stopping.within(stop::get, () -> CallProgress.within(told, () -> asideOrAnswer(req)));
                             if (env != null && !stop.get()) write(protocol, env);   // a call its client cancelled is answered with nothing
                         } catch (RuntimeException e) {
                             if (!stop.get()) write(protocol, errorEnvelope(id, rpcError(-32603, "internal error: " + e)));
@@ -117,13 +118,36 @@ public final class McpServer {
                     });
                     continue;
                 }
-                ObjectNode env = stdioAnswer(req);
+                ObjectNode env = asideOrAnswer(req);
                 if (env != null) write(protocol, env);
             }
         } finally {
             workers.shutdown();   // the calls under way answer before the server ends
             workers.awaitTermination(1, TimeUnit.HOURS);
         }
+    }
+
+    /**
+     * One request over stdio, unless it calls a tool while a single person's library is being encrypted or opened (stage 4b): then the
+     * server has let go of the library, and the call is answered with how far the conversion has come, as a tool error an agent can read.
+     */
+    private static ObjectNode asideOrAnswer(JsonNode req) {
+        if (!req.path("method").asText("").equals("tools/call")) return stdioAnswer(req);
+        try { return StepAside.during(() -> stdioAnswer(req), said -> converting(req.get("id"), said)); }
+        catch (RuntimeException e) { throw e; }
+        catch (Exception e) { throw new IllegalStateException(e); }
+    }
+
+    /** A tool's call answered while the library is converted: the door's sentence, as a tool's error (isError), and as {"error": {"code": "converting"}}. */
+    static ObjectNode converting(JsonNode id, String said) {
+        ObjectNode env = M.createObjectNode();
+        env.put("jsonrpc", "2.0");
+        if (id == null) env.putNull("id"); else env.set("id", id);
+        ObjectNode r = env.putObject("result");
+        r.putArray("content").addObject().put("type", "text").put("text", said);
+        r.put("isError", true);
+        r.putObject("structuredContent").putObject("error").put("code", "converting").put("message", said);
+        return env;
     }
 
     /** One request over stdio: of the revision of 2026-07-28 when its body names it, else as it always was. */
@@ -1098,7 +1122,8 @@ public final class McpServer {
                 + "own runner plans sub-questions (yours, if you pass them), researches each in parallel with web search + fetch noting every "
                 + "fact with its source, has a critic decide on a second round, and writes the investigation in sections; the "
                 + "result enters the library as a draft investigation attributed to you and the review crew extracts findings "
-                + "from it. The same ask sent again while its run waits or runs is that run (already_filed). Write access. "
+                + "from it. The same ask sent again while its run waits or runs is that run (already_filed), and so is one sent with the same "
+                + "idempotency_key within seven days. Write access. "
                 + "A field that acts only when asked for, such as family history, joins the run only when "
                 + "field names it; a question that looks like one of its questions is researched as ordinary research, and the result then carries "
                 + "suggestion {field, why, how}: what the field's mode does and how to ask for it.",
@@ -1119,6 +1144,7 @@ public final class McpServer {
                         enumProp("citations", "Optional: how the report's sources are written: numbered (the default), apa, mla, chicago or ieee. The numbers in the text stay, so every cited sentence is still checked. Without it, the library's setting citation_style. Since 0.7.0.", "numbered", "apa", "mla", "chicago", "ieee"),
                         enumProp("shape", "Optional: report (the default); reading-list, an annotated bibliography, each source with what it is, why it matters for the question, how strong it is and its link; outline, headings with one line each. A question that asks for a format in its own words gets that format. Since 0.7.0.", "report", "reading-list", "outline"),
                         prop("field", "string", "Optional: the field the run is to be, one of the library's fields by name (researchzosho profile list shows them). An unknown or switched-off field is refused with a sentence saying which fields there are."),
+                        prop("idempotency_key", "string", "Optional: a key of your own for this ask, 1 to 255 characters on one line. For seven days a second ask from you with the same key and the same ask (question, field, mode, sources, allow) starts nothing and returns the first run as it stands now, with already_filed, even when that run has ended. The same key with another ask is refused (invalid_args). Send a new key for a new run."),
                         allowProp(),
                         localeProp(),
                         patronProp())));

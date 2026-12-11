@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -139,7 +140,7 @@ class CareerTest {
             assertEquals(0, Career.provide(store, export.toString(), "", true).added(), "the same file, unchanged, adds nothing");
             assertEquals(n, Career.evidence(store, s).size());
             ArrayNode old = Career.evidence(store, s); for (JsonNode it : old) { ((ObjectNode) it).remove("start"); ((ObjectNode) it).remove("end"); }
-            M.writeValue(s.dir(store).resolve("evidence.json").toFile(), old);   // facts as an older library read them, before it kept the dates
+            JsonFiles.write(M, s.dir(store).resolve("evidence.json"), old);   // facts as an older library read them, before it kept the dates
             assertEquals(n, Career.provide(store, export.toString(), "", true).added(), "facts an older library read are read again in full");
             assertTrue(Career.evidence(store, s).get(1).has("start"));
             assertEquals("E" + (n + 1), Career.evidence(store, s).get(0).path("id").asText(), "read again, the facts take new numbers, so an old reading never points at the wrong one");

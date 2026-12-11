@@ -1,5 +1,7 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.KeyProblem;
+import org.researchzosho.files.Layer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -38,7 +40,7 @@ public final class ShelfAuthors {
 
     /** A test's own folder. */
     static volatile Path override;
-    static Path dir() { return override != null ? override : Config.home().resolve("shelf").resolve("authors"); }
+    static Path dir() { return override != null ? override : Layer.part(Config.home().resolve("shelf"), "shelf").resolve("authors"); }   // the person's: through the file layer when one is asked for
     static Path file(String norm) { return dir().resolve(norm.replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "") + ".json"); }
 
     /** The authors rated well, most liked first, then by stars, then by name. */
@@ -70,7 +72,7 @@ public final class ShelfAuthors {
             List<Books.Book> out = new ArrayList<>();
             for (JsonNode w : d.path("works")) out.add(M.treeToValue(w, Books.Book.class));
             return out;
-        } catch (Exception e) { return null; }
+        } catch (Exception e) { KeyProblem.loud(e); return null; }
     }
 
     /** The author's works from the catalogue, kept for next time; up to a hundred, every language. */

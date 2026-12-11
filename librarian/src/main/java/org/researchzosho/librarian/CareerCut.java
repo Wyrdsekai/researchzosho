@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -136,7 +137,7 @@ public final class CareerCut {
     public static Cut kept(LibraryStore store, Career.Seeker s) throws IOException {
         Path f = file(store, s);
         if (!Files.isRegularFile(f)) return null;
-        JsonNode j = M.readTree(f.toFile());
+        JsonNode j = JsonFiles.read(M, f);
         String remote = j.path("remote").asText("");
         if (remote.equals("only") && j.path("places").size() > 0 && j.path("remote_where").size() == 0 && j.path("by").asText("library").equals("library")) remote = "fine";   // a place and remote both: remote counts beside the place; "only" is the person's to say
         Cut c = new Cut(list(j.path("titles")), list(j.path("titles_also")), list(j.path("titles_not")), list(j.path("areas")), list(j.path("places")), remote, list(j.path("remote_where")),
@@ -148,7 +149,7 @@ public final class CareerCut {
 
     static void save(LibraryStore store, Career.Seeker s, Cut c) throws IOException {
         Files.createDirectories(file(store, s).getParent());
-        M.writerWithDefaultPrettyPrinter().writeValue(file(store, s).toFile(), json(c));
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), file(store, s), json(c));
     }
 
     /** The cut as it is kept: every field, so a run's record can carry its own. */
@@ -534,7 +535,7 @@ public final class CareerCut {
     static Cut nearAgain(LibraryStore store, Career.Seeker s, Cut c) throws IOException {
         if (c.places().isEmpty()) return c;
         boolean later = c.townsAt().values().stream().anyMatch(t -> !t.later().isEmpty());
-        if (!later && M.readTree(file(store, s).toFile()).path("near_lookup").asInt(0) >= NEAR_LOOKUP) return c;
+        if (!later && JsonFiles.read(M, file(store, s)).path("near_lookup").asInt(0) >= NEAR_LOOKUP) return c;
         Cut again = withNearby(store, s, c.near(List.of(), 0), c.nearKm() > 0 ? c.nearKm() : radiusWanted(store, s), new LinkedHashMap<>(), c);
         save(store, s, again);
         return again;
@@ -756,7 +757,7 @@ public final class CareerCut {
         try {
             Path f = answersFile(store, s);
             if (!Files.isRegularFile(f)) return out;
-            M.readTree(f.toFile()).path("towns").properties().forEach(e -> { String c = e.getValue().path("country").asText(""); if (!c.isBlank()) out.put(fold(e.getKey()), c); });
+            JsonFiles.read(M, f).path("towns").properties().forEach(e -> { String c = e.getValue().path("country").asText(""); if (!c.isBlank()) out.put(fold(e.getKey()), c); });
         } catch (IOException | RuntimeException unreadable) { /* none */ }
         return out;
     }
@@ -988,7 +989,7 @@ public final class CareerCut {
     static List<String> keptTowns(LibraryStore store, String city, int km) {
         if (km <= 0) return List.of();
         Path f = store.root().resolve("catalog").resolve("career-cache").resolve("near3-" + CareerSources.id(city.toLowerCase(Locale.ROOT) + "|" + km) + ".json");
-        try { return Files.isRegularFile(f) ? list(M.readTree(f.toFile()).path("towns")) : List.of(); } catch (IOException | RuntimeException unreadable) { return List.of(); }
+        try { return Files.isRegularFile(f) ? list(JsonFiles.read(M, f).path("towns")) : List.of(); } catch (IOException | RuntimeException unreadable) { return List.of(); }
     }
 
     /**
@@ -1157,7 +1158,7 @@ public final class CareerCut {
             Path f = dir.resolve("near3-" + CareerSources.id(city.toLowerCase(Locale.ROOT) + "|" + km) + ".json");
             try {
                 if (!Files.isRegularFile(f)) continue;
-                JsonNode j = M.readTree(f.toFile());
+                JsonNode j = JsonFiles.read(M, f);
                 if (unsettled(j)) return "";
                 String w = j.path("where").asText("");
                 if (!w.isBlank()) return w;
@@ -1276,7 +1277,7 @@ public final class CareerCut {
         Path dir = store.root().resolve("catalog").resolve("career-cache"), f = dir.resolve("near3-" + CareerSources.id(city.toLowerCase(Locale.ROOT) + "|" + km) + ".json");   // near3: the answers kept before a town larger than twice the city counted (Boston for Cambridge) are not served again
         try {
             if (Files.isRegularFile(f)) {
-                JsonNode j = M.readTree(f.toFile());
+                JsonNode j = JsonFiles.read(M, f);
                 if (j.has("where") && j.has("namesake") && LocalDate.parse(j.path("at").asText("2000-01-01")).plusDays(31).isAfter(LocalDate.now()) && sameCity(j.path("where").asText(""), decided))
                     return new Towns(j.path("where").asText(""), list(j.path("towns")), j.path("lat").asDouble(0), j.path("lon").asDouble(0), j.path("namesake").asText(""),
                             j.path("settled").asBoolean(false) && (namesCity(j.path("where").asText(""), decided) || namesCity(j.path("where").asText(""), record)));   // settled by the words given now, not those of the look-up
@@ -1290,7 +1291,7 @@ public final class CareerCut {
             Files.createDirectories(dir);
             ObjectNode o = M.createObjectNode().put("city", city).put("km", km).put("at", LocalDate.now().toString()).put("where", towns.where()).put("lat", towns.lat()).put("lon", towns.lon()).put("namesake", towns.namesake()).put("settled", towns.settled());
             put(o, "decided", decided); put(o, "towns", towns.towns());
-            M.writerWithDefaultPrettyPrinter().writeValue(f.toFile(), o);
+            JsonFiles.write(M.writerWithDefaultPrettyPrinter(), f, o);
         } catch (IOException ignored) { }
         return towns;
     }
@@ -1631,11 +1632,11 @@ public final class CareerCut {
     /** The answer kept, by the town's name: the country and the day. */
     static void keepAnswer(LibraryStore store, Career.Seeker s, String town, String country) throws IOException {
         Path f = answersFile(store, s);
-        ObjectNode o = Files.isRegularFile(f) && M.readTree(f.toFile()) instanceof ObjectNode kept ? kept : M.createObjectNode();
+        ObjectNode o = Files.isRegularFile(f) && JsonFiles.read(M, f) instanceof ObjectNode kept ? kept : M.createObjectNode();
         ObjectNode towns = o.path("towns") instanceof ObjectNode t ? t : o.putObject("towns");
         towns.putObject(town).put("country", country).put("at", LocalDate.now().toString());
         Files.createDirectories(f.getParent());
-        M.writerWithDefaultPrettyPrinter().writeValue(f.toFile(), o);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), f, o);
     }
 
     /**

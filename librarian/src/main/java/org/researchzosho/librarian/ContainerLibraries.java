@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.KeyProblem;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.researchzosho.Config;
 import org.researchzosho.Version;
@@ -20,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -260,12 +262,19 @@ public final class ContainerLibraries implements LibraryRunner.Local {
     private String start(AccountStore.Library lib, int port, long epoch, String image) throws IOException {
         groupIsItsOwn(lib);
         Path folder = LibraryPlaces.folder(lib);
+        // an encrypted library (stage 3): its folder's record names the key the store keeps, and the master key here is the one it was kept
+        // under, or it is not started and nothing is changed; its temporary folder holds no clear leftovers of an earlier start
+        try { LibraryKeys.ready(store, lib, LibraryPlaces.library(folder)); } catch (KeyProblem p) { throw LibraryKeys.cannotOpen(lib, p); }   // a plain folder for a plain library: nothing to do
+        boolean encrypted = LibraryKeys.encrypted(store, lib.id());
+        if (encrypted) LibraryPlaces.empty(LibraryPlaces.tmp(folder));
         for (Path p : new Path[]{LibraryPlaces.library(folder), LibraryPlaces.home(folder), LibraryPlaces.tmp(folder), LibraryPlaces.user(folder)}) Files.createDirectories(p);
         String host = ChildLibraries.host(), at = host.contains(":") ? "[" + host + "]" : host, address = "http://" + at + ":" + port;
         Relays relays = new Relays();
         // the settings handed down, in a file only this user reads, gone once the container has them: no key is among them, the gates add those
         Path env = Files.createTempFile("researchzosho-library-", ".env", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
         boolean up = false;
+        byte[] hand = null;
+        Relays keyDoor = null;
         try {
             StringBuilder serviceAt = new StringBuilder();
             StringBuilder lines = new StringBuilder();
@@ -277,6 +286,11 @@ public final class ContainerLibraries implements LibraryRunner.Local {
             catch (IOException taken) { throw new EndedAtOnce("The port " + port + " was taken."); }
             int inside = ChildLibraries.freePort(reserved, Set.of());
             List<String> args = runArguments(lib, folder, inside, epoch, env, serviceAt.toString(), image);
+            if (encrypted) {   // its key from the node's socket in its own sockets' folder, once, to its own process alone: never through Docker
+                try { hand = LibraryKeys.handOver(store, lib.id()); } catch (KeyProblem p) { throw LibraryKeys.cannotOpen(lib, p); }
+                keyDoor = Relays.keyDoor(sockets(lib).resolve(Relays.KEY), peer(folder, GROUP.applyAsLong(lib.id())), hand);
+                args.addAll(List.of("--key", "socket"));
+            }
             File log = LibraryPlaces.log(folder).toFile();
             try { Service.rotate(log.toPath(), 20L * 1024 * 1024); } catch (RuntimeException kept) { /* the log goes on as it is */ }
             Process client = DOCKER.start(args, log);
@@ -303,6 +317,8 @@ public final class ContainerLibraries implements LibraryRunner.Local {
             throw new IOException("The library " + lib.title() + " did not answer within " + START_MS / 1000 + " seconds of being started. Whoever runs this service finds why in the service's log.");
         } finally {
             Files.deleteIfExists(env);
+            if (keyDoor != null) keyDoor.close();   // given or not, the start is over: the socket goes
+            if (hand != null) Arrays.fill(hand, (byte) 0);
             if (!up) { relays.close(); forgetSockets(lib.id()); }
         }
     }

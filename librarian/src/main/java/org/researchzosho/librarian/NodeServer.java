@@ -73,8 +73,8 @@ public final class NodeServer {
             if (!x.getRequestMethod().equals("POST")) { json(x, 405, error("invalid_args", "POST")); return; }
             JsonNode args = body.length == 0 ? Statement.M.createObjectNode() : Statement.M.readTree(body);
             if (path.equals("/node/make")) {   // a new library on this node's disk, for a service whose own machine runs none (stage 4, step 5)
-                Node.Made m = node.make(args.path("name").asText(""), args.path("title").asText(""));
-                ObjectNode o = Statement.M.createObjectNode(); o.put("library_id", m.id()); o.put("folder", m.folder());
+                Node.Made m = node.make(args.path("name").asText(""), args.path("title").asText(""), args.path("encrypted").asBoolean(Encryption.forService()));
+                ObjectNode o = Statement.M.createObjectNode(); o.put("library_id", m.id()); o.put("folder", m.folder()); o.put("encrypted", m.encrypted());   // the wire's answer: what it made
                 json(x, 200, o);
                 return;
             }

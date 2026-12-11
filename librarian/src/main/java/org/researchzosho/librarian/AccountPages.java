@@ -133,7 +133,7 @@ final class AccountPages {
             case "/join" -> join(svc, x, who, post, q, form);
             case "/account" -> {
                 if (who == null || !who.browser()) { Pages.redirect(x, "/login"); return; }
-                if (!post) { Pages.send(x, 200, accountPage(svc, who, svc.noteShown(q, who.session()), "")); return; }
+                if (!post) { Pages.send(x, 200, accountPage(svc, who, svc.noteShown(q, who.session()), "", q.getOrDefault("uses_before", ""))); return; }
                 Done done = accountPost(svc, x, who, form);
                 if (!done.page().isEmpty()) Pages.send(x, 200, done.page());
                 else if (done.retryAfter() > 0) { x.getResponseHeaders().set("Retry-After", String.valueOf(done.retryAfter())); Pages.send(x, 429, accountPage(svc, who, done.note(), "")); }
@@ -482,7 +482,10 @@ final class AccountPages {
         return level.equals(Statement.KEEPER) ? t("You keep it.") : level.equals(Statement.WRITE) ? t("You read it and write to it.") : t("You read it.");
     }
 
-    static String accountPage(AccountService svc, AccountService.Who who, String note, String shown) throws IOException {
+    static String accountPage(AccountService svc, AccountService.Who who, String note, String shown) throws IOException { return accountPage(svc, who, note, shown, ""); }
+
+    /** The same, its uses shown from the place {@code usesBefore} (a cursor of the uses' "Older uses" link; "" for the newest). */
+    static String accountPage(AccountService svc, AccountService.Who who, String note, String shown, String usesBefore) throws IOException {
         AccountStore store = svc.store;
         AccountStore.Account me = who.account();
         StringBuilder b = new StringBuilder();
@@ -508,11 +511,17 @@ final class AccountPages {
             b.append("<table>\n");
             for (AccountStore.Library l : libs) {
                 boolean here = in != null && in.id().equals(l.id());
-                b.append("<tr><td><b>").append(esc(l.title())).append("</b></td><td>").append(levelSaid(store.level(l, me.id()))).append("</td><td>")
+                String offered = l.owner().equals(me.id()) ? ServiceEncryption.offered(store, l) : "";   // the keeper's switch, as the service allows (stage 4b)
+                String encWord = Encryption.shown(store) || !offered.isEmpty() ? Encryption.word(store, l) : store.libraryKey(l.id()) != null ? Encryption.ENCRYPTED : "";
+                b.append("<tr><td><b>").append(esc(l.title())).append("</b>").append(!encWord.isEmpty() && !encWord.equals(Encryption.PLAIN) ? " <span class=\"k\">" + esc(encWord.equals(Encryption.ENCRYPTED) ? t(Encryption.ENCRYPTED) : encWord) + "</span>" : "")
+                 .append("</td><td>").append(levelSaid(store.level(l, me.id()))).append("</td><td>")
                  .append(here ? t("It is open in this browser.") + " <a href=\"/\">" + t("Go to the library") + "</a>"
                          : "<form class=\"inline\" method=\"post\" action=\"/account\"><input type=\"hidden\" name=\"op\" value=\"open\"><input type=\"hidden\" name=\"library\" value=\"" + esc(l.id()) + "\"><button class=\"quiet\">" + t("Open it in this browser") + "</button></form>")
                  .append(l.owner().equals(me.id()) ? " · <a href=\"" + AccountService.ARCHIVE + "?library=" + esc(l.id()) + "\" download>" + t("Take it home") + "</a>"   // its keeper's alone (stage 4)
                          + " <form class=\"inline\" method=\"post\" action=\"/account\"><input type=\"hidden\" name=\"op\" value=\"library-let-go\"><input type=\"hidden\" name=\"library\" value=\"" + esc(l.id()) + "\"><button class=\"quiet\">" + t("Let it go") + "</button></form>" : "")
+                 .append(offered.isEmpty() ? "" : " <form class=\"inline\" method=\"post\" action=\"/account\"><input type=\"hidden\" name=\"op\" value=\"library-encryption\"><input type=\"hidden\" name=\"value\" value=\"" + offered + "\"><input type=\"hidden\" name=\"library\" value=\"" + esc(l.id()) + "\"><button class=\"quiet\">"
+                         + (offered.equals("on") ? t(EncryptionWords.PAGE_TURN_ON) : t(EncryptionWords.PAGE_TURN_OFF)) + "</button></form>")
+                 .append(l.owner().equals(me.id()) && ServiceEncryption.CLEARED.equals(store.encryptionChoice(l.id())) ? " <span class=\"k\">" + esc(t(EncryptionWords.REQUIRED_CLEARED)) + "</span>" : "")   // an earlier "off" the service set aside under required (stage 4b)
                  .append("</td></tr>\n");
             }
             b.append("</table>\n");
@@ -580,6 +589,7 @@ final class AccountPages {
         b.append("<h2>").append(t("Where you are signed in")).append("</h2><p>").append(Chrome.now().n(store.sessions(me.id()), "One browser is signed in to your account.", "{0} browsers are signed in to your account.")).append("</p>")
          .append("<form method=\"post\" action=\"/account\" class=\"inline\"><input type=\"hidden\" name=\"op\" value=\"signout-all\"><button class=\"quiet\">").append(t("Sign out everywhere")).append("</button></form>");
         recentActivity(b, store, me);
+        AccountUses.fold(b, store, me, usesBefore);   // the uses of the libraries, under what was done with the account (2026-12-09)
         deleteSection(b, store, me);
         return shell(svc, who, t("Your account"), b.toString());
     }
@@ -770,6 +780,14 @@ final class AccountPages {
 
     // ---- the operator's page ----
 
+    /** The entries of the outbox set aside, each with its last answer and "Send it again"; and the end of the notice they stand in. */
+    private static void parked(StringBuilder b, List<AccountStore.Outgoing> parked) {
+        b.append("<table class=\"stack\"><tbody>\n");
+        for (AccountStore.Outgoing o : parked)
+            b.append("<tr><td><code>").append(esc(o.id())).append("</code></td><td>").append(esc(o.last())).append("</td><td><form class=\"inline\" method=\"post\" action=\"").append(OPERATOR).append("\"><input type=\"hidden\" name=\"op\" value=\"outbox-retry\"><input type=\"hidden\" name=\"seq\" value=\"").append(o.seq()).append("\"><button class=\"quiet\">").append(t("Send it again")).append("</button></form></td></tr>\n");
+        b.append("</tbody></table></div>");
+    }
+
     static String operatorPage(AccountService svc, AccountService.Who who, String note, Map<String, String> q) throws IOException {
         AccountStore store = svc.store;
         String month = AccountStore.month(System.currentTimeMillis());
@@ -777,12 +795,16 @@ final class AccountPages {
         if (note != null && !note.isBlank()) b.append("<p class=\"note\">").append(esc(note)).append("</p>");
         String plugin = PluginSpending.url();
         if (plugin != null) b.append("<p class=\"notice\">").append(t("A spending plug-in answers for every account, at {0}. What was spent and waits to be taken by it: {1}.", "<code>" + esc(plugin) + "</code>", String.valueOf(store.outboxSize()))).append("</p>");
-        List<AccountStore.Outgoing> parked = store.outboxParked();
-        if (!parked.isEmpty()) {   // what the plug-in refused again and again, set aside so the rest go on (BILL 12)
-            b.append("<div class=\"notice\"><p>").append(Chrome.now().n(parked.size(), "The spending plug-in refused one entry again and again; it is set aside, and what came after it was sent.", "The spending plug-in refused {0} entries again and again; they are set aside, and what came after them was sent.")).append("</p><table class=\"stack\"><tbody>\n");
-            for (AccountStore.Outgoing o : parked)
-                b.append("<tr><td><code>").append(esc(o.id())).append("</code></td><td>").append(esc(o.last())).append("</td><td><form class=\"inline\" method=\"post\" action=\"").append(OPERATOR).append("\"><input type=\"hidden\" name=\"op\" value=\"outbox-retry\"><input type=\"hidden\" name=\"seq\" value=\"").append(o.seq()).append("\"><button class=\"quiet\">").append(t("Send it again")).append("</button></form></td></tr>\n");
-            b.append("</tbody></table></div>");
+        String notices = UseNotices.url();
+        if (notices != null) b.append("<p class=\"notice\">").append(t("A notice goes to {0} when each use ends. Notices waiting to be taken there: {1}.", "<code>" + esc(notices) + "</code>", String.valueOf(store.outboxSize(UseNotices.DEST)))).append("</p>");
+        List<AccountStore.Outgoing> parked = store.outboxParked(), spent = parked.stream().filter(o -> !o.dest().equals(UseNotices.DEST)).toList(), noticed = parked.stream().filter(o -> o.dest().equals(UseNotices.DEST)).toList();
+        if (!spent.isEmpty()) {   // what the plug-in refused again and again, set aside so the rest go on (BILL 12)
+            b.append("<div class=\"notice\"><p>").append(Chrome.now().n(spent.size(), "The spending plug-in refused one entry again and again; it is set aside, and what came after it was sent.", "The spending plug-in refused {0} entries again and again; they are set aside, and what came after them was sent.")).append("</p>");
+            parked(b, spent);
+        }
+        if (!noticed.isEmpty()) {   // the same for the use notices' receiver, whose line goes on apart (2026-12-09)
+            b.append("<div class=\"notice\"><p>").append(Chrome.now().n(noticed.size(), "The receiver of use notices refused one notice again and again; it is set aside, and what came after it was sent.", "The receiver of use notices refused {0} notices again and again; they are set aside, and what came after them was sent.")).append("</p>");
+            parked(b, noticed);
         }
         for (AccountStore.Unpriced u : store.unpriced()) {   // a hosted model called with no prices in its entry: counted at an estimate until it has them (BILL 9)
             if (Spend.entryOf("https://" + u.origin(), u.model()) != null && Spend.entryOf("https://" + u.origin(), u.model()).prices() != null) { store.unpricedGone(u.origin(), u.model()); continue; }
@@ -905,6 +927,7 @@ final class AccountPages {
             case "app_connected" -> t("an app connected"); case "app_removed" -> t("an app disconnected");
             case "app_reuse_ended" -> t("an app's connection ended, because a sign-in of it was used twice"); case "app_idle_ended" -> t("an app's connection ended, unused for too long");
             case "app_password_ended" -> t("an app's connection ended, because the password was changed"); case "app_site_ended" -> t("an app's connection ended, because its site is no longer allowed here");
+            case "operator_key_made" -> t("an operator key made"); case "operator_key_revoked" -> t("an operator key revoked");
             default -> act;
         };
     }
@@ -959,7 +982,7 @@ final class AccountPages {
             b.append("<table class=\"stack\"><tbody>\n");
             for (AccountStore.Audit a : all) {
                 AccountStore.Library l = a.library().isEmpty() ? null : store.library(a.library());
-                String by = a.actor().equals(me.id()) || a.actor().isEmpty() ? "" : a.via().equals("cli") || a.via().equals("service") ? t("by whoever runs this service") : t("by another account");
+                String by = a.actor().equals(me.id()) || a.actor().isEmpty() ? "" : a.via().equals("cli") || a.via().equals("service") || a.via().equals(AccountActs.OPERATOR_KEY) ? t("by whoever runs this service") : t("by another account");
                 b.append("<tr><td>").append(esc(Chrome.now().dayTime(Instant.ofEpochMilli(a.at()).toString()))).append("</td><td>").append(actSaid(a.act())).append(l == null ? "" : " · " + esc(l.title()))
                  .append(detailSaid(store, a.detail()).isEmpty() ? "" : ", " + esc(detailSaid(store, a.detail()))).append(by.isEmpty() ? "" : " · " + by).append("</td><td class=\"k\">").append(a.address().isEmpty() || !(a.actor().equals(me.id()) || a.act().startsWith("signin")) ? "" : esc(t("from {0}", a.address()))).append("</td></tr>\n");
             }
@@ -1043,6 +1066,12 @@ final class AccountPages {
                     return new Done("", svc.noted("/login", said, null), "");
                 }
                 case "library-make" -> { return libraryMade(svc, me, form.getOrDefault("title", ""), by); }
+                case "library-encryption" -> {   // the keeper's switch: no second step, the service keeps the key (stage 4b)
+                    AccountStore.Library l = store.library(form.getOrDefault("library", ""));
+                    String v = form.getOrDefault("value", "");
+                    if (l == null || !l.owner().equals(me.id()) || !v.equals("on") && !v.equals("off")) return Done.note(t("Only the person who keeps a library turns its encryption on or off."));
+                    return Done.note(ServiceEncryption.keeperPage(store, l, v));
+                }
                 case "library-let-go" -> {
                     AccountStore.Library l = store.library(form.getOrDefault("library", ""));
                     if (l == null || !l.active() || !l.owner().equals(me.id())) return Done.note(t("Only the person who keeps a library lets it go."));

@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -51,7 +52,7 @@ public final class HomeCensus {
         Path f = store == null ? null : file(store, tract);
         try {
             if (f != null && Files.isRegularFile(f)) {
-                JsonNode j = M.readTree(f.toFile());
+                JsonNode j = JsonFiles.read(M, f);
                 if (LocalDate.parse(j.path("at").asText("2000-01-01")).plusDays(365).isAfter(LocalDate.now())) return of(j);
             }
         } catch (IOException | RuntimeException stale) { /* read again */ }

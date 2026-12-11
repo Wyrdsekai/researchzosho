@@ -10,6 +10,9 @@ researchzosho settings set accounts_spending https://billing.example.org/researc
 
 Restart the service after setting it. Unset, or `off`, the built-in caps answer again.
 
+A program that only needs to hear when each use has ended, and decides nothing, takes the use-ended notice instead
+([below](#the-use-ended-notice)). It is signed and sent the same way, and works with the built-in caps.
+
 ## Two calls
 
 | call | when | the plug-in answers |
@@ -67,6 +70,7 @@ claims = jwt.decode(token, keys.get_signing_key_from_jwt(token).key, algorithms=
 | `id` | the use's id, `use_…` (the `jti`, but for a `spent` told again) |
 | `account` | the account's id, `acct_…`, which does not change |
 | `account_name` | the name the account signs in with, as it is now |
+| `account_ref` | only when the account has one: the reference the program that made it gave it ([ACCOUNTS.md](ACCOUNTS.md), "Running accounts from a program"), which the `account_deleted` notice carries too |
 | `library` | the library's id, `lib_…` |
 | `kind` | `research`, `translation`, `picture`, `other` (jobs); `chat` (a chat turn); `nightly` (a library's night, the keeper's); `add` (a page added by its address); `upload` (a document sent from a person's computer); `page` (a page's or a program's own call outside any run, not a job); `answer` (a quick answer, `library_quick`) and `verify` (a draft check, `library_verify`), neither of them a job |
 | `entry` | the model entry the use runs on (`default` for the service's model) |
@@ -120,7 +124,7 @@ theirs and is not held to the ceiling.
 
 ## spent
 
-The claims also carry `actual`:
+The claims also carry `actual`, and beside it how and when the use ended:
 
 | field | what |
 |---|---|
@@ -128,6 +132,7 @@ The claims also carry `actual`:
 | `model_tokens`, `searches`, `fetches` | counts under it |
 | `estimated` | true when some of its model calls were counted from their size |
 | `totals` | by kind and payer, in the form of `month_totals` |
+| `ended`, `began_at`, `ended_at` | claims of their own, beside `actual`: how the use ended (`done`, `failed`, `stopped`, `capped` when a cap stopped it, or `refused` when the service did not start it after your yes), and when it began and ended, in ISO 8601 (`2026-12-09T10:00:00Z`) |
 
 Any 2xx is taken. Anything else, or no answer within 10 seconds, is not taken.
 
@@ -152,6 +157,54 @@ When an account is removed, its open uses are closed first, each with its `spent
 then writes a notice at the end of the outbox, sent as the rest are: `kind` `account_deleted`,
 `jti` `del_` and the account's id, and `account`, the account's id (no name: the service has forgotten it). Forget what you keep of
 that account and answer 2xx. A plug-in without this call answers 404 or 405, and the notice counts as taken.
+
+## The use-ended notice
+
+Whoever runs the service can name one address of a program of their own, and the service tells it there after each use of a
+library has ended: which account and library, what kind of use, the job's number, how it ended, when, and what it came to. The
+program decides nothing, and the built-in caps go on answering. It is apart from the plug-in: a service can have either, both, or
+the same program at both addresses. A notice's `jti` is never a `spent`'s, so one program at both addresses can keep one table of
+the `jti`s it has taken; `use.id` is what joins a use's `spent` and its notice.
+
+```
+researchzosho settings set accounts_notices https://ours.example.org/researchzosho
+```
+
+Restart the service after setting it. Unset, or `off`, no notice is written.
+
+**The call.** `POST <accounts_notices>/use-ended`, the body a JWT sent with `Content-Type: application/jwt`, signed as
+[above](#the-signature), with one difference: the header is `{"alg":"ES256","typ":"rz-notice+jwt","kid":"<kid>"}`. Check it as a
+plug-in checks a call, with `aud` your own address as `accounts_notices` has it, without a slash at its end, and check that `typ`
+is `rz-notice+jwt`. Answer
+401 to one that fails, and any 2xx to take it.
+
+**The claims.**
+
+| claim | what |
+|---|---|
+| `iss`, `aud`, `iat`, `exp` | as for the plug-in's calls |
+| `jti` | the notice's id: `end_` and the use's id (`end_use_…`), the same on every try; never the `jti` of a `spent` |
+| `kind` | `use_ended` |
+| `use` | `id`, the use's id; `account`, the account's id; `account_ref`, only when the account has one ([ACCOUNTS.md](ACCOUNTS.md#running-accounts-from-a-program)); `library`, the library's id; `kind`, as in the plug-in's `use`; `job`, the job's number in the library, empty when the use is no job; `payer`, `operator` or `own` |
+| `ended` | `done`, `failed`, `stopped`, or `capped` when a cap stopped it |
+| `began_at`, `ended_at` | when the use began and ended, in ISO 8601 |
+| `actual` | what it came to, as in `spent` |
+
+The notice holds no name, no words of a question, no title and no address. The job's number is the handle: the account's person
+opens the library to see what the job was.
+
+**Delivery.** Each notice is written in the service's store in the same step that closes the use, and sent from the outbox as
+`spent` is: in order, one at a time, again 5 seconds on, then 10, 20, 40 and so on, never more than 10 minutes apart, until a 2xx
+takes it. The notices wait in a line of their own, so a receiver that is down holds back no `spent` of a plug-in, and a plug-in
+that is down holds back no notice. One your program refuses with a 4xx five times is set aside on the operator's page, and what
+comes after it is sent. So the same notice can come more than once: keep the `jti`s taken, and answer 2xx again to one already
+taken.
+
+A use that was refused never started, and has no notice. A use nobody ends (a library stopped in the middle of it) is closed by the
+service as `failed`, and its notice sent then. When more is counted under a use after it ended, its notice is sent again with the
+whole in `actual` and a `jti` of its own (`end_`, the use's id, `~`, and the millionths of a dollar it came to now); it replaces what
+was said of that `use.id` before. A notice still waiting when its use's new whole is written is not sent, so a receiver may get only
+the later one.
 
 ## What the plug-in is not asked
 

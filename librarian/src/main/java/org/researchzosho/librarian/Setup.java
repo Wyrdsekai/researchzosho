@@ -405,7 +405,7 @@ public final class Setup {
         Path libPath = Path.of(lib.replaceFirst("^~", System.getProperty("user.home"))).toAbsolutePath().normalize();
         Config.set("RESEARCHZOSHO_LIBRARY", libPath.toString());
         LibraryStore store = new LibraryStore(libPath);
-        if (Files.isDirectory(libPath.resolve("catalog"))) {
+        if (Files.isDirectory(store.root().resolve("catalog"))) {   // through the library's own root
             out.println("  Using the library already at " + libPath + ".");
         } else {
             store.init();

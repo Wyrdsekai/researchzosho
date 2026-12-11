@@ -181,6 +181,18 @@ public final class LibrarianClient {
      * {@code suggestion} {field, why, how} in the result, and is researched as ordinary research.
      */
     public JsonNode research(String question, String mode, int maxTurns, int maxMinutes, List<String> subQuestions, String sources, List<String> collections, String field) {
+        return research(question, mode, maxTurns, maxMinutes, subQuestions, sources, collections, field, null);
+    }
+    /**
+     * {@code idempotencyKey}: a key of your own for this ask (1 to 255 characters on one line), or null. It is sent as the header
+     * Idempotency-Key. For seven days a second ask from you with the key and the same question, mode, sources and field starts nothing
+     * and returns the first run as it stands now, with {@code already_filed}, even when that run has ended; two asks with it at once start
+     * one run. The key with another question (or another mode, sources or field) is refused: this throws {@link LibraryException} with
+     * the code {@code invalid_args}, status 400, and nothing is filed (since 0.8.8; before, such an ask got the first run while that run
+     * waited or ran). A queue that may deliver a job twice, or a retry after a time-out, sends the job's own key; a new run needs a new
+     * key.
+     */
+    public JsonNode research(String question, String mode, int maxTurns, int maxMinutes, List<String> subQuestions, String sources, List<String> collections, String field, String idempotencyKey) {
         ObjectNode body = obj().put("question", question).put("mode", mode).put("sources", sources == null ? "both" : sources);
         if (field != null && !field.isBlank()) body.put("field", field.strip());
         if (maxTurns > 0) body.put("max_turns", maxTurns);
@@ -190,7 +202,7 @@ public final class LibrarianClient {
             var arr = body.putArray("sub_questions");
             for (String s : subQuestions) if (arr.size() < 8) arr.add(s);
         }
-        return post("research", body);
+        return post("research", body, idempotencyKey);
     }
     public JsonNode job(String jobId) { return httpGet("jobs/" + enc(jobId)); }
     /** A page of this patron's jobs: {active[], finished[] newest first, next_cursor, finished_total, running, queued}. */
@@ -430,12 +442,16 @@ public final class LibrarianClient {
     private static ObjectNode obj() { return M.createObjectNode(); }
     private static String enc(String s) { return URLEncoder.encode(s, StandardCharsets.UTF_8); }
 
-    private JsonNode post(String route, ObjectNode args) {
+    private JsonNode post(String route, ObjectNode args) { return post(route, args, null); }
+
+    /** The same, with the caller's own key for an ask that starts a run, as the header Idempotency-Key ({@code key} null or blank: none). */
+    private JsonNode post(String route, ObjectNode args, String key) {
         args.putObject("patron").put("runtime", runtime);   // the did comes from the token, never asserted here
         try {
             HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + "/v1/" + route)).timeout(timeout)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(M.writeValueAsString(args)));
+            if (key != null && !key.isBlank()) b.header("Idempotency-Key", key.strip());
             return send(b);
         } catch (IOException e) {
             throw new LibraryException("unavailable", 0, "The request could not be encoded: " + e.getMessage());

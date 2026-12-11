@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.PlainCopies;
 import org.researchzosho.tools.Outbound;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -1254,54 +1255,76 @@ final class ComicHelper {
 
         Local(Supplier<List<String>> command) { this.command = command; }
 
+        /** The helper's answer with each piece's file, written in a plain place of {@code plain}, named where it lies after the copy back. */
+        private static JsonNode backAll(JsonNode reply, PlainCopies plain) {
+            for (JsonNode piece : reply.path("pieces")) if (piece instanceof ObjectNode p && p.hasNonNull("file")) {
+                Path named = Path.of(p.path("file").asText()), back = plain.back(named);
+                if (back != named) p.put("file", back.toString());   // the helper's own text when nothing was copied: as the released versions keep it
+            }
+            return reply;
+        }
+
         @Override public synchronized JsonNode script(List<Path> images) throws IOException {
-            ObjectNode req = M.createObjectNode(); req.put("op", "script");
-            ArrayNode a = req.putArray("images"); for (Path image : images) a.add(image.toAbsolutePath().toString());
-            return ask(req);
+            try (PlainCopies plain = PlainCopies.open()) {   // the helper opens files by their text: pictures in the file layer are given as plain copies
+                ObjectNode req = M.createObjectNode(); req.put("op", "script");
+                ArrayNode a = req.putArray("images"); for (Path image : images) a.add(plain.in(image).toAbsolutePath().toString());
+                return ask(req);
+            }
         }
 
         @Override public synchronized JsonNode read(Path image, String language, String order) throws IOException {
-            ObjectNode req = M.createObjectNode(); req.put("op", "read"); req.putArray("images").add(image.toAbsolutePath().toString());
+            ObjectNode req = M.createObjectNode(); req.put("op", "read");
             if (language != null && !language.isBlank()) req.put("language", language);   // absent: the helper's default, Japanese
             if (order != null && !order.isBlank()) req.put("order", order);   // absent: the helper's own, by the language and for Chinese by the page
-            JsonNode page = ask(req).path("pages").path(0);
+            JsonNode page;
+            try (PlainCopies plain = PlainCopies.open()) { req.putArray("images").add(plain.in(image).toAbsolutePath().toString()); page = ask(req).path("pages").path(0); }
             if (!page.isObject()) throw new Failed("the helper gave no page for " + image.getFileName());
             return page;
         }
 
         @Override public synchronized JsonNode cut(Path image, Path out) throws IOException {
-            ObjectNode req = M.createObjectNode(); req.put("op", "cut"); req.put("image", image.toAbsolutePath().toString()); req.put("out", out.toAbsolutePath().toString());
-            return ask(req);
+            try (PlainCopies plain = PlainCopies.open()) {
+                ObjectNode req = M.createObjectNode(); req.put("op", "cut"); req.put("image", plain.in(image).toAbsolutePath().toString()); req.put("out", plain.out(out).toAbsolutePath().toString());
+                return backAll(ask(req), plain);
+            }
         }
 
         @Override public synchronized void join(List<Piece> pieces, int width, int height, Path out) throws IOException {
-            ObjectNode req = M.createObjectNode(); req.put("op", "join");
-            ArrayNode a = req.putArray("pieces"); for (Piece p : pieces) a.addObject().put("file", p.file().toAbsolutePath().toString()).put("top", p.top());
-            req.put("width", width); req.put("height", height); req.put("out", out.toAbsolutePath().toString());
-            ask(req);
+            try (PlainCopies plain = PlainCopies.open()) {
+                ObjectNode req = M.createObjectNode(); req.put("op", "join");
+                ArrayNode a = req.putArray("pieces"); for (Piece p : pieces) a.addObject().put("file", plain.in(p.file()).toAbsolutePath().toString()).put("top", p.top());
+                req.put("width", width); req.put("height", height); req.put("out", plain.out(out).toAbsolutePath().toString());
+                ask(req);
+            }
         }
 
         @Override public synchronized JsonNode set(Path image, JsonNode page, ObjectNode texts, String script, List<String> keep, Path out) throws IOException {
             List<Path> fonts = fonts(script);
-            ObjectNode req = M.createObjectNode(); req.put("op", "set"); req.put("image", image.toAbsolutePath().toString()); req.set("page", page); req.set("texts", texts); req.put("out", out.toAbsolutePath().toString());
-            if (keep != null && !keep.isEmpty()) { ArrayNode whole = req.putArray("keep"); for (String k : keep) whole.add(k); }
-            if (!fonts.isEmpty()) { req.put("font", fonts.get(0).toString()); ArrayNode more = req.putArray("more_fonts"); for (Path f : fonts.subList(1, fonts.size())) more.add(f.toString()); }
-            return ask(req).path("report");
+            try (PlainCopies plain = PlainCopies.open()) {
+                ObjectNode req = M.createObjectNode(); req.put("op", "set"); req.put("image", plain.in(image).toAbsolutePath().toString()); req.set("page", page); req.set("texts", texts); req.put("out", plain.out(out).toAbsolutePath().toString());
+                if (keep != null && !keep.isEmpty()) { ArrayNode whole = req.putArray("keep"); for (String k : keep) whole.add(k); }
+                if (!fonts.isEmpty()) { req.put("font", fonts.get(0).toString()); ArrayNode more = req.putArray("more_fonts"); for (Path f : fonts.subList(1, fonts.size())) more.add(f.toString()); }
+                return ask(req).path("report");
+            }
         }
 
         @Override public synchronized void picture(Path image, List<Map.Entry<String, double[]>> boxes, Path out) throws IOException {
-            ObjectNode req = M.createObjectNode(); req.put("op", "picture"); req.put("image", image.toAbsolutePath().toString()); req.put("out", out.toAbsolutePath().toString());
-            ArrayNode bs = req.putArray("boxes");
-            for (Map.Entry<String, double[]> b : boxes) { ArrayNode one = bs.addArray(); one.add(b.getKey()); ArrayNode box = one.addArray(); for (double v : b.getValue()) box.add(v); }
-            ask(req);
+            try (PlainCopies plain = PlainCopies.open()) {
+                ObjectNode req = M.createObjectNode(); req.put("op", "picture"); req.put("image", plain.in(image).toAbsolutePath().toString()); req.put("out", plain.out(out).toAbsolutePath().toString());
+                ArrayNode bs = req.putArray("boxes");
+                for (Map.Entry<String, double[]> b : boxes) { ArrayNode one = bs.addArray(); one.add(b.getKey()); ArrayNode box = one.addArray(); for (double v : b.getValue()) box.add(v); }
+                ask(req);
+            }
         }
 
         @Override public synchronized List<Crop> crops(Path image, JsonNode page, List<String> ids, Path out) throws IOException {
-            ObjectNode req = M.createObjectNode(); req.put("op", "crops"); req.put("image", image.toAbsolutePath().toString());
-            ArrayNode which = req.putArray("ids"); for (String id : ids) which.add(id);
-            req.put("out", out.toAbsolutePath().toString()); req.set("page", page);
             List<Crop> crops = new ArrayList<>();
-            for (JsonNode c : ask(req).path("crops")) if (!c.path("id").asText("").isEmpty() && !c.path("file").asText("").isEmpty()) crops.add(new Crop(c.path("id").asText(), Path.of(c.path("file").asText())));
+            try (PlainCopies plain = PlainCopies.open()) {
+                ObjectNode req = M.createObjectNode(); req.put("op", "crops"); req.put("image", plain.in(image).toAbsolutePath().toString());
+                ArrayNode which = req.putArray("ids"); for (String id : ids) which.add(id);
+                req.put("out", plain.out(out).toAbsolutePath().toString()); req.set("page", page);
+                for (JsonNode c : ask(req).path("crops")) if (!c.path("id").asText("").isEmpty() && !c.path("file").asText("").isEmpty()) crops.add(new Crop(c.path("id").asText(), plain.back(Path.of(c.path("file").asText()))));
+            }
             return crops;
         }
 

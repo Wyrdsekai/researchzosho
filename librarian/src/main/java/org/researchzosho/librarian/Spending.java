@@ -17,8 +17,15 @@ public interface Spending {
         static Answer no(String said) { return new Answer(false, said, 0, 0); }
     }
 
-    /** What a use came to: dollars, and the counts of each kind under it. */
-    record Actual(long micros, long modelTokens, long searches, long fetches, boolean estimated) { }
+    /**
+     * What a use came to: dollars, and the counts of each kind under it; and how it ended ({@code done}, {@code failed}, {@code stopped},
+     * {@code capped}, or {@code refused} for one the service did not start after all; "" when not said) and when it began and ended
+     * (milliseconds; 0 when not said), 2026-12-09.
+     */
+    record Actual(long micros, long modelTokens, long searches, long fetches, boolean estimated, String ended, long beganAt, long endedAt) {
+        public Actual { ended = ended == null ? "" : ended; }
+        public Actual(long micros, long modelTokens, long searches, long fetches, boolean estimated) { this(micros, modelTokens, searches, fetches, estimated, "", 0, 0); }
+    }
 
     Answer mayStart(Use use) throws IOException;
 

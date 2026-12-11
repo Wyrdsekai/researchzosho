@@ -7,6 +7,10 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.researchzosho.Config;
 import org.researchzosho.Version;
+import org.researchzosho.files.KeyFile;
+import org.researchzosho.files.KeyProblem;
+import org.researchzosho.files.MasterKey;
+import org.researchzosho.files.SwitchHooks;
 
 import java.io.IOException;
 import java.util.stream.Collectors;
@@ -20,9 +24,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
@@ -34,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * The container form of the libraries (0.8.0, accounts_runner container), with a stand-in for the docker command: each library in a
@@ -104,6 +111,40 @@ class ContainerLibrariesTest {
         List<String> v = new ArrayList<>();
         for (int i = 0; i + 1 < cmd.size(); i++) if (cmd.get(i).equals(flag)) v.add(cmd.get(i + 1));
         return v;
+    }
+
+    @Test
+    void anEncryptedLibrarysContainerTakesItsKeyFromTheNodesSocketOnceAndDockerNeverCarriesIt(@TempDir Path tmp) throws Exception {
+        LiveKeys.on(tmp);   // accounts_encryption required
+        try {
+            start(tmp);
+            AccountService.Made ann = AccountService.newAccount(store, root, "Ann Example", "", false, "the test");
+            AccountStore.Library lib = ann.library();
+            String key = store.mintKey(ann.account().id(), lib.id(), "write", "the test").secret();
+            HttpResponse<String> a = get("/v1/status", key);
+            assertEquals(200, a.statusCode(), a.body() + logsOf(root));
+            List<String> run = standIn.ran("run").stream().filter(r -> values(r, "--name").equals(List.of("researchzosho-" + lib.id()))).reduce((first, later) -> later).orElseThrow();
+            assertEquals(List.of("socket"), values(run, "--key"), "its key from its node's socket; the command line names the road only");
+            byte[] lk = LibraryKeys.unwrapped(store, lib.id());
+            List<String> forms = EncryptedServiceTest.forms(lk, store.libraryKey(lib.id()).wrapped());
+            Arrays.fill(lk, (byte) 0);
+            StandInDocker.Box box = standIn.boxes.get("researchzosho-" + lib.id());
+            for (String f : forms) {
+                assertFalse(String.join(" ", run).contains(f), "docker's command line carries no key");
+                assertFalse(box.env.values().stream().anyMatch(v -> v.contains(f)), "nor its settings file");
+            }
+            assertFalse(Files.exists(ContainerLibraries.sockets(lib).resolve(Relays.KEY)), "given once: the socket is gone");
+            // a process that is not the library's own (another group) is given nothing, and the library's side says so plainly
+            long ours = ((Number) Files.getAttribute(tmp, "unix:gid")).longValue();
+            assumeTrue(ours != 0, "the test runs under a group of its own");
+            Relays.Peer notOurs = new Relays.Peer(Files.getOwner(tmp), FileSystems.getDefault().getUserPrincipalLookupService().lookupPrincipalByGroupName("0"));
+            Path dir = Files.createDirectories(tmp.resolve("door"));
+            byte[] hand = KeyFile.handOver(new byte[32]);
+            try (Relays door = Relays.keyDoor(dir.resolve(Relays.KEY), notOurs, hand)) {
+                KeyProblem p = assertThrows(KeyProblem.class, () -> Relays.keyFrom(dir));
+                assertEquals("The library's key did not come whole from the service, so the library did not start.", p.getMessage());
+            }
+        } finally { LiveKeys.off(); }
     }
 
     @Test

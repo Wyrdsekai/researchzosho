@@ -34,6 +34,8 @@ class VersionCheckTest {
         CountDownLatch held = new CountDownLatch(1), began = new CountDownLatch(1);   // the check runs on a thread of its own
         Version.LATEST = () -> { checks.incrementAndGet(); began.countDown(); try { held.await(120, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } return null; };   // offline
         Version.refreshes = true;
+        Version.RUNNING = () -> "0.8.7";   // a release: a run from the source tree asks nothing (0.8.8)
+        Version.checksInTheBackground();   // a service's pages: a command that ends soon starts no check in the background (0.8.8)
         ExecutorService pages = Executors.newFixedThreadPool(8);
         try {
             List<Future<String>> shown = new ArrayList<>();
@@ -58,7 +60,7 @@ class VersionCheckTest {
             assertEquals(2, checks.get(), "a check that answered is not made again for a day");
         } finally {
             held.countDown(); pages.shutdownNow(); Version.settleCheck();
-            Version.refreshes = false; Version.LATEST = realLatest; Version.NOW = realClock;
+            Version.refreshes = false; Version.LATEST = realLatest; Version.NOW = realClock; Version.RUNNING = Version::string; Version.forgetHere();
             System.setProperty("user.home", realHome);
             Config.invalidate();
         }

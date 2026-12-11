@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -90,7 +91,7 @@ final class Pages {
             "/subjects", "/changes", "/questions", "/dossier", "/suggest", "/inbox", "/jobs", "/research", "/help", "/sources", "/login", "/login/code", "/login/oidc",
             "/login/oidc/callback", "/login/passkey", "/login/passkey/options", "/logout", "/join", "/account", "/account/passkey", "/account/passkey/options", "/explain",
             "/download", Pages.FOUND_PATH, ImagesPage.PATH, "/map", "/chat", "/chat/runs", "/chat/live", "/remove", "/settings", "/owned", ReportsPage.PATH,
-            SeeksPage.PATH, PerspectivesPage.PATH, SubmitPage.PATH, ForecastsPage.PATH, BridgesPage.PATH, LaunchPage.PATH, DbPage.PATH);
+            SeeksPage.PATH, PerspectivesPage.PATH, SubmitPage.PATH, ForecastsPage.PATH, BridgesPage.PATH, LaunchPage.PATH, DbPage.PATH, Pages.COUNT_READ);
     /** The pages whose address goes on with a name: an entry, a run, an export, a kept picture. */
     static final List<String> PAGE_PREFIXES = List.of("/entry/", "/jobs/", "/exports/", "/images/");
 
@@ -108,6 +109,7 @@ final class Pages {
 
     /** One page. {@code form} holds the POSTed fields (empty on GET); {@code patron} is who the cookie or header proved. */
     static void handle(HttpExchange x, LibrarianDaemon d, LibraryStore store, Patrons.Patron patron, Map<String, String> q, Map<String, String> form) throws IOException {
+        EncryptionChat.BROWSER.set(EncryptionPage.ownBrowser(x, patron));   // the chat's own questions of encryption are the person's in their own browser only (stage 4b)
         String path = x.getRequestURI().getPath();
         String method = x.getRequestMethod();
         if (patron != null && FreeCalls.DID.equals(patron.did()) || Vouching.free() != null) throw ProtocolError.forbidden("A page needs an account.");   // a caller with no account gets no page: the door refused it already (0.8.7)
@@ -138,6 +140,12 @@ final class Pages {
                 case "/" -> { ModelsAwake.intent("chat"); send(x, 200, chat(store, p, patron, q)); }   // its models warm while the person reads (round C2)
                 case "/past" -> send(x, 200, past(d, store, p, patron, q));
                 case "/connect" -> { if ("POST".equals(method)) redirect(x, connect(store, p, patron, q, form, true)); else send(x, 200, connect(store, p, patron, q, form, false)); }
+                case COUNT_READ -> {   // the band's button: only the person who keeps the library reads it for the install (0.8.8)
+                    if (!"POST".equals(method) || !"read".equals(form.get("op"))) { redirect(x, "/"); return; }
+                    if (patron == null || !patron.person()) throw ProtocolError.forbidden(t("Only the person who keeps this library can say they have read this."));
+                    InstallCount.bandRead();
+                    redirect(x, ownPath(form.get("back")));
+                }
                 case "/updates" -> { if ("POST".equals(method) && "seen".equals(form.get("op"))) { Patrons.check(store, patron, Patrons.Level.read); seenNow(store, patron); redirect(x, "/updates"); } else send(x, 200, updatesPage(store, p, patron)); }
                 case "/search" -> send(x, 200, search(store, p, patron, q));
                 case ReportsPage.PATH -> send(x, 200, page(store, patron, t("Reports"), ReportsPage.body(store, patron, q)));
@@ -318,6 +326,12 @@ final class Pages {
                         Hosted.machine();
                         Phones.Phone gone = Phones.remove(form.getOrDefault("id", ""));
                         redirect(x, "/settings?note=" + enc(gone == null ? t("No phone is called {0}.", form.getOrDefault("id", "")) : t("Removed: {0}. Its next request is not paired.", gone.name())) + "#phone");
+                    }
+                    else if ("POST".equals(method) && op.startsWith("encryption_") && !Hosted.on(store)) {   // the person's own switch, its two steps on pages of their own (stage 4b)
+                        Patrons.check(store, patron, Patrons.Level.write);
+                        String refused = EncryptionPage.refused(x, patron, form);   // step two, off and a wish taken back: the person in their own browser only
+                        if (refused != null) send(x, 403, page(store, patron, t("Encryption"), "<p>" + esc(refused) + "</p>"));
+                        else send(x, 200, page(store, patron, t("Encryption"), EncryptionPage.post(x, store, form)));
                     }
                     else if ("POST".equals(method) && op.startsWith("reader-")) { String note = readersPost(store, patron, form); redirect(x, "/settings?note=" + URLEncoder.encode(note, StandardCharsets.UTF_8)); }
                     else if ("POST".equals(method)) { String note = settingsPost(p, patron, form); redirect(x, "/settings?note=" + URLEncoder.encode(note, StandardCharsets.UTF_8)); }
@@ -640,7 +654,7 @@ final class Pages {
         if (!Files.isDirectory(dir)) return null;
         Path newest = null;
         try (var s = Files.list(dir)) { for (Path f : s.toList()) if (f.getFileName().toString().endsWith(".json") && (newest == null || f.getFileName().toString().compareTo(newest.getFileName().toString()) > 0)) newest = f; }
-        return newest == null ? null : M.readTree(newest.toFile());
+        return newest == null ? null : JsonFiles.read(M, newest);
     }
 
     /** A moment as a person reads it: "today, 08:22", "yesterday, 05:08", "1 Nov, 05:08", "14 Oct 2025"; the text itself when it is not a moment. */
@@ -736,7 +750,7 @@ final class Pages {
 
     /** The person's last look: [the change log's line, the moment in ms]; zeros when they never looked. */
     static long[] lastLook(LibraryStore store, Patrons.Patron patron) {
-        try { Path f = seenFile(store, patron); if (!Files.isRegularFile(f)) return new long[]{0, 0}; JsonNode j = M.readTree(f.toFile()); return new long[]{j.path("seq").asLong(0), j.path("at").asLong(0)}; }
+        try { Path f = seenFile(store, patron); if (!Files.isRegularFile(f)) return new long[]{0, 0}; JsonNode j = JsonFiles.read(M, f); return new long[]{j.path("seq").asLong(0), j.path("at").asLong(0)}; }
         catch (IOException e) { return new long[]{0, 0}; }
     }
 
@@ -2188,6 +2202,7 @@ final class Pages {
         b.append("<p>").append(t("These are the settings of this library, from {0}.", esc(r.path("config_file").asText()))).append(" ").append(t("A change takes effect at once, except where a setting says otherwise. A key is shown only as set or not.")).append("</p>\n");
         b.append(modelsSection(store)).append(spendSection(store));
         b.append(settingsForm(r));
+        b.append(EncryptionPage.section(store));   // encrypted or not, and the switch (stage 4b)
         b.append(readersSection(store, patron, q));
         b.append(phoneSection(store, paired));
         return page(store, patron, t("Settings"), b.toString(), 0, null, true);
@@ -4861,6 +4876,23 @@ final class Pages {
         return b.toString();
     }
 
+    /** The address the band's button posts to. */
+    static final String COUNT_READ = "/install-count";
+
+    /**
+     * The install count's notice, to the person who keeps the library (0.8.8): at the top of every page they open (the chat and a report
+     * beside it aside) until they press its button, which puts it away. It tells; the id does not wait for it. Never put away by a page being
+     * made: a writer let in, someone in the browser and a page that reloads itself put nothing away.
+     */
+    static String installCountBand(Patrons.Patron patron, String path) {
+        if (patron == null || !patron.person() || !InstallCount.bandDue()) return "";
+        return "<div class=\"notice\" role=\"note\"><p>" + esc(t(InstallCount.NOTICE, InstallCount.OFF_COMMAND, InstallCount.OFF_ENV)) + " "
+                + t("What is kept, and for how long: {0}", "<a href=\"" + InstallCount.PRIVACY + "\">researchzosho.org/privacy.html</a>") + "</p>"
+                + "<form class=\"inline\" method=\"post\" action=\"" + COUNT_READ + "\"><input type=\"hidden\" name=\"op\" value=\"read\">"
+                + "<input type=\"hidden\" name=\"back\" value=\"" + esc(path) + "\">" + nonceField()
+                + "<button class=\"btn\">" + t("I have read this") + "</button></form></div>";
+    }
+
     /** {@code refresh} > 0 makes the page reload itself after that many seconds — at {@code to} when given, else in place. */
     static String page(LibraryStore store, Patrons.Patron patron, String title, String body, int refresh, String to) throws IOException { return page(store, patron, title, body, refresh, to, false); }
 
@@ -4879,6 +4911,7 @@ final class Pages {
         String path = PATH.get() == null ? "" : PATH.get();
         Chrome lang = Chrome.now();
         boolean keeper = Hosted.on(store) ? Hosted.keeper(store, patron) : mayWrite(store, patron), fill = mainClass.equals("chat") || mainClass.equals("split");   // the chat, and a report beside it: the window's height, the whole width
+        String band = !fill && !Hosted.on(store) ? installCountBand(patron, path) : "";
         return "<!doctype html><html lang=\"" + lang.code + "\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
                 + "<title>" + esc((title == null ? name : title + " — " + name) + " · ResearchZosho") + "</title>" + meta + "<link rel=\"icon\" href=\"/favicon.ico\" type=\"image/png\">" + script("look-boot") + "<style>" + CSS + "</style></head><body" + (fill ? " class=\"fill\"" : "") + ">"
                 + "<header class=\"top\"><a class=\"brand\" href=\"/\">ResearchZosho <i>· " + esc(name) + "</i></a><span class=\"ver\">" + esc(Version.number() == null ? "dev" : Version.number()) + "</span>"
@@ -4889,7 +4922,7 @@ final class Pages {
                 + "<span class=\"who\">" + who + "</span>"
                 + "<span class=\"look-switch\">" + t("look:") + " <button type=\"button\" data-look=\"system\" aria-pressed=\"true\">" + t("system") + "</button> · <button type=\"button\" data-look=\"light\" aria-pressed=\"false\">" + t("light") + "</button> · <button type=\"button\" data-look=\"dark\" aria-pressed=\"false\">" + t("dark") + "</button></span>"
                 + langSwitch(lang) + "</header>"
-                + "<main" + (mainClass.isEmpty() ? "" : " class=\"" + mainClass + "\"") + ">" + (title == null || ownHead ? "" : "<h1>" + esc(title) + "</h1>") + body + "</main>"
+                + "<main" + (mainClass.isEmpty() ? "" : " class=\"" + mainClass + "\"") + ">" + band + (title == null || ownHead ? "" : "<h1>" + esc(title) + "</h1>") + body + "</main>"
                 + "<footer>ResearchZosho " + esc(Version.string()) + " · <a href=\"https://researchzosho.org\">researchzosho.org</a>"
                 + (Version.updateNotice().isEmpty() ? "" : " · <b>" + t("{0} is available", esc(Version.latestCached())) + "</b>: " + t("update with the install command on {0}; your library and settings stay", "<a href=\"https://researchzosho.org/#install\">researchzosho.org</a>"))
                 + "</footer>" + script("look")

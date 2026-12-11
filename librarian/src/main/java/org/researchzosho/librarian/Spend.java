@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.researchzosho.Config;
+import org.researchzosho.drive.aws.Bedrock;
 
 import java.io.IOException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -58,7 +59,7 @@ public final class Spend {
         if (status != null && !status.isBlank()) o.put("status", status);
         o.put("kind", kind == null || kind.isBlank() ? "research" : kind);
         o.put("for", purposeOf(o));
-        o.put("t", Instant.now(CLOCK).toString()); o.put("job", jobId == null ? "" : jobId); o.put("report", reportId == null ? "" : reportId);
+        o.put("t", Instant.now(CLOCK).toString()); o.put("job", jobId == null ? "" : jobId); o.put("report", reportId == null ? "" : LogWords.id(store, reportId));   // a report's id goes on with its title's words (LogWords)
         o.put("entry", entry.name()); o.put("host", entry.host()); o.put("model", entry.model());
         o.put("prompt", usage[0]); o.put("cached", usage[1]); o.put("completion", usage[2]);
         o.put("cost", Math.round(cost * 10000) / 10000.0); o.put("priced", entry.prices() != null);
@@ -143,12 +144,18 @@ public final class Spend {
         } catch (IOException | RuntimeException ignored) { /* a record, never a reason to lose the work */ }
     }
 
+    /** A drive as entries are matched by it: its base address; Amazon Bedrock's word and its runtime's address as one (a node's gate knows only the address). */
+    static String sameDrive(String drive) {
+        String aws = Bedrock.address(drive, Config::get, System.getenv());
+        return Config.driveBase(aws != null ? aws : drive);
+    }
+
     /** The named model for a server and a model: one with prices first, then any other, the default entry last; null when none. */
     static ModelEntries.Entry entryOf(String drive, String model) {
-        String d = Config.driveBase(drive == null ? "" : drive);
+        String d = sameDrive(drive == null ? "" : drive);
         ModelEntries.Entry found = null;
         for (ModelEntries.Entry e : ModelEntries.all().values()) {
-            if (!Config.driveBase(e.drive()).equals(d) || !e.model().equals(model)) continue;
+            if (!sameDrive(e.drive()).equals(d) || !e.model().equals(model)) continue;
             if (found == null || (found.prices() == null && e.prices() != null) || (found.name().equals(ModelEntries.DEFAULT) && found.prices() == null)) found = e;
             if (e.prices() != null && !e.name().equals(ModelEntries.DEFAULT)) return e;
         }

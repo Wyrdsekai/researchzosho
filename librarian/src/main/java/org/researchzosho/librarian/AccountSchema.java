@@ -169,7 +169,50 @@ final class AccountSchema {
                     "CREATE INDEX app_codes_made ON app_codes (made_at)",
                     "ALTER TABLE app_clients ADD COLUMN address TEXT NOT NULL DEFAULT ''",
                     "ALTER TABLE app_clients ADD COLUMN asked_at BIGINT NOT NULL DEFAULT 0",
-                    "CREATE INDEX app_clients_address ON app_clients (address, used_at, asked_at)")));
+                    "CREATE INDEX app_clients_address ON app_clients (address, used_at, asked_at)")),
+            // 2026-12-09, a program that runs accounts for whoever runs the service (OperatorApi): the operator's keys, kept by their hashes as
+            // an account's are, each with a label of its own that the audit log names it by; and a reference of the program's own on an
+            // account, one of a kind on the service where it is set
+            new Step(19, List.of(
+                    "CREATE TABLE operator_keys (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, label TEXT NOT NULL UNIQUE, made_at BIGINT NOT NULL, used_day TEXT NOT NULL DEFAULT '')",
+                    "ALTER TABLE accounts ADD COLUMN ref TEXT NOT NULL DEFAULT ''",
+                    "CREATE UNIQUE INDEX accounts_ref ON accounts (ref) WHERE ref <> ''")),
+            // 2026-12-09, the uses readable and a notice when one ends (AccountUses, UseNotices): how each use's caller came (session, key,
+            // app, the service, a caller with no account; '' before this step: not recorded), the key's or the app's id and its label then;
+            // the uses read by account and by library, newest first; and the line of the outbox an entry waits in ('' the spending plug-in's,
+            // 'notices' the use notices'), each sent in its own order
+            new Step(20, List.of(
+                    "ALTER TABLE uses ADD COLUMN via TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE uses ADD COLUMN by_id TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE uses ADD COLUMN by_label TEXT NOT NULL DEFAULT ''",
+                    "CREATE INDEX uses_account_opened ON uses (account_id, opened_at)",
+                    "CREATE INDEX uses_library_opened ON uses (library_id, opened_at)",
+                    "ALTER TABLE outbox ADD COLUMN dest TEXT NOT NULL DEFAULT ''",
+                    "CREATE INDEX outbox_dest ON outbox (dest, parked, seq)")),
+            // 2026-12-10, encrypted libraries (stage 3): each encrypted library's key, wrapped under the service's master key (LibraryKeys),
+            // and the id of the master key it was wrapped under; the master key itself is never in the store. Deleted at the library's
+            // final removal, which is what leaves its folder and every copy of it unreadable
+            new Step(21, List.of(
+                    "CREATE TABLE library_keys (library_id TEXT PRIMARY KEY, wrapped TEXT NOT NULL, master_id TEXT NOT NULL, made_at BIGINT NOT NULL)",
+                    // a key deleted while another program held a read of the SQLite store open: its old bytes stay in the store's log until a
+                    // checkpoint cuts it, which is owed and done at the next sweep (AccountStore.deleteLibraryKey)
+                    "CREATE TABLE library_keys_owed (library_id TEXT PRIMARY KEY, at BIGINT NOT NULL)")),
+            // 2026-12-10, the master keys going live (stage 4a): the service's master keys by their ids, the one new keys are wrapped under
+            // (current), the one a rotation brings in (next), one the rotation leaves (old); and the master keys each node reads on its
+            // machine, which a rotation looks at before it switches
+            new Step(22, List.of(
+                    "CREATE TABLE master_keys (master_id TEXT PRIMARY KEY, role TEXT NOT NULL, at BIGINT NOT NULL)",
+                    // at most one current and one next master key, by the store's own word
+                    "CREATE UNIQUE INDEX master_keys_one_role ON master_keys (role) WHERE role IN ('current', 'next')",
+                    "ALTER TABLE nodes ADD COLUMN master_ids TEXT NOT NULL DEFAULT ''")),
+            // 2026-12-11, a library that has files encrypted or opened again in place (stage 4b): the keeper's own choice ('' none, 'on',
+            // 'off'), which the service's accounts_encryption allows or not; when a library was opened again, its key kept (for the copies
+            // and backups made while it was encrypted) with when; and each conversion under way, on the node that holds it, with how far it
+            // has come and, when it stopped before it began, why
+            new Step(23, List.of(
+                    "ALTER TABLE libraries ADD COLUMN encryption_choice TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE library_keys ADD COLUMN opened_at BIGINT NOT NULL DEFAULT 0",
+                    "CREATE TABLE conversions (library_id TEXT PRIMARY KEY, direction TEXT NOT NULL, node TEXT NOT NULL, files_done BIGINT NOT NULL, files BIGINT NOT NULL, bytes_done BIGINT NOT NULL, bytes BIGINT NOT NULL, began_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, stopped TEXT NOT NULL DEFAULT '')")));
 
     /** Applies every step not yet applied; how many it applied. */
     static int apply(Connection c) throws SQLException {

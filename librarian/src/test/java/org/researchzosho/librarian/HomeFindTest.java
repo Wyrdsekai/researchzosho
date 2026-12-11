@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -222,7 +223,7 @@ class HomeFindTest {
         // the search's record
         List<Path> runs; try (var st = Files.list(s.dir(store).resolve("search").resolve("runs"))) { runs = st.toList(); }
         assertEquals(1, runs.size());
-        JsonNode snap = M.readTree(runs.get(0).toFile());
+        JsonNode snap = JsonFiles.read(M, runs.get(0));
         assertFalse(snap.path("rentcast_key").asBoolean(true));
         assertEquals(3, snap.path("sources").size());
     }

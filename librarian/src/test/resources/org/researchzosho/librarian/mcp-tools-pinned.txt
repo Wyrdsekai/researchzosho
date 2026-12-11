@@ -2,6 +2,8 @@
 # library_remove recorded again on 2026-12-06: its description and its id's say it takes a kept picture too, that one something still
 # shows is replaced by an "Image removed" picture, and that the same call finishes a removal stopped part-way. Recorded again later that
 # day: it takes a collection's picture by its gallery address, replaces every collection's copy, says what it cannot reach, and says by index_words whether its words are out of the index's files or being written out.
+# library_research's input schema recorded again on 2026-12-09: it takes idempotency_key (its description is not pinned, as it was rewritten).
+# library_research's input schema recorded again on 2026-12-10: idempotency_key's description says the same key with another ask is refused (invalid_args).
 # name	SHA-256 of the description	SHA-256 of the input schema as the server writes it
 library_ask	1a3bd3b5e59c1ad47f37f90172e65964e254e74d203fe096feb93a7052f6d296	b5d94d30f07cc50a7f1d42f01cbfe5320b13a23f7005f2ee93244bfaabfd34ba
 library_search	f0a644bc148a3059412899b301e05257f768fa07543cae070df9440bf551795b	962fb6ee5df28159732442a8f96a03fb2499f874fbf4f410d3520a4e44c7e1a5
@@ -52,7 +54,7 @@ library_request_access	4ea20a0ea7131f2ec910ecde80d1a74a8aa87a4da1b2d12754d972c5a
 library_access	8f1c55e895d2822450c6ed64b27209e6ee5391aa0f2cce65e54a78d8034f426b	dda08b630fafaaaa9242819283243cd8c16f5398356cedb4dcb0157a98821a99
 library_subscribe	ac39ace2a9bc63029cce3df6d7b9dea02811f644dbd5102054f013fcd25a7fb0	d1dde78b0bacf42723c93c5ae4bc147a8ebbf1744cb17fb81b379f0c315250c0
 library_unsubscribe	09d22afb5206b71580e3b9815ac6a97607c4d094d05583aaf2d77190e17316c8	72f0d98bb8d723d41abf751c330c1a2a6fcbb9e89f2dae60d2f09e51d333e40f
-library_research	97d84467f6cdf4e11d3fc268c2325d89e985bdb012ed87ea198664da859439f9	16377e237099ec40a7c45cd1ccfca402fcd525b4a680fe2747d5419b23308cd8
+library_research	97d84467f6cdf4e11d3fc268c2325d89e985bdb012ed87ea198664da859439f9	9403f1b1e8b9cc41cd106653dba075942c42914d31662b5f5764324ef214b5fc
 library_quick	73b2f61b176ea3ac0ab439588b7fcaf4fac0e153ca408107a8b8c3e1be7962e6	9a80b84ddb135510611271fc1b92749b96fc6f9dc6d4c03b421d6bbdfcc66e81
 library_verify	55be465a64648964895714543bc364604751477d0fef54def559f7e70445ed39	a7da2aac9b96e371e08dd486f6e97b8feb941d550980aec302b060fb82c48cd4
 library_candidates	778d5dfb41462726c9eef6315ecf66d91cfdc4ff03619ff58192e40cf2afc8d0	47857f2e80a17bbb0b4dd4cdac9791e60950724707a37fb3c278ad994f28c007

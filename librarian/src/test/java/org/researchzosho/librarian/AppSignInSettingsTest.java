@@ -1,5 +1,7 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Keys;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -23,6 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * they were), and each connection under its account in {@code researchzosho accounts}.
  */
 class AppSignInSettingsTest {
+    /** What a library's line ends with: under the tests' switch every library is encrypted, and said so (stage 4a). */
+    static final String ENC = Keys.switchEncryptsNew() ? "  encrypted" : "";
+
     final Map<String, String> settings = new LinkedHashMap<>();
 
     void set(String key, String value) { if (value == null) settings.remove(key); else settings.put(key, value); Config.provide(settings); }
@@ -77,6 +82,6 @@ class AppSignInSettingsTest {
         ByteArrayOutputStream out = new ByteArrayOutputStream(), err = new ByteArrayOutputStream();
         assertEquals(0, AccountsCli.run(new String[]{"researchzosho", "accounts", "list"}, new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(err, true, StandardCharsets.UTF_8)));
         String said = out.toString(StandardCharsets.UTF_8);
-        assertTrue(said.contains("\n    ada  \"Ada\"  keeps it\n    app \"An assistant\" (assistant.example), ada, reads, connected "), said);
+        assertTrue(said.contains("\n    ada  \"Ada\"  keeps it" + ENC + "\n    app \"An assistant\" (assistant.example), ada, reads, connected "), said);
     }
 }

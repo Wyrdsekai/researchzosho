@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -55,7 +56,7 @@ public final class CareerShape {
     public static Shape kept(LibraryStore store, Career.Seeker s) throws IOException {
         Path f = file(store, s);
         if (!Files.isRegularFile(f)) return null;
-        JsonNode j = M.readTree(f.toFile());
+        JsonNode j = JsonFiles.read(M, f);
         return new Shape(list(j.path("how")), list(j.path("boards")), j.path("lists").asText(""), j.path("need").asText(""), j.path("now").asText(""), j.path("summary").asText(""),
                 j.path("work").asText(""), j.path("place").asText(""), j.path("employer_kind").asText(""), j.path("by").asText("the model"), j.path("told").asText(""), j.path("at").asText(""));
     }

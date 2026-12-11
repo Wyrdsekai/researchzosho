@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -228,7 +229,7 @@ class ReportExportTest {
         ObjectNode a = M.createObjectNode(); a.put("id", id); a.put("format", "docx"); a.set("patron", LibrarianDaemon.patronNode(Patrons.Patron.PERSON));
         ObjectNode r = p.export(a);
         Path kept = Path.of(r.path("path").asText());
-        assertEquals(store.root().resolve("catalog").resolve("exports").resolve(id + ".docx"), kept);
+        assertTrue(Layer.same(store.root().resolve("catalog").resolve("exports").resolve(id + ".docx"), kept), kept.toString());
         assertTrue(Files.isRegularFile(kept)); assertEquals(Files.size(kept), r.path("bytes").asLong());
         assertEquals("/exports/" + id + ".docx", r.path("url").asText());
         assertEquals("report", r.path("kind").asText()); assertEquals("docx", r.path("format").asText()); assertEquals("en", r.path("written_in").asText());

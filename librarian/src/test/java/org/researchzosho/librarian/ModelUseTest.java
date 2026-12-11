@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
@@ -115,7 +116,7 @@ class ModelUseTest {
             String id = jobs.submit("research", "did:key:someone", M.createObjectNode().put("question", "a placeholder question"));
             assertNull(LibrarianCli.runningResearch(), "a queued run is not stopped by a restart");
             Path file = jobs.dir().resolve("active").resolve(id + ".json");
-            ObjectNode j = (ObjectNode) M.readTree(file.toFile());
+            ObjectNode j = (ObjectNode) JsonFiles.read(M, file);
             j.put("state", "running").put("started_at", Instant.now().minus(Duration.ofMinutes(12)).toString());
             Files.writeString(file, M.writeValueAsString(j));
             assertEquals(id + ", 12 min in", LibrarianCli.runningResearch());

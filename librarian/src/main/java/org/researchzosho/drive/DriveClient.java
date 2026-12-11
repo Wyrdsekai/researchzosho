@@ -518,7 +518,8 @@ public final class DriveClient {
 
     /** Did anything answer at all? Any HTTP status counts — a 404 is a live server with another API. */
     private boolean reachable() {
-        if (bedrock != null) { try { AwsCredentials.get(bedrock.settings().profile()); return true; } catch (RuntimeException e) { return false; } }
+        // Bedrock is reachable when there are credentials to sign with; through a node's gate it is asked as any server there (the gate answers)
+        if (bedrock != null && !bedrock.settings().gated()) { try { AwsCredentials.get(bedrock.settings().profile()); return true; } catch (RuntimeException e) { return false; } }
         if (anthropic != null) return anthropic.reachable();
         if (openai != null) return openai.reachable();
         for (String path : new String[]{Config.v1(baseUrl) + "/models", baseUrl + "/"}) {

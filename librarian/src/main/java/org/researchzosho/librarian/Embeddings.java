@@ -189,9 +189,12 @@ public final class Embeddings {
         return http(e.replaceAll("/+$", ""), Config.get("RESEARCHZOSHO_EMBED_MODEL", "embed"), work);
     }
 
+    /** The Bedrock embedding model the setting {@code embed.model} names: Titan Text Embeddings V2 when it names none. */
+    static String bedrockModel(String model) { return model == null || model.isBlank() || model.strip().equals("embed") ? "amazon.titan-embed-text-v2:0" : model.strip(); }
+
     /** Vectors from Amazon Bedrock. A text that AWS refuses gives no vector, like any embedder that is out of reach: the index then works by words. */
     static Embedder bedrock(String setting, String model) {
-        String id = model == null || model.isBlank() || model.equals("embed") ? "amazon.titan-embed-text-v2:0" : model.strip();
+        String id = bedrockModel(model);
         Bedrock[] client = {null};
         return new Embedder() {
             @Override public float[] embed(String text) {

@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -464,7 +465,7 @@ class CandidatesTest {
         assertFalse(text.contains("views"), "no popularity in the text, and no snippet of an engine's either: " + text);
         assertTrue(progress.stream().anyMatch(l -> l.startsWith("web \"apron nobody speaks\": 3 results, 1 of them videos")) && progress.stream().anyMatch(l -> l.startsWith("described: 2 of 3 videos' titles")), progress.toString());
         // the kept pool carries what was remembered, each find's fit and pages, and the record of the questions and the pages
-        JsonNode keptPool = M.readTree(Candidates.poolFile(store, ask).toFile());
+        JsonNode keptPool = JsonFiles.read(M, Candidates.poolFile(store, ask));
         assertEquals(4, keptPool.path("remembered").size()); assertEquals(3, keptPool.path("pool").get(0).path("fit").asInt()); assertEquals("https://quiet.example/apron", keptPool.path("pool").get(0).path("pages").get(0).asText());
         assertTrue(keptPool.path("described").path("queries").size() >= 7 && keptPool.path("described").path("videos").size() >= 3, keptPool.path("described").toString());
         Candidates.Result back = Candidates.run(store, ask, s -> { }, () -> false);

@@ -1,0 +1,42 @@
+# The test classes that run a second time with every library's root plain, as the program runs today (./gradlew :librarian:testPlain,
+# which a whole run of :librarian:test is followed by). Every class runs through the file layer in strict mode first; what works there
+# works plain, since the layer only hands each call on, except where the program takes another road for a plain root. Those are here:
+#
+# the index: memory-mapped when its folder is plain, read by position through the layer
+org.researchzosho.librarian.LibrarianIndexTest
+org.researchzosho.librarian.LibraryStoreTest
+org.researchzosho.librarian.IndexLockTest
+org.researchzosho.librarian.IndexShapeChangeTest
+org.researchzosho.librarian.IndexUpkeepEndsTest
+org.researchzosho.librarian.IndexEmbedderMovedTest
+org.researchzosho.librarian.EnglishFieldsUpgradeTest
+org.researchzosho.librarian.LanguageFieldsUpgradeTest
+org.researchzosho.librarian.VectorPassAfterUpgradeTest
+org.researchzosho.librarian.RemovePictureTest
+org.researchzosho.librarian.RemovePictureGatesTest
+# an outside program, or a reader that needs a java.io.File, given the files themselves (PlainCopies copies only through the layer);
+# a program's error log appended by the system (ProgramOutput)
+org.researchzosho.librarian.ComicTranslationTest
+org.researchzosho.librarian.ComicHelperProcessTest
+org.researchzosho.librarian.ComicPagesTest
+org.researchzosho.librarian.ReposTest
+org.researchzosho.librarian.HomeFilesTest
+org.researchzosho.mcp.McpClientTest
+# a path a record or a conversation keeps, read back with no layer (Layer.kept)
+org.researchzosho.librarian.RecordPathsTest
+org.researchzosho.librarian.TranslateTurnTest
+org.researchzosho.librarian.GoAheadTest
+# the layer itself, and the checks that compare places whichever world each path is of
+org.researchzosho.files.LayerTest
+org.researchzosho.librarian.NotHolderLayerTest
+org.researchzosho.librarian.OwnFoldersLayerTest
+org.researchzosho.librarian.HeldTest
+org.researchzosho.librarian.OwnFoldersTest
+#
+# plain only: what Java does not allow on any file system but its own. A Unix socket's address (UnixDomainSocketAddress) refuses a
+# path when the process's default file system is not the JDK's own, which in strict mode it is not, so the containers' sockets and the
+# relays through them cannot be made there. These classes run plain only (testPlain), and strict mode never sees them.
+org.researchzosho.librarian.ContainerLibrariesTest plain-only
+org.researchzosho.librarian.RelaysPeerTest plain-only
+org.researchzosho.librarian.ServiceRelayTest plain-only
+org.researchzosho.librarian.WebGateTest.relaysPassBytesBetweenAPortAndASocketBothWays plain-only

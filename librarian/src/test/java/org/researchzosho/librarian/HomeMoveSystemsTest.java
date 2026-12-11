@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -125,7 +126,7 @@ class HomeMoveSystemsTest {
         macShaped();
         HomeMove.AGENT = Service.MAC_LABEL;   // launchd started this process as the library's agent
         Path perl = home.resolve("perl");   // a Mac's /usr/bin/perl, on any system: the helper is only written down here
-        Files.writeString(perl, "#!/bin/sh\n"); perl.toFile().setExecutable(true);
+        Files.writeString(perl, "#!/bin/sh\n"); Layer.asItLies(perl).toFile().setExecutable(true);
         HomeMove.PERL = perl;
         String said = atStart();
         assertEquals(1, detached.size(), detached.toString());

@@ -1,5 +1,7 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
+import org.researchzosho.files.PlainCopies;
 import org.researchzosho.tools.Outbound;
 import org.researchzosho.tools.Fetch;
 import com.fasterxml.jackson.core.JsonFactory;
@@ -164,7 +166,7 @@ final class HomeFiles {
     }
 
     static Path path(HomeRecords.Dataset d) {
-        Path p = Path.of(d.joinId());
+        Path p = Layer.path(d.joinId());   // the cached file by the place the dataset keeps, through the library's file layer when it lies there
         if (!Files.isRegularFile(p)) {   // the month passed and the file was dropped: fetched again, beside where it was
             try { Files.createDirectories(p.getParent()); if (!FETCH.apply(d.id(), p)) throw new IllegalStateException("the file could not be fetched again"); } catch (IOException e) { throw new IllegalStateException(e.getMessage()); }
         }
@@ -183,7 +185,7 @@ final class HomeFiles {
             boolean zipped = magic.length >= 4 && magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4;
             if (zipped) k = "zip";
             if (k.equals("zip")) {   // the one entry of records: the largest CSV, TSV, GeoJSON or JSON, a .txt only when nothing else
-                try (ZipFile z = new ZipFile(p.toFile())) {
+                try (PlainCopies plain = PlainCopies.open(); ZipFile z = new ZipFile(plain.in(p).toFile())) {
                     ZipEntry best = null; int bestRank = 0;
                     for (ZipEntry e : Collections.list(z.entries())) {
                         String n = e.getName().toLowerCase(Locale.ROOT);

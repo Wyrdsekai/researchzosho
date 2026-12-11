@@ -80,7 +80,7 @@ public final class RawCapture {
         if (no == null) { HeldSecrets.Held h = HeldSecrets.in(text, title); if (h != null) no = HeldSecrets.said(h); }
         if (no == null) return null;
         REFUSED.set(no);
-        log.warn("A document was not kept ({}): {}", oneLine(locator == null ? "" : locator), no);
+        log.warn("A document was not kept ({}): {}", LogWords.address(oneLine(locator == null ? "" : locator)), no);
         return no;
     }
 
@@ -423,7 +423,7 @@ public final class RawCapture {
     /** The text of a linked file, extracted on demand; cached by path and modification time. */
     static String linkedText(Path file) {
         String own = OwnFolders.refusal(file, null);   // a link made before 2026-11-26 into the programs' own folders: never read again
-        if (own != null) { log.warn("A linked document was not read ({}): {}", file, own); return "[not read: " + own + "]"; }
+        if (own != null) { log.warn("A linked document was not read ({}): {}", LogWords.address(String.valueOf(file)), own); return "[not read: " + own + "]"; }
         String key = file.toString();
         long mtime;
         try { mtime = Files.getLastModifiedTime(file).toMillis(); }
@@ -441,7 +441,7 @@ public final class RawCapture {
             return unreachable(file, e.getMessage());
         }
         HeldSecrets.Held held = HeldSecrets.in(text);   // a linked file is read again whenever it changed: a secret this library keeps is never what it reads
-        if (held != null) { text = "[not read: " + HeldSecrets.said(held) + "]"; log.warn("A linked document was not read ({}): {}", file, HeldSecrets.said(held)); }
+        if (held != null) { text = "[not read: " + HeldSecrets.said(held) + "]"; log.warn("A linked document was not read ({}): {}", LogWords.address(String.valueOf(file)), HeldSecrets.said(held)); }
         synchronized (LINKED) { LINKED.put(key, new String[]{Long.toString(mtime), text}); }
         return text;
     }

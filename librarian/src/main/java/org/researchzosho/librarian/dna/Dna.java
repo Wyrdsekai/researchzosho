@@ -1,5 +1,7 @@
 package org.researchzosho.librarian.dna;
 
+import org.researchzosho.files.KeyProblem;
+import org.researchzosho.files.Layer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -41,7 +43,7 @@ public final class Dna {
     static volatile Path override;
     /** Points the store at a folder (a test's own); null for the person's. Forgets what the shelf glue remembered. */
     public static void useDir(Path dir) { override = dir; ShelfDna.forget(); }
-    public static Path dir() { return override != null ? override : Config.home().resolve("dna"); }
+    public static Path dir() { return override != null ? override : Layer.part(Config.home().resolve("dna"), "dna"); }   // the person's: through the file layer when one is asked for
     public static Path kindDir(String kind) { return dir().resolve(kind + "s"); }
     public static Path file(String kind, String key) { return kindDir(kind).resolve(key + ".json"); }
     static Path index(String kind) { return kindDir(kind).resolve("labelled.txt"); }
@@ -60,7 +62,7 @@ public final class Dna {
     public static ObjectNode read(String kind, String key) {
         Path f = file(kind, key);
         if (!Files.isRegularFile(f)) return null;
-        try { JsonNode n = M.readTree(Files.readString(f, StandardCharsets.UTF_8)); return n.isObject() ? (ObjectNode) n : null; } catch (Exception e) { return null; }
+        try { JsonNode n = M.readTree(Files.readString(f, StandardCharsets.UTF_8)); return n.isObject() ? (ObjectNode) n : null; } catch (Exception e) { KeyProblem.loud(e); return null; }
     }
 
     /** A new document with its record layer. */
@@ -85,7 +87,7 @@ public final class Dna {
     static Set<String> indexKeys(String kind) {
         Set<String> out = new LinkedHashSet<>();
         Path f = index(kind);
-        if (Files.isRegularFile(f)) { try { for (String l : Files.readAllLines(f, StandardCharsets.UTF_8)) if (!l.isBlank()) out.add(l.strip()); } catch (IOException ignored) { } }
+        if (Files.isRegularFile(f)) { try { for (String l : Files.readAllLines(f, StandardCharsets.UTF_8)) if (!l.isBlank()) out.add(l.strip()); } catch (IOException e) { KeyProblem.loud(e); } }
         return out;
     }
 
@@ -122,9 +124,9 @@ public final class Dna {
         if (!Files.isDirectory(d)) return out;
         try (Stream<Path> s = Files.list(d)) {
             for (Path p : s.filter(x -> x.getFileName().toString().endsWith(".json")).sorted().toList()) {
-                try { JsonNode n = M.readTree(Files.readString(p, StandardCharsets.UTF_8)); if (n.isObject()) out.add((ObjectNode) n); } catch (Exception ignored) { }
+                try { JsonNode n = M.readTree(Files.readString(p, StandardCharsets.UTF_8)); if (n.isObject()) out.add((ObjectNode) n); } catch (Exception e) { KeyProblem.loud(e); }
             }
-        } catch (IOException ignored) { }
+        } catch (IOException e) { KeyProblem.loud(e); }
         return out;
     }
 

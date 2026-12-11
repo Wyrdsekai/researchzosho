@@ -1,11 +1,12 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
+import org.researchzosho.files.OnDisk;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.index.NoMergePolicy;
 import org.apache.lucene.store.Directory;
-import org.apache.lucene.store.FSDirectory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -77,7 +78,8 @@ class RemovePictureGatesTest {
     static String fileName(Images.Kept k) { return k.file().substring(k.file().lastIndexOf('/') + 1); }
 
     static void mkfifo(Path f) throws Exception {
-        Process made = new ProcessBuilder("mkfifo", f.toString()).redirectErrorStream(true).start();
+        // made where the file lies on the disk: with every library encrypted, under its encrypted name, as every file of the library lies
+        Process made = new ProcessBuilder("mkfifo", OnDisk.file(f).getPath()).redirectErrorStream(true).start();
         assumeTrue(made.waitFor(10, TimeUnit.SECONDS) && made.exitValue() == 0, "mkfifo made " + f.getFileName());
     }
 
@@ -88,7 +90,7 @@ class RemovePictureGatesTest {
         assertEquals(15 * 60 * 1000L, LibrarianIndex.WRITER_LOCK_WAIT_MS, "a writer's own wait, as it is");
         assertEquals(5_000L, Removal.INDEX_WAIT_MS, "the removal's own");
         ObjectNode r; long ms;
-        try (Directory dir = FSDirectory.open(store.luceneDir()); IndexWriter held = new IndexWriter(dir, new IndexWriterConfig())) {
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); IndexWriter held = new IndexWriter(dir, new IndexWriterConfig())) {
             long t0 = System.nanoTime();
             r = within(60, () -> p.remove(RemovePictureTest.ask(k.id(), false)));
             ms = (System.nanoTime() - t0) / 1_000_000;
@@ -150,6 +152,7 @@ class RemovePictureGatesTest {
         assertEquals("Deleted the kept picture " + k.id() + " and its file. Searches no longer find it, and its words are gone from the search index's files. This is recorded in the change log.", within(30, () -> p.remove(RemovePictureTest.ask(k.id(), false))).path("summary").asText());
         assertEquals("Deleted the kept picture " + other.id() + " and its file. Searches no longer find it, and its words are gone from the search index's files. This is recorded in the change log.", within(30, () -> p.remove(RemovePictureTest.ask(other.url(), false))).path("summary").asText());
         for (Path f : pipes) assertTrue(Files.exists(f), "a pipe is left as it was: " + f.getFileName());
+        for (Path f : pipes) Files.delete(f);   // the test's own pipes taken away again: inside an encrypted library the guard after each test allows only the layer's files
     }
 
     @Test void aPipeAsThePicturesOwnEntryIsNoEntryAndIsNeverOpened(@TempDir Path tmp) throws Exception {
@@ -161,6 +164,7 @@ class RemovePictureGatesTest {
         ProtocolError e = within(30, () -> assertThrows(ProtocolError.class, () -> new LibraryProtocol(store).remove(RemovePictureTest.ask(k.id(), false))));
         assertEquals("No entry has the id " + k.id() + ".", e.getMessage());
         assertTrue(Files.exists(k.raw()));
+        Files.delete(k.raw());   // the test's own pipe taken away again, as above
     }
 
     @Test void aClaimAndAnEntryPastTwoGigabytesAreReadAsAStreamAndByABoundedHead(@TempDir Path tmp) throws Exception {
@@ -171,7 +175,7 @@ class RemovePictureGatesTest {
         long size = 2_500_000_000L;   // past what one array can hold: a file read whole could not be read at all
         // an entry on the shelves with no closing --- in its head and nothing of the picture: its head is read in 64 KB at most
         Path hugeEntry = store.rawDir().resolve("2026-12-06-00000000000b.md");
-        try (RandomAccessFile f = new RandomAccessFile(hugeEntry.toFile(), "rw")) { f.write("---\nurl: https://pages.example/huge\n".getBytes(StandardCharsets.UTF_8)); f.setLength(size); }
+        try (RandomAccessFile f = new RandomAccessFile(Layer.asItLies(hugeEntry).toFile(), "rw")) { f.write("---\nurl: https://pages.example/huge\n".getBytes(StandardCharsets.UTF_8)); f.setLength(size); }
         ObjectNode plain = within(600, () -> p.remove(RemovePictureTest.ask(k.id(), true)));
         assertEquals("Delete the kept picture " + k.id() + " (Zatkin lighthouse at dusk): its entry on the shelves, its row and its words in the search index, and its file " + k.file() + ".", plain.path("plan").asText());
         Files.delete(hugeEntry);
@@ -297,9 +301,9 @@ class RemovePictureGatesTest {
             }
             // a 304 reads nothing of the file: one that cannot be read answers it all the same
             Path keptFile = Images.kept(s.store, fileName(k));
-            if (keptFile.toFile().setReadable(false, false) && !Files.isReadable(keptFile)) {
+            if (OnDisk.file(keptFile).setReadable(false, false) && !Files.isReadable(keptFile)) {
                 try { assertEquals(304, get(s, addresses[0][0], null, tags[0]).statusCode(), "the validator is what the file system says of the file"); }
-                finally { keptFile.toFile().setReadable(true, false); }
+                finally { OnDisk.file(keptFile).setReadable(true, false); }
             }
             LibraryProtocol p = new LibraryProtocol(s.store);
             assertTrue(p.remove(RemovePictureTest.ask(k.id(), false)).path("replaced").asBoolean());
@@ -368,10 +372,10 @@ class RemovePictureGatesTest {
         LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
         Images.Kept k = RemovePictureTest.keep(store, "Zatkin lighthouse at dusk", "lighthouse");
         for (String seed : List.of("harbour", "ferry", "pier", "dock", "quay", "buoy", "jetty", "slipway", "breakwater")) RemovePictureTest.keep(store, "Hollow Bay " + seed, seed);
-        try (FSDirectory dir = FSDirectory.open(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(LibrarianIndex.analyzer()))) { w.forceMerge(1); }
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(LibrarianIndex.analyzer()))) { w.forceMerge(1); }
         // a process that removed the picture and ended before its rewrite: the record, the row out, the words still in the segment
         IndexRewrites.owe(store, k.id(), false);
-        try (FSDirectory dir = FSDirectory.open(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(LibrarianIndex.analyzer()).setMergePolicy(NoMergePolicy.INSTANCE))) { w.deleteDocuments(LibrarianIndex.terms(List.of(k.id()))); }
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(LibrarianIndex.analyzer()).setMergePolicy(NoMergePolicy.INSTANCE))) { w.deleteDocuments(LibrarianIndex.terms(List.of(k.id()))); }
         assertTrue(RemovePictureTest.storedRows(store.luceneDir(), k.id()) > 0);
         IndexRewrites.RETRY_MS = 200;
         LibrarianDaemon d = LibrarianDaemon.start(store, "127.0.0.1", 0, "http://127.0.0.1:1", "none", -1);
@@ -392,7 +396,7 @@ class RemovePictureGatesTest {
         String here = Lease.hostName().replaceAll("\\s+", "_");
         // another program rewrites (its marker fresh, the index's writer held as its rewrite holds it): the removal waits its five
         // seconds for the index, does nothing, and says why; it never waits for the rewrite
-        try (Directory d = FSDirectory.open(store.luceneDir()); IndexWriter theirs = new IndexWriter(d, new IndexWriterConfig())) {
+        try (Directory d = LibrarianIndex.openDir(store.luceneDir()); IndexWriter theirs = new IndexWriter(d, new IndexWriterConfig())) {
             Files.writeString(running, "4242 1700000000000 elsewhere " + System.currentTimeMillis() + "\n");
             ObjectNode r = within(60, () -> new LibraryProtocol(store).remove(RemovePictureTest.ask(k.id(), false)));
             assertEquals("index_rewriting", r.path("stopped").asText(), r.toString());
@@ -461,7 +465,7 @@ class RemovePictureGatesTest {
         AtomicReference<Object> kept = new AtomicReference<>();
         Thread keep;
         // the index's writer held, as a rebuild holds it for minutes
-        try (Directory dir = FSDirectory.open(store.luceneDir()); IndexWriter held = new IndexWriter(dir, new IndexWriterConfig())) {
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); IndexWriter held = new IndexWriter(dir, new IndexWriterConfig())) {
             keep = new Thread(() -> { try { kept.set(Images.keepBytes(store, bytes, "image/png", "Zatkin lighthouse at dusk", "The lighthouse.", "https://pictures.example/lighthouse.png", "", "", Map.of(), "Brave")); } catch (Exception e) { kept.set(e); } }, "a keep while the index is held");
             keep.setDaemon(true); keep.start();
             Path file = Images.imagesDir(store).resolve(name);
@@ -527,7 +531,7 @@ class RemovePictureGatesTest {
             String address = "/images/collections/J-0001/" + RemovePictureCollectionTest.sha16() + ".jpg";
             ObjectNode r;
             // the index's writer held through the call: the picture is replaced, the entry's file written, its row left to the rewrite
-            try (Directory dir = FSDirectory.open(store.luceneDir()); IndexWriter held = new IndexWriter(dir, new IndexWriterConfig())) {
+            try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); IndexWriter held = new IndexWriter(dir, new IndexWriterConfig())) {
                 r = within(60, () -> new LibraryProtocol(store).remove(RemovePictureTest.ask(address, false)));
             }
             assertTrue(r.path("finished").asBoolean(), r.toString());

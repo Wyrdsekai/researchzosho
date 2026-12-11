@@ -1,5 +1,11 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.SwitchHooks;
+
+import org.researchzosho.files.RootRecord;
+
+import org.researchzosho.files.Keys;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -11,6 +17,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -108,6 +115,29 @@ class PlacesOnTheNodeTest {
         assertEquals("removed", store.library(cat.id()).state());
     }
 
+    /**
+     * A library removed at once is written down to go in its own folder, and then its key and that folder go ("delete now", AccountsCli).
+     * The node's measure of a library that comes in between finds it out of service, with that folder waiting to go here, and measures the
+     * folder as it lies, as it measures a library's own: never by a plain path into the library, which strict mode refuses (it threw, and
+     * nothing was counted; the whole run met it now and then, when the node's round fell into that moment).
+     */
+    @Test
+    void aLibrarysFolderWrittenDownToGoIsMeasuredAsItLies(@TempDir Path tmp) throws Exception {
+        Config.set(AccountService.ROOT, tmp.resolve("service-root").toString());
+        Config.set(AccountService.SERVICE, "http://127.0.0.1:1");
+        store = AccountStore.open(tmp.resolve("accounts.db").toString());
+        node = new Node(store, "http://127.0.0.1:1", new LeaseFenceTest.Standing("http://127.0.0.1:1"), "node_second", tmp.resolve("node-root"));   // its rounds not started: the test takes the measure's turn
+        AccountStore.Library cat = onTheNode(tmp, "Cat Example");
+        // "delete now" between writing the folder down and removing it: the library out of service, its own folder set aside where it lies
+        store.libraryState(cat.id(), "removed");
+        String folder = LibraryPlaces.folder(cat).toString();
+        store.aside(folder, cat.id(), "removed", System.currentTimeMillis(), node.id());
+        assertEquals(List.of(folder), store.asides(cat.id()).stream().map(AccountStore.Aside::path).toList());
+        node.measure(cat.id());
+        long[] row = store.lastStorage(cat.id());
+        assertTrue(row != null && row[1] > 0, "the folder's bytes as they lie, counted while it waits to go");
+    }
+
     /** A move between machines: brought from its copy onto the machine whose root is named, the copy fetched from the one that holds it. */
     @Test
     void aLibraryIsMovedOntoAnotherMachineFromItsCopy(@TempDir Path tmp) throws Exception {
@@ -153,6 +183,41 @@ class PlacesOnTheNodeTest {
         assertEquals("node_second", store.libraryHome(gil.id()), "written down for the node that took it in");
         assertTrue(back.folder().startsWith(tmp.resolve("node-root").toString()), "under the node's root, not the service's: " + back.folder());
         assertEquals("a page\n", Files.readString(LibraryPlaces.library(back).resolve("raw").resolve("a.md")));
+    }
+
+    /**
+     * A library's FOLDER of this machine's own taken in on a service that runs no library itself (stage 4a's review): looked at as it lies
+     * (strict mode refuses a step out of the layer), packed and sent to the node, which takes it in. An encrypted one is refused, its
+     * folder untouched, and never packed into a plain archive.
+     */
+    @Test
+    void aFolderTakenInOnAServiceThatRunsNoLibraryGoesToANodeAndAnEncryptedOneIsRefused(@TempDir Path tmp) throws Exception {
+        start(tmp);
+        AccountStore.Library gil = onTheNode(tmp, "Gil Example");
+        AccountStore.Account keeper = store.account(gil.owner());
+        Path own = tmp.resolve("own-library");
+        LibraryStore ls = new LibraryStore(own);
+        ls.init();
+        String id = ls.identity().id();
+        Files.writeString(ls.rawDir().resolve("a.md"), "a page of my own\n");
+        ByteArrayOutputStream o = new ByteArrayOutputStream();
+        if (!Keys.switchEncryptsNew()) {   // under the switch every folder of a person's own is encrypted: refused below as one
+            AccountsCli.take(store, own, keeper, new PrintStream(o, true, StandardCharsets.UTF_8));
+            AccountStore.Library taken = store.library(id);
+            assertEquals("node_second", store.libraryHome(id), said(o));
+            assertEquals("a page of my own\n", Files.readString(LibraryPlaces.library(taken).resolve("raw").resolve("a.md")));
+        }
+        Path enc = tmp.resolve("encrypted-own");
+        Keys.personFolder(() -> tmp.resolve("person").resolve("keys"));
+        SwitchHooks.seen(tmp.resolve("person").resolve("keys"));
+        try {
+            LiveKeys.own(enc, LibraryStore.newId());
+            new LibraryStore(enc).identity();
+            Keys.letGo(Keys.recordOf(enc).keyIdHex());
+            IOException refused = assertThrows(IOException.class, () -> AccountsCli.take(store, enc, keeper, new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)));
+            assertEquals(AccountsCli.ON_NODES_ENCRYPTED.replace("{0}", enc.toAbsolutePath().normalize().toString()), refused.getMessage());
+            assertTrue(RootRecord.in(enc), "its folder as it was");
+        } finally { Keys.personFolder(null); }
     }
 
     /** A library taken back within its grace (round C, round B's run): what is left of the folder it was set aside in goes too. */

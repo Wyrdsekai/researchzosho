@@ -541,14 +541,20 @@ public class Librarian {
             boolean bareYes = yw != null && s.substring(Math.min(s.length(), yw.length())).replaceFirst("^[\\s,.;:!、。，！]+", "").isBlank()
                     || goNow != null && goNow.only();   // a message that is only the person's go-ahead ("just go") answers the question they were shown, as a yes
             if (!bareYes && !none) return moreAbout(waiting, words);
-            // the acts a turn proposed are asked together under its reply, and one yes or one no answers them all
+            // the acts a turn proposed are asked together under its reply, and one yes or one no answers them all; the library's own question of
+            // encryption is answered only alone and only by a yes typed to it, never with another act nor by a go-ahead (stage 4b)
+            long acts = waiting.stream().filter(w -> w[0].startsWith(ACT)).count();
+            boolean typedYes = yw != null && s.substring(Math.min(s.length(), yw.length())).replaceFirst("^[\\s,.;:!、。，！]+", "").isBlank();
             List<String> answers = new ArrayList<>();
+            List<String[]> askedAgain = new ArrayList<>();
             for (String[] w : waiting) {
                 if (!w[0].startsWith(ACT)) continue;
+                if (bareYes && !answeredAlone(w[0], acts, typedYes)) { session.answer(w[0], CHOICE, "none", w[2]); askedAgain.add(w); continue; }
                 String r = answerAct(w[0], bareYes ? "yes" : null);
                 session.answer(w[0], CHOICE, bareYes ? "yes" : "none", w[2]);
                 if (!answers.contains(r)) answers.add(r);
             }
+            for (String[] w : askedAgain) { answers.add(t(EncryptionWords.OWN_ALONE)); session.offerChoice(w[0], w[2], List.of("yes", "no")); }
             return new Answered(String.join("\n\n", answers), null, nextQuestion());
         }
         String choice = none ? null : Jobs.choiceAmong(labels, s);
@@ -2003,6 +2009,15 @@ public class Librarian {
         return new Answered("", words, "");
     }
 
+    /** Whether a yes answers the held act {@code key} now: any act, but the library's own question of encryption only alone ({@code acts} waiting) and only by a typed yes. */
+    static boolean answeredAlone(String key, long acts, boolean typedYes) { return !ownEncryption(key) || acts == 1 && typedYes; }
+
+    /** Whether a held act is one of the library's own questions of encryption. */
+    private static boolean ownEncryption(String key) {
+        try { return EncryptionChat.OWN.contains(M.readTree(Base64.getUrlDecoder().decode(key.substring(ACT.length()))).path("name").asText("")); }
+        catch (RuntimeException | IOException e) { return false; }
+    }
+
     /** The person's answer to a held act: on yes it is done, as the person, and said; on anything else nothing is changed. */
     private String answerAct(String key, String choice) throws IOException {
         if (!"yes".equals(choice) || !Patrons.mayWrite(store, patron)) return t("Nothing was changed.");   // a yes counts from someone who may make the change
@@ -2010,6 +2025,12 @@ public class Librarian {
         try { call = M.readTree(Base64.getUrlDecoder().decode(key.substring(ACT.length()))); }
         catch (RuntimeException e) { return t("Nothing was changed."); }
         if (phone) { String why = PhoneRules.refusal(store, patron, call.path("name").asText(""), call.path("args")); if (why != null) return PhoneRules.said(store, patron, why) + " " + t("Nothing was changed."); }   // a yes from the phone carries out only what the phone may do
+        String actName = call.path("name").asText("");
+        if (!Hosted.on(store) && (EncryptionChat.OWN.contains(actName) || actName.equals("library_settings") && EncryptionChat.isEncryption(call.path("args")))) {   // a person's encryption: what it does shown, then the library's own question (stage 4b)
+            EncryptionChat.Step step = EncryptionChat.answer(store, actName, call.path("args"), patron);
+            if (step.ask() != null) session.offerChoice(ACT + Base64.getUrlEncoder().withoutPadding().encodeToString(M.writeValueAsBytes(M.createObjectNode().put("name", step.own()).put("own", true))), step.ask(), List.of("yes", "no"));
+            return step.said();
+        }
         translationsThisTurn.clear(); limitsThisTurn.clear(); partlyDeclined.clear(); declinedThisTurn = null; helpThisTurn = false;
         String before = personWords;
         if (call.hasNonNull("words")) personWords = call.path("words").asText("");   // a mode or a time the person set in that turn holds for the act

@@ -160,7 +160,7 @@ final class WebGate implements Relays.Handler {
         for (InetAddress a : all) {
             Addresses.Kind k = rule.apply(a);
             if (k != null) {
-                LOG.info("The web gate of the library {} refused {}:{}: {}.", library, host, port, said(k));
+                LOG.info("The web gate of the library {} refused {}: {}.", library, LogWords.kept(true) ? host + ":" + port : "an address", said(k));   // the node is the service's: no page's host unless the setting log_words says keep
                 return new Decision(null, host + (host.equals(a.getHostAddress()) ? "" : " (" + a.getHostAddress() + ")") + " is " + said(k) + ", which a library of this service does not reach.");
             }
         }

@@ -1,5 +1,8 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
+import org.researchzosho.files.RootRecord;
+import org.researchzosho.files.Conversion;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -214,14 +217,14 @@ public final class LibraryProtocol {
             // An id, a URL or a changes query that finds nothing is not demand.
             boolean filed = Frontier.demand(store, question, patron.writer());
             r.put("filed_as_demand", filed);
-            store.circulate("holds-nothing", patron.label() + " :: " + Acquisitions.compress(question, 160));
+            store.circulate("holds-nothing", patron.label(), Acquisitions.compress(question, 160));
         }
         ArrayNode threads = r.putArray("open_threads");
         for (var t : frontierList()) {
             if (touches(t.get("text").asText(), question)) threads.add(t);
         }
         r.put("rendered", LibraryPush.answerPackage(store, question, k));
-        store.circulate("desk", patron.label() + " :: " + Acquisitions.compress(question, 120));
+        store.circulate("desk", patron.label(), Acquisitions.compress(question, 120));
         // other libraries: the group the ask names, or the default group when this library holds nothing
         // and the ask did not say "none". One hop: a peer is asked with peers=none.
         String which = args.path("peers").asText("");
@@ -230,7 +233,7 @@ public final class LibraryProtocol {
             List<Peers.Peer> peers = Peers.select(store, which);
             ArrayNode answers = Peers.ask(peers, question, k);
             r.set("peers", answers);
-            if (answers.size() > 0) store.circulate("peers", patron.label() + " :: " + which + " (" + answers.size() + ") :: " + Acquisitions.compress(question, 100));
+            if (answers.size() > 0) store.circulate("peers", patron.label(), which + " (" + answers.size() + ") :: " + Acquisitions.compress(question, 100));
         }
         return r;
     }
@@ -374,7 +377,7 @@ public final class LibraryProtocol {
             }
         }
         Heat.used(store, ids(hits));
-        store.circulate("search", patron.label() + " :: " + Acquisitions.compress(query, 120));
+        store.circulate("search", patron.label(), Acquisitions.compress(query, 120));
         return r;
     }
 
@@ -455,7 +458,7 @@ public final class LibraryProtocol {
             ArrayNode p = r.putArray("partly");
             for (int i = 0; i < Math.min(PARTLY, partly.size()); i++) p.add(reportRow(partly.get(i), fields, words));
         }
-        store.circulate("reports", patron.label() + " :: " + (words.isEmpty() ? "(all)" : Acquisitions.compress(words, 120)));
+        store.circulate("reports", patron.label(), (words.isEmpty() ? "(all)" : Acquisitions.compress(words, 120)));
         return r;
     }
 
@@ -825,7 +828,7 @@ public final class LibraryProtocol {
         boolean oneEach = !accepted.isEmpty();
         for (JsonNode a : accepted) if (!a.path("single_source").asBoolean(false)) oneEach = false;
         r.put("rests_on_one_source", oneEach);
-        store.circulate("established", patron.label() + " :: " + Acquisitions.compress(claim, 120));
+        store.circulate("established", patron.label(), Acquisitions.compress(claim, 120));
         return r;
     }
 
@@ -868,10 +871,10 @@ public final class LibraryProtocol {
             notChecked(r, got.length > 3 && Boolean.TRUE.equals(got[3]));
             if (!collection.isEmpty()) r.put("collection", collection);
             r.put("added", 1);
-            store.circulate("add", patron.label() + " :: " + url);
+            store.circulate("add", patron.label(), url);
             return r;
         }
-        Path target = Path.of(path).toAbsolutePath().normalize();
+        Path target = Layer.through(store.root(), Path.of(path).toAbsolutePath().normalize());   // a file of the library itself, named by its text, is read through its layer
         // paths are the keeper's: the terminal, or the pages while they are open (the same rule Patrons.check applies to a browser); a file the browser posted is the person's own, whoever they are
         if (!Uploads.isUpload(target)) Hosted.path(store);
         if (!Uploads.isUpload(target) && !patron.person() && !(patron.web() && !WebAccess.signInRequired())) throw ProtocolError.forbidden("Only the library owner can add files and folders on this machine, from the terminal or the library's own pages. A url can be added from here, and a file of your own on the Add page.");
@@ -893,7 +896,7 @@ public final class LibraryProtocol {
             ArrayNode pr = r.putArray("problems"); for (String x : ad.problems()) pr.add(x);
             r.put("summary", ad.line());
             r.put("next", "Research it with library_research {sources: \"shelves\", collections: [\"" + ad.collection() + "\"]}");
-            store.circulate("add", patron.label() + " :: " + target + " (archive)");
+            store.circulate("add", patron.label(), target + " (archive)");
             return r;
         }
         if (Files.isDirectory(target)) {
@@ -917,7 +920,7 @@ public final class LibraryProtocol {
             ArrayNode pr = r.putArray("problems"); for (String x : o.problems()) pr.add(x);
             r.put("summary", "Collection " + collection + ": " + o.line() + "." + (mode.equals("link") ? " The files were read in place. Nothing was copied." : "") + (register ? " The folder is registered. Nightly maintenance rescans it." : "") + (without.isEmpty() ? "" : " " + without));
             r.put("next", "Research it with library_research {sources: \"shelves\", collections: [\"" + collection + "\"]}");
-            store.circulate("add", patron.label() + " :: " + target + " (" + mode + ")");
+            store.circulate("add", patron.label(), target + " (" + mode + ")");
             return r;
         }
         if (mode.equals("survey")) throw ProtocolError.invalidArgs("survey is for a folder. Add a single file with keep or link.");
@@ -925,7 +928,7 @@ public final class LibraryProtocol {
             int added = WatchHistory.add(store, target);
             r.put("kind", "watch-history"); r.put("path", target.toString()); r.put("added", added);
             r.put("summary", "Filed " + added + (added == 1 ? " watched video" : " watched videos") + " from the YouTube watch history. " + WatchHistory.summary(store) + " When you look for a video you remember, the library reads this history first.");
-            store.circulate("add", patron.label() + " :: " + target + " (watch history)");
+            store.circulate("add", patron.label(), target + " (watch history)");
             return r;
         }
         Path raw = Corpus.addFile(store, target, collection, mode.equals("link"));
@@ -937,7 +940,7 @@ public final class LibraryProtocol {
         if (!collection.isEmpty()) r.put("collection", collection);
         r.put("added", 1);
         r.put("next", "Ask about it with library_ask, or research it with library_research {sources: \"shelves\"}");
-        store.circulate("add", patron.label() + " :: " + target + " (" + mode + ")");
+        store.circulate("add", patron.label(), target + " (" + mode + ")");
         return r;
     }
 
@@ -1082,7 +1085,7 @@ public final class LibraryProtocol {
                 String note = Pages.t("Filed as {0}: {1}. The pictures appear on the Pictures page as they are found: {2}", id, said, Collection.gallery(id)) + (refused ? " " + Pages.t(Collection.REFUSED_FULL) : "");
                 r.put("summary", note); r.put("note", note + " " + Pages.t("This chat says when it is done."));
                 r.put("next", "Send the person to the Pictures page, " + Collection.gallery(id) + ", where the collection shows as a gallery as it grows; library_job op=status job_id=" + id + " follows it.");
-                store.circulate("images", "collection " + id + " :: " + (form.words().isEmpty() ? form.ask() : form.words()));
+                store.circulate("images", "collection " + id, form.words().isEmpty() ? form.ask() : form.words());
             }
             default -> throw ProtocolError.invalidArgs("op is find, keep, describe, judge, like or collect.");
         }
@@ -1249,7 +1252,7 @@ public final class LibraryProtocol {
         if (!model.isEmpty()) { r.put("model", plan.translator()); r.put("model_hosted", plan.translatorHosted()); if (plan.translatorHosted()) { r.put("model_cost_dollars", Math.round(plan.translatorCost() * 100) / 100.0); r.put("model_tokens", plan.translatorTokens()); } }
         r.put("summary", (plan.reading() == null ? "" : plan.readingSaid(Chrome.ENGLISH) + " ") + "Filed " + id + ": \"" + file.getFileName() + "\" (" + (plan.comic() != null ? "a comic of " + plan.comic().pages() + (plan.comic().pages() == 1 ? " page" : " pages") + ", " + plan.comic().lettering(Chrome.ENGLISH) : plan.units() + " units, " + plan.chars() + " characters, written in " + ReadIn.name(plan.from())) + ") into " + ReadIn.name(plan.to()) + " as " + plan.as() + ", " + plan.quality() + ": " + plan.saidFor() + ".");
         r.put("next", "library_job with job_id follows it; its result names the file (under the library's exports, served at /exports/<name>), the translation note beside it (which lists what the checks still doubt), and both documents on the shelves.");
-        store.circulate("translate", patron.label() + " :: " + file.getFileName() + " → " + plan.to() + " (" + plan.quality() + ")");
+        store.circulate("translate", patron.label(), file.getFileName() + " → " + plan.to() + " (" + plan.quality() + ")");
         return r;
     }
 
@@ -1362,7 +1365,7 @@ public final class LibraryProtocol {
         r.put("summary", filed + " research run(s) were filed about " + name + "." + (notStarted > 0 ? " " + notStarted + " question(s) were not filed, because they read as a person asking about harming themselves: each says where to find help." : "")
                 + (left.size() > 0 ? " " + left.size() + " direction(s) are still open." : ""));
         r.put("next", "library_job follows each research run. op=pick or op=do files more.");
-        store.circulate("survey", patron.label() + " :: " + name + " " + op + " — " + filed + " run(s)");
+        store.circulate("survey", patron.label(), name + " " + op + " — " + filed + " run(s)");
         return r;
     }
 
@@ -1800,7 +1803,7 @@ public final class LibraryProtocol {
         r.put("next", as.equals("frontier") ? "The nightly research works through them. To look one up now, use library_research on that question. as=runs starts research runs for all of them."
                 : as.equals("runs") ? "library_job shows each run's progress. library_get opens the reports."
                 : "as=frontier adds one open question per item. as=runs starts research runs.");
-        store.circulate("items", patron.writer() + " :: " + Acquisitions.compress(title, 80) + " — " + what + " (" + as + ")");
+        store.circulate("items", patron.writer(), Acquisitions.compress(title, 80) + " — " + what + " (" + as + ")");
         notChecked(r, unchecked);
         return r;
     }
@@ -1947,7 +1950,7 @@ public final class LibraryProtocol {
         r.put("summary", "reading list \"" + Acquisitions.compress(title, 60) + "\": " + take.size() + " entr" + (take.size() == 1 ? "y" : "ies") + (entries.size() > take.size() ? " of " + entries.size() : "") + ", " + shelved + " saved in the library in collection " + collection
                 + (requested > 0 ? ", " + requested + " could not be read and are on the request list" : "") + (unlocated > 0 ? ", " + unlocated + " have a title but no DOI or url" : "") + (watch ? ". Nightly maintenance re-reads the pages" : ""));
         r.put("next", "To research from them, use library_research {sources: \"shelves\", collections: [\"" + collection + "\"]}" + (unlocated > 0 ? ". Titles without a DOI or url can go through library_items to be researched by name" : "") + (requested > 0 ? ". If an entry could not be read, supply it with researchzosho add <file> --for <url>" : ""));
-        store.circulate("reading", patron.writer() + " :: " + Acquisitions.compress(title, 80) + " — " + shelved + " shelved, " + requested + " requested, " + unlocated + " unlocated");
+        store.circulate("reading", patron.writer(), Acquisitions.compress(title, 80) + " — " + shelved + " shelved, " + requested + " requested, " + unlocated + " unlocated");
         notChecked(r, g.unchecked());
         return r;
     }
@@ -1993,7 +1996,7 @@ public final class LibraryProtocol {
         r.put("summary", "questions \"" + Acquisitions.compress(title, 60) + "\": " + take.size() + (qs.size() > take.size() ? " of " + qs.size() : "") + " question(s). " + (jobs.size() > 0 ? jobs.size() + " started as research runs. " : "")
                 + (notStarted > 0 ? notStarted + " were not filed, because they read as a person asking about harming themselves: each says where to find help. " : "") + filed + " were added to the open questions, in order" + (already > 0 ? ". " + already + " were already open" : ""));
         r.put("next", jobs.size() > 0 ? "library_job shows each run's progress. The rest wait in the open questions for the nightly research." : "The nightly research works through them in this order. library_frontier op=next moves one to the front. as=runs starts the first " + Questions.MAX_RUNS + " now.");
-        store.circulate("questions", patron.writer() + " :: " + Acquisitions.compress(title, 80) + " — " + filed + " filed, " + jobs.size() + " run(s)");
+        store.circulate("questions", patron.writer(), Acquisitions.compress(title, 80) + " — " + filed + " filed, " + jobs.size() + " run(s)");
         notChecked(r, g.unchecked());
         return r;
     }
@@ -2195,6 +2198,29 @@ public final class LibraryProtocol {
      * keys are. A value that cannot be the setting's is refused with the reason. op=read_in with value (0.7.0) sets the caller's own
      * language to read reports in, a blank unsets it; read access is enough, and list carries it as read_in.
      */
+    /**
+     * The setting encryption over the protocol (HTTP, MCP, the chat's own calls). A single person's "on" is the first step alone: the key files
+     * made, their place and what losing them means said, nothing else changed; the second step is the person's own, where they see these
+     * words (a terminal, the settings page, the chat's own question), never a call. Their "off" is the person's own too. A keeper under an
+     * account service turns it on or off as the service's setting allows ({@link ServiceEncryption#keeperSet}).
+     */
+    private ObjectNode encryptionSetting(boolean hosted, String op, String given, ObjectNode r) throws IOException {
+        String v = op.equals("unset") ? "off" : given.strip().toLowerCase(Locale.ROOT);
+        if (!v.equals("on") && !v.equals("off")) throw ProtocolError.invalidArgs(Settings.refuse(Settings.named("encryption"), given));
+        r.put("key", PersonEncryption.SETTING); r.put("name", "encryption");
+        if (hosted) return ServiceEncryption.keeperSet(store, v, r);
+        Path library = PersonEncryption.folder(store);
+        if (v.equals("off")) throw ProtocolError.forbidden(Pages.t(EncryptionWords.AGENT_OFF, EncryptionCommand.settingsPage(store)));
+        if (RootRecord.in(library) && !PersonEncryption.busy(library)) { r.put("set", true); r.put("value", "on"); r.put("note", Pages.t(EncryptionWords.ALREADY_ON)); return r; }
+        PersonEncryption.Keyed k = PersonEncryption.keys(library);
+        PersonEncryption.Said said = PersonEncryption.look(library, Conversion.Way.ENCRYPT);
+        r.put("set", false); r.put("value", PersonEncryption.on() ? "on" : "off"); r.put("step", "keys");
+        r.put("keys_folder", k.folder().toString());
+        if (!said.clear()) r.put("stopped", true);
+        r.put("note", String.join("\n", PersonEncryption.firstStep(k, said)) + "\n" + Pages.t(EncryptionWords.AGENT_NOTE, EncryptionCommand.settingsPage(store)));
+        return r;
+    }
+
     public ObjectNode settings(JsonNode args) throws IOException {
         Patrons.Patron patron = Patrons.Patron.from(args);
         String op = args.path("op").asText("list").strip().toLowerCase().replace('-', '_');
@@ -2236,6 +2262,7 @@ public final class LibraryProtocol {
         Settings.Setting s = Settings.named(name);
         if (s == null) throw ProtocolError.invalidArgs("No setting is named " + name + ". library_settings op=list names them all.");
         if (hosted && !Hosted.ownSetting(s.key())) throw ProtocolError.forbidden(Pages.t(Hosted.SETTING));
+        if (s.key().equals(PersonEncryption.SETTING)) return encryptionSetting(hosted, op, args.path("value").asText(""), r);   // two steps for a person, the service's table for a keeper (stage 4b)
         String value = op.equals("unset") ? "" : args.path("value").asText("");
         // a door (the chat, the web app, MCP, the API) reads no file: the command line's file form is refused, not kept as the value (0.8.4)
         if (CommandValue.fileForm(value)) throw ProtocolError.invalidArgs(CommandValue.onlyOnTheCommandLine("researchzosho settings set " + s.shortName() + " --file <path>"));
@@ -2411,7 +2438,7 @@ public final class LibraryProtocol {
         r.put("shelved", shelved); r.put("requested", requested); r.put("watching", watch && list != null);
         r.put("summary", "bookmarks" + (folder.isEmpty() ? "" : " in " + folder) + ": " + take.size() + (marks.size() > take.size() ? " of " + marks.size() : "") + " page(s), " + shelved + " on the shelves in collection " + collection + (requested > 0 ? ", " + requested + " could not be read and are on the request list" : "") + (watch ? ". Nightly maintenance re-reads them and keeps a new copy when one changes" : ""));
         r.put("next", "To research from them, use library_research {sources: \"shelves\", collections: [\"" + collection + "\"]}" + (watch ? "" : ". watch=true makes nightly maintenance re-read the pages"));
-        store.circulate("bookmarks", patron.writer() + " :: " + title + " — " + shelved + " shelved, " + requested + " requested" + (watch ? ", watching" : ""));
+        store.circulate("bookmarks", patron.writer(), title + " — " + shelved + " shelved, " + requested + " requested" + (watch ? ", watching" : ""));
         notChecked(r, g.unchecked());
         return r;
     }
@@ -3642,7 +3669,7 @@ public final class LibraryProtocol {
         for (JsonNode k : args.path("events")) if (k.isTextual() && !k.asText().isBlank()) kinds.add(k.asText().strip());
         try { Webhooks.add(store, patron.did(), url, secret, kinds); }
         catch (IOException e) { throw ProtocolError.invalidArgs(e.getMessage()); }
-        store.circulate("subscribe", patron.label() + " :: " + url);
+        store.circulate("subscribe", patron.label(), url);
         ObjectNode r = envelope();
         r.put("url", url); r.put("secret", secret);
         ArrayNode ev = r.putArray("events"); for (String k : kinds) ev.add(k);
@@ -3853,6 +3880,8 @@ public final class LibraryProtocol {
     ObjectNode research(JsonNode args, Way way, Jobs.Offer offer, long offeredUntil) throws IOException {
         Patrons.Patron patron = Patrons.Patron.from(args);
         Patrons.check(store, patron, Patrons.Level.write);
+        ObjectNode again = repeated(args);   // a key this caller sent before: that run, before anything that may take time or spend
+        if (again != null) return again;
         if (offer == null) helpBeforeTooShort(args, way);
         validateResearch(args);
         if (args.path("choices").isArray() && args.path("choices").size() > 0) {   // a question with named choices: the run waits for one of them, or for the time to pass
@@ -3898,7 +3927,7 @@ public final class LibraryProtocol {
         int maxTurns = args.path("max_turns").asInt(quick ? Explain.QUICK_TURNS : DEFAULT_TURNS);
         int maxMinutes = args.path("max_minutes").asInt(quick ? Explain.QUICK_MINUTES : 0);
         Jobs jobs = new Jobs(store, j -> { throw new IllegalStateException("filed only"); });
-        String who = patron.anonymous() ? "anonymous" : patron.did();
+        String who = callerOf(patron);
         ObjectNode a = M.createObjectNode();
         a.put("question", question); a.put("mode", mode); a.put("max_turns", maxTurns); a.put("max_minutes", maxMinutes);
         if (!readIn.isEmpty()) { ArrayNode ri = a.putArray("read_in"); readIn.forEach(ri::add); }
@@ -3950,8 +3979,8 @@ public final class LibraryProtocol {
         // nobody can answer a program's run: its question is read for what it may need, and the result says how to let it in
         List<String> needs = List.of();
         if (detected != null) { needs = new ArrayList<>(detected.needs()); needs.removeAll(allow); }
-        String key = args.path("idempotency_key").asText("").strip();
-        if (!key.isEmpty()) a.put("idempotency_key", key);
+        String key = RunKeys.of(args, null);
+        if (!key.isEmpty()) a.put(RunKeys.ARG, key);
         String title = args.path("title").asText("").strip();
         if (!title.isEmpty()) a.put("title", Acquisitions.compress(title, 160));
         ReportOptions options = ReportOptions.of(args);   // the report's length, citations and shape, as the ask named them; the run adds the library's defaults
@@ -3967,14 +3996,11 @@ public final class LibraryProtocol {
         String taskPart = RunTasks.filingPart();
         if (taskPart != null) a.put(RunTasks.PART, taskPart);
         // a program's same ask filed again while the first still waits or runs — a retry after a timeout, or a program that lost the id —
-        // is that run. A person asking again at the terminal or on the page means it: that is a new run, asked its questions again
-        if (offer == null && Way.PROGRAM.where().equals(way.where())) {
+        // is that run. A person asking again at the terminal or on the page means it: that is a new run, asked its questions again. An ask
+        // with a key is looked up again under the key's guard as it is filed, below
+        if (key.isEmpty() && offer == null && Way.PROGRAM.where().equals(way.where())) {
             ObjectNode same = jobs.sameActive(who, key, a);
-            if (same != null) {
-                ObjectNode r = envelope();
-                r.put("job_id", same.path("job_id").asText()); r.put("state", same.path("state").asText()); r.put("already_filed", true);
-                return r;
-            }
+            if (same != null) return alreadyFiled(same);
         }
         // what it may cost, told before it starts (0.8.5): what it is expected to cost, what is left under each cap that applies, and what
         // happens if that is more; nothing for a model that costs nothing. Under an account service the service's own sentence (use_said).
@@ -3983,8 +4009,20 @@ public final class LibraryProtocol {
         ObjectNode before = Holds.beforeRun(store, entryName, quick, a.path(PhoneRules.FROM_PHONE).asText(""), owner);
         ObjectNode cost = owner ? before : Holds.forReaders(before);
         if (before != null) { a.put("cost_said", before.path("kept").asText()); if (before.path("more_than_left").asBoolean(false)) a.put("cost_over", true); }
-        String id = offer != null ? jobs.submitOffered("research", who, a, offer, offeredUntil) : jobs.submit("research", who, a);
-        store.circulate("research-job", id + " by " + patron.writer() + " :: " + Acquisitions.compress(question, 120));
+        Jobs.Offer filedOffer = offer;
+        long filedUntil = offeredUntil;
+        RunKeys.Used[] had = {null};
+        String id = key.isEmpty() ? (offer != null ? jobs.submitOffered("research", who, a, offer, offeredUntil) : jobs.submit("research", who, a))
+                : RunKeys.under(store, who, key, () -> {
+                    // two asks with one key at once: the one that comes second finds the first's run here and files nothing
+                    RunKeys.Used prior = RunKeys.used(store, jobs, who, key, args, System.currentTimeMillis());
+                    if (prior != null) { had[0] = prior; return null; }
+                    String filed = filedOffer != null ? jobs.submitOffered("research", who, a, filedOffer, filedUntil) : jobs.submit("research", who, a);
+                    RunKeys.keep(store, who, key, filed, RunKeys.words(args), System.currentTimeMillis());
+                    return filed;
+                });
+        if (had[0] != null) return usedKey(had[0], unsureHelp(detected, allow, args));
+        store.circulate("research-job", id + " by " + patron.writer(), Acquisitions.compress(question, 120));
         ObjectNode r = envelope();
         r.put("job_id", id);
         if (cost == null) { ObjectNode filedJob = jobs.get(id); if (filedJob != null && !filedJob.path("use_said").asText("").isEmpty()) cost = M.createObjectNode().put("said", filedJob.path("use_said").asText()); }
@@ -4003,10 +4041,53 @@ public final class LibraryProtocol {
         if (a.hasNonNull("title")) r.put("title", a.get("title").asText());
         if (!options.isEmpty()) r.set("options", options.json());
         // the judge could not tell whether the question is a person asking about harming themselves: the help is shown anyway, it costs nothing
-        if (detected != null && detected.harm() == ContentOffer.Harm.UNSURE && !allow.contains(ContentPolicy.SELF_HARM)) {
-            Locale l = localeOf(args);
-            r.putObject("help").put("text", l == null ? CrisisHelp.text() : CrisisHelp.text(l)).setAll(helpData(args));
-        }
+        ObjectNode help = unsureHelp(detected, allow, args);
+        if (help != null) r.set("help", help);
+        return r;
+    }
+
+    /** The help an answer carries when the judge could not tell whether the question is a person asking about harming themselves; null otherwise. */
+    private ObjectNode unsureHelp(ContentOffer.Detected detected, List<String> allow, JsonNode args) {
+        if (detected == null || detected.harm() != ContentOffer.Harm.UNSURE || allow.contains(ContentPolicy.SELF_HARM)) return null;
+        Locale l = localeOf(args);
+        return M.createObjectNode().put("text", l == null ? CrisisHelp.text() : CrisisHelp.text(l)).setAll(helpData(args));
+    }
+
+    /**
+     * What an ask whose key already filed a run gets, once it has passed the checks every ask passes: with the first ask's words, the
+     * first run as it stands now, with the help when the judge could not tell (such an ask is mostly answered before the checks, in {@link
+     * #repeated}); with other words, {@code invalid_args} with {@link RunKeys#OTHER_ASK}, and nothing is filed (since 0.8.8: before, it
+     * got the first run while that run waited or ran).
+     */
+    private ObjectNode usedKey(RunKeys.Used used, ObjectNode help) throws IOException {
+        if (!used.sameWords()) throw ProtocolError.invalidArgs(RunKeys.OTHER_ASK);
+        ObjectNode r = alreadyFiled(used.job());
+        if (help != null) r.set("help", help);
+        return r;
+    }
+
+    /** Who a run is filed for, in the ledger and in a key's record: the caller's did, or anonymous. */
+    static String callerOf(Patrons.Patron patron) { return patron.anonymous() ? "anonymous" : patron.did(); }
+
+    /**
+     * A second ask with a key its caller ({@code patron} in the ask, as the run is filed for) sent before, within its seven days ({@link
+     * RunKeys}), and with the first ask's words: the run it filed, as it stands now and whatever its state, answered as a second ask of a
+     * run is, before anything is asked of the model. Null when the ask has no key, its key filed nothing yet, or its words are other
+     * words: such an ask is checked as any ask is before {@link #usedKey} refuses it. A key that is no key (too long, a control character)
+     * is {@code invalid_args}.
+     */
+    ObjectNode repeated(JsonNode args) throws IOException {
+        String key = RunKeys.of(args, null), who = callerOf(Patrons.Patron.from(args));
+        if (key.isEmpty()) return null;
+        Jobs jobs = new Jobs(store, j -> { throw new IllegalStateException("filed only"); });
+        RunKeys.Used had = RunKeys.under(store, who, key, () -> RunKeys.used(store, jobs, who, key, args, System.currentTimeMillis()));
+        return had == null || !had.sameWords() ? null : alreadyFiled(had.job());
+    }
+
+    /** The answer to an ask that is a run already filed: its id, its state now, and {@code already_filed}. */
+    private ObjectNode alreadyFiled(ObjectNode job) throws IOException {
+        ObjectNode r = envelope();
+        r.put("job_id", job.path("job_id").asText()); r.put("state", job.path("state").asText()); r.put("already_filed", true);
         return r;
     }
 
@@ -4079,7 +4160,7 @@ public final class LibraryProtocol {
         ObjectNode v = Verify.call(store, args, patron, parts, e -> Verify.Limits.configured(CiteCheck.hosted(e.drive())));
         ObjectNode r = envelope();
         r.setAll(v);
-        store.circulate("verify", patron.label() + " :: " + v.path("checked").path("claims").asInt() + " statement(s), " + v.path("sources").size() + " source(s)");
+        store.circulate("verify", patron.label(), v.path("checked").path("claims").asInt() + " statement(s), " + v.path("sources").size() + " source(s)");
         return r;
     }
 
@@ -4089,7 +4170,7 @@ public final class LibraryProtocol {
         ObjectNode r = envelope();
         r.setAll(q);
         // a caller with no account leaves nothing of its question in the shared library's log (0.8.7): who, and nothing of what
-        store.circulate("quick-answer", Vouching.free() != null ? patron.label() : patron.label() + " :: " + Acquisitions.compress(q.path("question").asText(), 120));
+        store.circulate("quick-answer", patron.label(), Vouching.free() != null ? null : Acquisitions.compress(q.path("question").asText(), 120));   // nothing of a free caller's question
         return r;
     }
 
@@ -4113,7 +4194,7 @@ public final class LibraryProtocol {
         Sharpen.Sharpened s = Sharpen.run(store, patron, judge, tools, question);
         ObjectNode r = envelope();
         r.setAll(s.json());
-        store.circulate("sharpen", patron.label() + " :: " + Acquisitions.compress(question, 120));
+        store.circulate("sharpen", patron.label(), Acquisitions.compress(question, 120));
         return r;
     }
 
@@ -4139,7 +4220,7 @@ public final class LibraryProtocol {
                 : Explain.term(store, Explain.drive(), term, id, rung, fresh, Explain.Progress.NONE);
         ObjectNode out = envelope();
         out.setAll(r.json());
-        store.circulate("explain", patron.label() + " :: " + (term.isEmpty() ? id : term + (id.isEmpty() ? "" : " in " + id)) + " @ " + rung.name());
+        store.circulate("explain", patron.label(), (term.isEmpty() ? id : term + (id.isEmpty() ? "" : " in " + id)) + " @ " + rung.name());
         return out;
     }
 

@@ -104,6 +104,17 @@ enough. `scripts/fleet.sh move <name> <user@host>` stops the library here, carri
 server over ssh, starts it there with the same image and settings, and points the router at it; the route
 table under `deploy/caddy/routes/` is the record of what runs where.
 
+**Encrypted libraries.** When encryption is on for a library in a container ([ENCRYPTION.md](ENCRYPTION.md)), its keys are on
+its settings volume, in `/config/home/keys`. `scripts/fleet.sh backup` writes the library and its settings into one tar, so that
+tar holds the keys with the library: anyone who has it can read the library. Keep a copy of the keys apart from it. After the second
+step, start the container again (`docker restart rz-alpha`), as the program asks: the library is encrypted at its start.
+
+A service with several accounts in containers ([ACCOUNTS.md](ACCOUNTS.md), `accounts setup public`) keeps the master key of its
+encrypted libraries in a file on the server, never in the image: `data/home/accounts-master.key` in the setup's folder, unless
+`accounts_master_key_file` names another place. Make it with `docker compose exec service researchzosho accounts master-key new`.
+A second machine needs a copy at the same place under `node-data/home`. Keep one more copy away from the servers, where only you
+can read it: losing the master key loses every encrypted library.
+
 ## One server on AWS
 
 `deploy/terraform/` makes one VM with Docker, a public address, a disk per library and a firewall that
@@ -150,6 +161,18 @@ container writes its log to stdout (`RESEARCHZOSHO_LOG` says otherwise), and at 
 setting that is missing, in one sentence each: no model answering, no account for the keeper, pages open
 with the sign-in off, no trusted proxy, no embeddings server, no web search, a half-set identity provider.
 `docker logs rz-alpha` shows them.
+
+## The check for a newer version, and the install count
+
+Each container checks researchzosho.org for a newer version once a day, with the version it runs and its system. When it
+is installed, when it updates and once a month after that, the check also sends a random id made for the container's
+install, kept on its settings volume (`/config/home/install-id`), so a container moved or made again stays one install (a
+container run without its `/config` volume is a new install each time). The id goes from the container's first check.
+The site keeps the id with the country; its web server's log holds a shortened address for 14 days. Nothing from
+the library is sent. A container is an install nobody watches: the image says this in its documents and in the first
+lines it writes when it starts (`docker logs`). `-e DO_NOT_TRACK=1` from the first start, or `researchzosho settings set install_count off`
+inside the container, turns the id off; [PRIVACY.md](PRIVACY.md) says what is sent and kept, and why. With several accounts on one
+service, only the service sends an id, never a library of it.
 
 ## What holds today: one library, one process, one machine
 

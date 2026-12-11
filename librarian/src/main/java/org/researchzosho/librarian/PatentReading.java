@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -457,7 +458,7 @@ public final class PatentReading {
         Path file = googleFile(store, id);
         if (Files.isRegularFile(file)) {
             try {
-                JsonNode o = M.readTree(file.toFile());
+                JsonNode o = JsonFiles.read(M, file);
                 if (!LocalDate.parse(o.path("fetched").asText("1970-01-01")).plusDays(Patents.PAGE_DAYS).isBefore(LocalDate.now())) {
                     if (o.path("none").asBoolean(false)) return new Looked(null, "Google Patents keeps no page with claims for it");
                     return new Looked(new GooglePatents.Record(o.path("publication").asText(id), o.path("address").asText(""), o.path("lang").asText(""), Patents.strings(o.path("claims")), o.path("status").asText("")), "");
@@ -643,7 +644,7 @@ public final class PatentReading {
         Path file = claimsFile(store, epodoc);
         if (Files.isRegularFile(file)) {
             try {
-                JsonNode o = M.readTree(file.toFile());
+                JsonNode o = JsonFiles.read(M, file);
                 if (o.path("none").asBoolean(false)) return null;
                 return new Ops.Claims(o.path("publication").asText(epodoc), o.path("lang").asText(""), Patents.strings(o.path("claims")));
             } catch (IOException | RuntimeException ignored) { }
@@ -665,7 +666,7 @@ public final class PatentReading {
         if (Files.isRegularFile(file)) {
             try {
                 List<Ops.Member> out = new ArrayList<>();
-                for (JsonNode m : M.readTree(file.toFile())) out.add(new Ops.Member(m.path("country").asText(""), m.path("number").asText(""), m.path("kind").asText(""), m.path("published").asText(""), m.path("family").asText("")));
+                for (JsonNode m : JsonFiles.read(M, file)) out.add(new Ops.Member(m.path("country").asText(""), m.path("number").asText(""), m.path("kind").asText(""), m.path("published").asText(""), m.path("family").asText("")));
                 return out;
             } catch (IOException | RuntimeException ignored) { }
         }

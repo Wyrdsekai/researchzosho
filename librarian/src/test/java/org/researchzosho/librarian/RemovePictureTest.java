@@ -1,7 +1,10 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.DiskNames;
+import org.researchzosho.files.OnDisk;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
+import org.apache.lucene.store.Directory;
 import org.apache.lucene.document.Document;
 import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.IndexWriter;
@@ -9,7 +12,6 @@ import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.StoredFields;
 import org.apache.lucene.index.Term;
-import org.apache.lucene.store.FSDirectory;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -244,7 +246,7 @@ class RemovePictureTest {
         Files.createDirectories(store.findingsDir());
         Path claim = store.findingsDir().resolve("F-0009-the-locked-claim.md");
         Files.writeString(claim, "---\nid: F-0009-the-locked-claim\n---\n\nThe harbour has two piers.\n");
-        assertTrue(claim.toFile().setReadable(false, false));
+        assertTrue(OnDisk.file(claim).setReadable(false, false));
         try {
             assumeFalse(Files.isReadable(claim), "a process that reads every file (root) cannot be kept from one");
             String trace7 = " The trace of the run J-0007 (in catalog/traces) still names it, with what the run was told about it; the newest 50 traces are kept, so it goes as newer runs are traced, or when you delete its file.";
@@ -253,7 +255,7 @@ class RemovePictureTest {
             assertEquals(replaced(k) + " This is recorded in the change log." + trace7, r.path("summary").asText());
             assertTrue(r.path("finished").asBoolean() && r.path("replaced").asBoolean());
             assertEquals("[{\"kind\":\"claim\",\"id\":\"F-0009-the-locked-claim\",\"why\":\"permission was refused\"}]", r.path("picture").path("unreadable").toString());
-        } finally { claim.toFile().setReadable(true, false); }
+        } finally { OnDisk.file(claim).setReadable(true, false); }
     }
 
     @Test void aHandOutOrANewPlaceBetweenThePlanAndTheActEndsInTheReplacement(@TempDir Path tmp) throws Exception {
@@ -316,12 +318,12 @@ class RemovePictureTest {
         reportShows(store, k, "I-0001-the-lighthouse");
         LibraryProtocol p = new LibraryProtocol(store);
         Path shelves = store.rawDir();
-        assertTrue(shelves.toFile().setWritable(false, false));
+        assertTrue(OnDisk.file(shelves).setWritable(false, false));
         ObjectNode r;
         try {
             assumeFalse(Files.isWritable(shelves), "a process that writes every folder (root) cannot be kept from one");
             r = p.remove(ask(k.id(), false));
-        } finally { shelves.toFile().setWritable(true, false); }
+        } finally { OnDisk.file(shelves).setWritable(true, false); }
         assertEquals("The kept picture " + k.id() + " was not fully replaced. Done: its row and its words in the search index, its bytes remembered as removed and its file " + k.file() + " replaced by an \"Image removed\" picture. Not done: its entry on the shelves, to be made a note of the removal (permission was refused). Run the same call again once that is put right. Searches no longer find it, and its words are gone from the search index's files. This is recorded in the change log." + titleStays("I-0001-the-lighthouse"), r.path("summary").asText());
         assertFalse(r.path("finished").asBoolean(true)); assertTrue(r.path("replaced").asBoolean());
         assertTrue(RemovedTile.is(Files.readAllBytes(Images.kept(store, fileName(k)))) && Files.readString(k.raw()).contains("kind: image\n"));
@@ -338,12 +340,12 @@ class RemovePictureTest {
         Images.Kept k = keep(store, "Zatkin lighthouse at dusk", "lighthouse");
         LibraryProtocol p = new LibraryProtocol(store);
         Path index = store.luceneDir();
-        assertTrue(index.toFile().setWritable(false, false) && index.toFile().setExecutable(false, false));
+        assertTrue(OnDisk.file(index).setWritable(false, false) && OnDisk.file(index).setExecutable(false, false));
         ObjectNode r;
         try {
             assumeFalse(Files.isWritable(index), "a process that writes every folder (root) cannot be kept from one");
             r = p.remove(ask(k.id(), false));
-        } finally { index.toFile().setExecutable(true, false); index.toFile().setWritable(true, false); }
+        } finally { OnDisk.file(index).setExecutable(true, false); OnDisk.file(index).setWritable(true, false); }
         String said = r.path("summary").asText();
         assertTrue(said.startsWith("The kept picture " + k.id() + " was not removed: its row in the search index could not be removed (") && said.endsWith("), and nothing was done. Run the same call again once that is put right."), said);
         assertFalse(r.toString().contains("Exception"), "no exception's name: " + r);
@@ -358,12 +360,12 @@ class RemovePictureTest {
         Images.Kept k = keep(store, "Zatkin lighthouse at dusk", "lighthouse");
         LibraryProtocol p = new LibraryProtocol(store);
         Path images = Images.kept(store, fileName(k)).getParent();
-        assertTrue(images.toFile().setWritable(false, false));
+        assertTrue(OnDisk.file(images).setWritable(false, false));
         ObjectNode r;
         try {
             assumeFalse(Files.isWritable(images), "a process that writes every folder (root) cannot be kept from one");
             r = p.remove(ask(k.id(), false));
-        } finally { images.toFile().setWritable(true, false); }
+        } finally { OnDisk.file(images).setWritable(true, false); }
         assertEquals("The kept picture " + k.id() + " was not fully removed. Done: its row and its words in the search index. Not done: its file " + k.file() + " (permission was refused); its entry on the shelves, kept so that the same call can finish the rest. Run the same call again once that is put right. Searches no longer find it, and its words are gone from the search index's files. This is recorded in the change log.", r.path("summary").asText());
         assertTrue(Files.exists(k.raw()) && Images.kept(store, fileName(k)) != null);
         assertTrue(lastChange(store).endsWith("\tpicture\t" + k.id() + "\tpartly removed\tby person; done: its row and its words in the search index; not done: its file " + k.file() + " (permission was refused); its entry on the shelves, kept so that the same call can finish the rest"), lastChange(store));
@@ -375,12 +377,12 @@ class RemovePictureTest {
         Images.Kept k = keep(store, "Zatkin lighthouse at dusk", "lighthouse");
         LibraryProtocol p = new LibraryProtocol(store);
         Path shelves = store.rawDir();
-        assertTrue(shelves.toFile().setWritable(false, false));
+        assertTrue(OnDisk.file(shelves).setWritable(false, false));
         ObjectNode r;
         try {
             assumeFalse(Files.isWritable(shelves), "a process that writes every folder (root) cannot be kept from one");
             r = p.remove(ask(k.id(), false));
-        } finally { shelves.toFile().setWritable(true, false); }
+        } finally { OnDisk.file(shelves).setWritable(true, false); }
         assertEquals("The kept picture " + k.id() + " was not fully removed. Done: its row and its words in the search index and its file " + k.file() + ". Not done: its entry on the shelves (permission was refused). Run the same call again once that is put right. Searches no longer find it, and its words are gone from the search index's files. This is recorded in the change log.", r.path("summary").asText());
         ObjectNode dry = p.remove(ask(k.id(), true));
         assertEquals("Delete the kept picture " + k.id() + " (Zatkin lighthouse at dusk): its entry on the shelves and its row and its words in the search index. Its file " + k.file() + " is not there any more.", dry.path("plan").asText());
@@ -554,11 +556,11 @@ class RemovePictureTest {
         Files.delete(lock);
         // a part not done: 1
         Path images = Images.kept(store, fileName(stuck)).getParent();
-        assertTrue(images.toFile().setWritable(false, false));
+        assertTrue(OnDisk.file(images).setWritable(false, false));
         try {
             assumeFalse(Files.isWritable(images), "a process that writes every folder (root) cannot be kept from one");
             r = cli(store, stuck.id());
-        } finally { images.toFile().setWritable(true, false); }
+        } finally { OnDisk.file(images).setWritable(true, false); }
         assertEquals(1, r[0], (String) r[1]);
         assertTrue(((String) r[1]).contains("The kept picture " + stuck.id() + " was not fully removed."), (String) r[1]);
     }
@@ -574,7 +576,8 @@ class RemovePictureTest {
         Path backups = Backup.dir(store); Files.createDirectories(backups);
         for (String day : List.of("2026-12-03", "2026-12-04", "2026-12-05")) {
             try (ZipOutputStream z = new ZipOutputStream(Files.newOutputStream(backups.resolve("lib-" + day + ".zip")))) {
-                z.putNextEntry(new ZipEntry(day.equals("2026-12-03") ? "raw/2026-12-01-000000000000.md" : "raw/" + k.id())); z.write("x".getBytes(StandardCharsets.UTF_8)); z.closeEntry();
+                // by the names the library's backup writes: an encrypted library's on disk, sealed (DiskNames: the clear names of a plain one)
+                z.putNextEntry(new ZipEntry(DiskNames.of(store.root()).disk(day.equals("2026-12-03") ? "raw/2026-12-01-000000000000.md" : "raw/" + k.id()))); z.write("x".getBytes(StandardCharsets.UTF_8)); z.closeEntry();
             }
         }
         // a run's trace that names it
@@ -615,12 +618,12 @@ class RemovePictureTest {
         // nine others: one picture's row is a tenth of the segment, under the share of deleted rows at which Lucene merges a segment by itself
         for (String seed : List.of("harbour", "ferry", "pier", "dock", "quay", "buoy", "jetty", "slipway", "breakwater")) others.add(keep(store, "Hollow Bay " + seed, seed));
         // one segment holds them all, as an index that has been written for a while does
-        try (FSDirectory dir = FSDirectory.open(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(LibrarianIndex.analyzer()))) { w.forceMerge(1); }
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(LibrarianIndex.analyzer()))) { w.forceMerge(1); }
         assertTrue(storedRows(store.luceneDir(), k.id()) > 0);
         // the control: a deletion alone leaves the row's stored words in the segment (on a copy)
         Path copy = tmp.resolve("index-copy"); Files.createDirectories(copy);
         try (var files = Files.list(store.luceneDir())) { for (Path f : files.toList()) if (!f.getFileName().toString().equals("write.lock")) Files.copy(f, copy.resolve(f.getFileName())); }
-        try (FSDirectory dir = FSDirectory.open(copy); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(LibrarianIndex.analyzer()))) { w.deleteDocuments(new Term("id", k.id()), new Term("parent", k.id())); }
+        try (Directory dir = LibrarianIndex.openDir(copy); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(LibrarianIndex.analyzer()))) { w.deleteDocuments(new Term("id", k.id()), new Term("parent", k.id())); }
         assertTrue(storedRows(copy, k.id()) > 0, "a deleted row's stored words stay in its segment until it is merged");
         // the removal: none of them when the call returns, and the others' rows stay
         ObjectNode removed = new LibraryProtocol(store).remove(ask(k.id(), false));
@@ -641,13 +644,13 @@ class RemovePictureTest {
      */
     static void oneSegmentOfMany(LibraryStore store) throws Exception {
         for (String seed : List.of("dock", "quay", "buoy", "jetty", "slipway", "breakwater", "beacon", "mooring", "pontoon", "wharf")) keep(store, "Hollow Bay " + seed, seed);
-        try (FSDirectory dir = FSDirectory.open(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(LibrarianIndex.analyzer()))) { w.forceMerge(1); }
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(LibrarianIndex.analyzer()))) { w.forceMerge(1); }
     }
 
     /** The documents of an index folder, deleted or not, whose stored id or parent is {@code id}: what its files still hold of that row. */
     static int storedRows(Path folder, String id) throws Exception {
         int n = 0;
-        try (FSDirectory dir = FSDirectory.open(folder); DirectoryReader r = DirectoryReader.open(dir)) {
+        try (Directory dir = LibrarianIndex.openDir(folder); DirectoryReader r = DirectoryReader.open(dir)) {
             for (LeafReaderContext leaf : r.leaves()) {
                 StoredFields stored = leaf.reader().storedFields();
                 for (int i = 0; i < leaf.reader().maxDoc(); i++) { Document d = stored.document(i); if (id.equals(d.get("id")) || id.equals(d.get("parent"))) n++; }
@@ -663,7 +666,7 @@ class RemovePictureTest {
         new LibrarianIndex(store).purge(k.id(), 5_000);
         Path file = Images.kept(store, fileName(k));
         Files.write(file, RemovedTile.forName(fileName(k)));
-        assertTrue(k.raw().toFile().setLastModified(System.currentTimeMillis() + 5_000), "the entry newer than the index: a catch-up would read it");
+        assertTrue(OnDisk.file(k.raw()).setLastModified(System.currentTimeMillis() + 5_000), "the entry newer than the index: a catch-up would read it");
         assertTrue(Images.onShelves(store).isEmpty(), "not listed among the kept pictures");
         assertNull(Images.entryFor(store, k.url())); assertNull(Images.byHash(store, Images.sha256(ImagesTest.square("lighthouse"))));
         assertThrows(Images.Removed.class, () -> Images.bytesOf(store, k.id(), false), "not handed out by its entry");
@@ -705,7 +708,7 @@ class RemovePictureTest {
         Files.writeString(hold, "pid 1 1700000000000 elsewhere\n" + k.id() + "\n");
         String plan = p.remove(ask(k.id(), true)).path("plan").asText();
         assertTrue(plan.contains(": it is shown in a run on elsewhere that may still be going (started "), plan);
-        assertTrue(hold.toFile().setLastModified(System.currentTimeMillis() - 2L * 24 * 60 * 60 * 1000));
+        assertTrue(OnDisk.file(hold).setLastModified(System.currentTimeMillis() - 2L * 24 * 60 * 60 * 1000));
         assertTrue(p.remove(ask(k.id(), true)).path("plan").asText().startsWith("Delete "), "two days old: it holds nothing");
         Files.delete(hold);
         // a stamp from the future (a clock that was ahead) counts as written now: in use for one minute, not for hours
@@ -962,14 +965,14 @@ class RemovePictureTest {
         oneSegmentOfMany(store);
         Path index = store.luceneDir();
         // the index's folder cannot be written once the rewrite's writer is open: its merge fails in Lucene's own thread
-        IndexRewrites.duringRewrite = () -> index.toFile().setWritable(false, false);
+        IndexRewrites.duringRewrite = () -> OnDisk.file(index).setWritable(false, false);
         PrintStream err0 = System.err; ByteArrayOutputStream err = new ByteArrayOutputStream();
         String failed;
         try {
             System.setErr(new PrintStream(err, true, StandardCharsets.UTF_8));
             new LibraryProtocol(store).remove(ask(k.id(), false));
             failed = IndexRewrites.awaitIdle(store, 60_000);
-        } finally { System.setErr(err0); index.toFile().setWritable(true, false); IndexRewrites.duringRewrite = null; }
+        } finally { System.setErr(err0); OnDisk.file(index).setWritable(true, false); IndexRewrites.duringRewrite = null; }
         assumeFalse(failed.isEmpty() && Files.isWritable(index) && !IndexRewrites.owed(store, k.id()), "a process that writes every folder (root) writes this one too");
         assertFalse(failed.isEmpty(), "the rewrite failed");
         String said = err.toString(StandardCharsets.UTF_8);

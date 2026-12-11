@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -113,7 +114,7 @@ class NearTownsTest {
                 List.of("Somerville", "Neighborhood Nine"), 10);
         ObjectNode old = CareerCut.json(before); old.remove("near_lookup");
         Files.createDirectories(CareerCut.file(store, s).getParent());
-        M.writeValue(CareerCut.file(store, s).toFile(), old);
+        JsonFiles.write(M, CareerCut.file(store, s), old);
         Opening inBoston = CareerSources.opening("Co", "Software Engineer", "Boston, MA", false, "https://co.example/1", "", "", "t", "", "", "");
         assertFalse(CareerCut.judge(before, inBoston, List.of()).passes(), "the cut as it was kept set Boston aside");
         Career.DRIVE = () -> { throw new IllegalStateException("no model: the towns are looked up again without one"); };
@@ -122,7 +123,7 @@ class NearTownsTest {
         assertEquals(10, c.nearKm(), "the distance the cut was kept with");
         assertEquals(List.of("Engineer"), c.titles(), "nothing else in the cut changes");
         assertEquals("you", c.by());
-        assertEquals(CareerCut.NEAR_LOOKUP, M.readTree(CareerCut.file(store, s).toFile()).path("near_lookup").asInt(), "kept with the mark");
+        assertEquals(CareerCut.NEAR_LOOKUP, JsonFiles.read(M, CareerCut.file(store, s)).path("near_lookup").asInt(), "kept with the mark");
         assertTrue(CareerCut.judge(c, inBoston, List.of()).passes(), CareerCut.judge(c, inBoston, List.of()).why());
         // looked up once: the next search reads the kept cut as it is
         int n = asked.size();

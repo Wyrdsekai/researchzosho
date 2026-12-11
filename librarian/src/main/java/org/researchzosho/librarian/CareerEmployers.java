@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -83,7 +84,7 @@ public final class CareerEmployers {
     public static List<Named> fresh(LibraryStore store, Career.Seeker s, String field, String role, String place) throws IOException {
         Path f = file(store, s);
         if (!Files.isRegularFile(f)) return null;
-        JsonNode j = M.readTree(f.toFile());
+        JsonNode j = JsonFiles.read(M, f);
         if (!j.path("key").asText("").equals(key(field, role, place))) return null;
         try { if (!LocalDate.parse(j.path("at").asText("2000-01-01")).plusDays(DAYS).isAfter(LocalDate.now())) return null; } catch (Exception e) { return null; }
         return read(j.path("named"));
@@ -212,7 +213,7 @@ public final class CareerEmployers {
         ArrayNode a = o.putArray("named");
         for (Named n : named) a.addObject().put("name", n.name()).put("site", n.site()).put("where", n.where()).put("why", n.why());
         Files.createDirectories(f.getParent());
-        M.writerWithDefaultPrettyPrinter().writeValue(f.toFile(), o);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), f, o);
         if (named.isEmpty()) Career.log(store, s, "The library's research named no employer in the field of " + field + where + ". Name the ones you know with career company and a name, and the search keeps them first.");
         else {
             List<String> names = new ArrayList<>(); for (Named n : named) names.add(n.name());

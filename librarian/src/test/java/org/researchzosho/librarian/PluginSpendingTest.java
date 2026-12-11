@@ -6,6 +6,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.researchzosho.Config;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -173,6 +174,35 @@ class PluginSpendingTest {
         long end = System.currentTimeMillis() + 10_000;
         while (told.isEmpty() && System.currentTimeMillis() < end) Thread.sleep(50);
         assertEquals(List.of("acct_gone"), told);
+    }
+
+    /**
+     * An account a program made with a reference of its own (OperatorApi, 2026-12-09) is named by it as well, in may-start and spent and in
+     * the notice of its removal, read before the store forgets it; an account with none carries no such claim.
+     */
+    @Test
+    void anAccountsRefIsCarriedWhenItHasOne() throws Exception {
+        AccountStore.Account withRef = store.createAccount("Ann Example", "", false, "user-1042"), without = store.createAccount("Ben Example", "", false);
+        spending.mayStart(new Spending.Use("use_ref", withRef.id(), "lib_ann", SpendPurse.RESEARCH, "default", "operator", 0, 0, ""));
+        spending.mayStart(new Spending.Use("use_none", without.id(), "lib_ben", SpendPurse.RESEARCH, "default", "operator", 0, 0, ""));
+        assertEquals("user-1042", claims(mayStart.get(0)).path("use").path("account_ref").asText());
+        assertTrue(claims(mayStart.get(1)).path("use").path("account_ref").isMissingNode(), claims(mayStart.get(1)).toString());
+        List<JsonNode> spent = new CopyOnWriteArrayList<>(), told = new CopyOnWriteArrayList<>();
+        plugin.removeContext("/rz/spent");
+        plugin.createContext("/rz/spent", x -> { spent.add(claims(new String(x.getRequestBody().readAllBytes(), StandardCharsets.US_ASCII))); x.sendResponseHeaders(204, -1); x.close(); });
+        plugin.createContext("/rz/account-deleted", x -> { told.add(claims(new String(x.getRequestBody().readAllBytes(), StandardCharsets.US_ASCII))); x.sendResponseHeaders(200, -1); x.close(); });
+        store.addUse(new AccountStore.Use("use_ref", withRef.id(), "lib_ann", SpendPurse.CHAT, "default", "operator", "", 0, 0, -1, -1, "open", "", System.currentTimeMillis(), 0, 0));
+        Uses.end(store, spending, "use_ref", "done");
+        String was = Config.get(PluginSpending.SETTING);
+        Config.set(PluginSpending.SETTING, url);   // the removal tells the plug-in only while one is set
+        try { AccountActs.remove(store, withRef, AccountActs.By.cli()); } finally { Config.set(PluginSpending.SETTING, was == null ? "" : was); }
+        assertEquals("", store.accountRef(withRef.id()), "the store forgets it with the account");
+        sender = spending.sender("test");
+        long end = System.currentTimeMillis() + 10_000;
+        while ((spent.isEmpty() || told.isEmpty()) && System.currentTimeMillis() < end) Thread.sleep(50);
+        assertEquals("user-1042", spent.get(0).path("use").path("account_ref").asText(), spent.toString());
+        assertEquals("account_deleted", told.get(0).path("kind").asText());
+        assertEquals(withRef.id(), told.get(0).path("account").asText()); assertEquals("user-1042", told.get(0).path("account_ref").asText(), told.toString());
     }
 
     /** A use on the person's own key, which the plug-in leaves without a ceiling, keeps one on what the operator pays inside it (round C, BILL 13). */

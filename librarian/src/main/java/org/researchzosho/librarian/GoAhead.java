@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.researchzosho.Config;
 
@@ -142,7 +143,8 @@ final class GoAhead {
     static Kind kind(String name, JsonNode args) {
         String op = op(args);
         return switch (name) {
-            case "library_settings", "library_share", "library_models", "library_sources", "library_serials" -> Kind.NAMED;
+            case "library_settings" -> EncryptionChat.isEncryption(args) ? Kind.NEVER : Kind.NAMED;   // encryption: only the person's own yes, its second step their own question (stage 4b)
+            case "library_share", "library_models", "library_sources", "library_serials" -> Kind.NAMED;
             case "library_owned" -> op.equals("forget") || op.equals("recalls") && !text(args, "hit").isEmpty() ? Kind.NAMED : Kind.WORK;   // an import is a file of this machine, named by its path below; a recall put away is named by its id
             case "library_seeks" -> op.equals("drop") ? Kind.NAMED : Kind.WORK;
             case "library_frontier" -> op.equals("drop") ? Kind.NAMED : Kind.WORK;
@@ -274,7 +276,7 @@ final class GoAhead {
             try {
                 Path p = Path.of(path).toAbsolutePath().normalize();
                 if (p.equals(Path.of(a).toAbsolutePath().normalize())) return true;
-                if (store != null && !a.contains("/") && p.equals(store.rawDir().resolve(a).toAbsolutePath().normalize())) return true;
+                if (store != null && !a.contains("/") && Layer.same(p, store.rawDir().resolve(a))) return true;
             } catch (RuntimeException notAPath) { /* not this one */ }
         }
         return false;

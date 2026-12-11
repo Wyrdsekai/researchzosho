@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import org.researchzosho.tools.Outbound;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -22,6 +23,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.io.Closeable;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.FileVisitResult;
 import java.nio.file.LinkOption;
@@ -131,6 +133,10 @@ public final class Node implements LibraryRunner, Scheduler.Libraries {
     private volatile ToLongFunction<String> nextNight;
     private volatile Thread ticker;
     private volatile boolean stopping;
+    /** When this node last looked for a library to convert (stage 4b); 0: at its next round. */
+    private volatile long convertLooked;
+    /** How often a node looks for a library to convert. */
+    static volatile long CONVERT_LOOK_MS = 60_000;   // a test shortens it
     private static final HttpClient HTTP = Outbound.client(HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(2)).build());
 
     /** {@code service}: the account service's address, in whose name statements are made; {@code id}: this node's own name in the registry ({@link #idAt}). */
@@ -191,7 +197,7 @@ public final class Node implements LibraryRunner, Scheduler.Libraries {
         }
     }
 
-    private void measure(String libraryId) {
+    void measure(String libraryId) {
         try {
             AccountStore.Library lib = store.library(libraryId);
             if (lib == null) return;
@@ -208,11 +214,19 @@ public final class Node implements LibraryRunner, Scheduler.Libraries {
         } catch (IOException e) { LOG.warn("The folder of the library {} could not be measured: {}", libraryId, e.getMessage()); }
     }
 
-    /** What was set aside for a library on this machine's disk and is still there: counted on its keeper's storage until it goes. */
+    /**
+     * What was set aside for a library on this machine's disk and is still there: counted on its keeper's storage until it goes. As it lies,
+     * as a library's own folder is measured: what is set aside may be a library's own folder, an encrypted one among them ("delete now"
+     * writes the folder down to go before its key and the folder go).
+     */
     List<Path> asideHere(AccountStore.Library lib) {
         List<Path> out = new ArrayList<>();
-        try { for (AccountStore.Aside a : store.asides(lib.id())) if (store.asideNode(a.path()).equals(id) && Files.isDirectory(Path.of(a.path()))) out.add(Path.of(a.path())); }
-        catch (IOException | RuntimeException unread) { /* counted at the next round */ }
+        try {
+            for (AccountStore.Aside a : store.asides(lib.id())) {
+                Path at = Layer.asItLies(Path.of(a.path()));
+                if (store.asideNode(a.path()).equals(id) && Files.isDirectory(at)) out.add(at);
+            }
+        } catch (IOException | RuntimeException unread) { /* counted at the next round */ }
         return out;
     }
 
@@ -280,7 +294,7 @@ public final class Node implements LibraryRunner, Scheduler.Libraries {
     /** The node whose root is {@code root} on this machine, when it has written itself into the store; "" otherwise. Nothing is made. */
     static String at(AccountStore store, Path root) {
         try {
-            Path f = root.resolve("node.id");
+            Path f = root.resolve("node.id");   // the node's own mark in the service's folder, beside its libraries
             if (!Files.isRegularFile(f)) return "";
             String v = Files.readString(f, StandardCharsets.UTF_8).strip();
             for (AccountStore.NodeRow n : store.nodes()) if (n.id().equals(v)) return v;
@@ -296,9 +310,20 @@ public final class Node implements LibraryRunner, Scheduler.Libraries {
     /** The round ended and nothing stopped: what a service that was killed leaves behind, its libraries still running. A test's. */
     void abandon() { stopping = true; Thread t = ticker; if (t != null) t.interrupt(); awake.clear(); states.clear(); }
 
+    /** The ids of the master keys this node's machine reads, as last written into the store ("" for none). */
+    private volatile String masters = "";
+
+    /** Which master keys this machine reads, written into the store when it changed: what a rotation looks at before it switches. */
+    private void mastersSaid() throws IOException {
+        String now = LibraryKeys.ringIds();
+        if (now.equals(masters)) return;
+        store.nodeMasters(id, now);
+        masters = now;
+    }
+
     /** Takes back the libraries this node left running when it last ended, and begins to hold the leases on. */
     public void start() {
-        try { store.nodeSeen(id, address, root, Version.string()); } catch (IOException e) { LOG.warn("The node could not write itself into the account store: {}", e.getMessage()); }
+        try { store.nodeSeen(id, address, root, Version.string()); mastersSaid(); } catch (IOException e) { LOG.warn("The node could not write itself into the account store: {}", e.getMessage()); }
         try {
             for (AccountStore.Placement p : store.placements()) {
                 if (!p.node().equals(id) || p.address().isEmpty()) continue;
@@ -399,7 +424,8 @@ public final class Node implements LibraryRunner, Scheduler.Libraries {
     }
 
     /** A library this node made on its disk: its id and its folder. */
-    record Made(String id, String folder) { }
+    /** A library a node made: its id, its folder, and whether it is encrypted from its birth (what the service asked, which it checks). */
+    record Made(String id, String folder, boolean encrypted) { }
 
     /**
      * The library's copy, brought up to date with its index and written to {@code out} as a zip of the copy's folder, for a node of
@@ -436,9 +462,10 @@ public final class Node implements LibraryRunner, Scheduler.Libraries {
      */
     String places(AccountStore.Library lib, String op, Path to, boolean now) throws IOException {
         if (op.equals("set-aside")) {   // the folder it had here, named (the service has its new folder written down by now): under this node's root, holding this library
-            Path left = to == null ? LibraryPlaces.folder(lib) : to.toAbsolutePath().normalize();
+            Path left = Layer.asItLies(to == null ? LibraryPlaces.folder(lib) : to.toAbsolutePath().normalize());   // set aside as it lies
             if (!Files.isDirectory(left, LinkOption.NOFOLLOW_LINKS) || to != null && !left.startsWith(root().toAbsolutePath().normalize())) return "";
-            if (!Files.isRegularFile(LibraryPlaces.library(left).resolve("catalog").resolve("library.md")) || !lib.id().equals(new LibraryStore(LibraryPlaces.library(left)).identity().id())) return "";
+            LibraryStore there = new LibraryStore(LibraryPlaces.library(left));   // which library it holds: read through its own root
+            if (!Files.isRegularFile(there.libraryFile()) || !lib.id().equals(there.identity().id())) return "";
             synchronized (lock(lib.id())) { Awake a = awake.get(lib.id()); if (a != null) { local.stop(lib.id()); forget(lib.id(), a, false); } }
             String said = Pages.t("Its folder on {0} is set aside at {1}.", id, places.aside(lib, left, "moved-to-another-machine"));
             places.copyAside(lib, "moved-to-another-machine");   // its copy here goes with it, at the end of the same grace (round F: it stayed for ever)
@@ -478,14 +505,30 @@ public final class Node implements LibraryRunner, Scheduler.Libraries {
      * A new library made under this node's root (stage 4, step 5), as the service makes one under its own: its folder, the library in
      * it with its name. The service writes it down; it runs here, the node whose root holds it. A name already there is refused.
      */
-    Made make(String name, String title) throws IOException {
+    Made make(String name, String title) throws IOException { return make(name, title, Encryption.forService()); }
+
+    /** The same, made encrypted from its birth or plain as the service decided ({@code encrypted}): the node does as it is told. */
+    Made make(String name, String title, boolean encrypted) throws IOException {
         if (!name.matches("[a-z0-9][a-z0-9-]{0,63}")) throw new IOException("A library's name is letters, digits and hyphens.");
         Path folder = LibraryPlaces.newFolder(root(), name);
-        if (Files.exists(folder)) throw new IOException("There is a folder at " + folder + " already.");
-        LibraryStore ls = new LibraryStore(LibraryPlaces.library(folder));
-        ls.init();
-        ls.setName(title == null || title.isBlank() ? name : title.strip());
-        return new Made(ls.identity().id(), folder.toString());
+        // the folder is TAKEN by making it, which succeeds for one maker alone: two makes of one name at once never share it (2026-12-09)
+        Files.createDirectories(folder.getParent());
+        try { Files.createDirectory(folder); } catch (FileAlreadyExistsException taken) { throw new IOException("There is a folder at " + folder + " already."); }
+        String keyed = null;
+        try {
+            String t = title == null || title.isBlank() ? name : title.strip();
+            // encrypted from its birth: its id first, its key wrapped into the store, its record into its folder, then its files (stage 3)
+            if (encrypted) { keyed = LibraryStore.newId(); LibraryKeys.make(store, keyed, t, LibraryPlaces.library(folder)); }
+            LibraryStore ls = new LibraryStore(LibraryPlaces.library(folder));
+            if (keyed != null) ls.mint(keyed);
+            ls.init();
+            ls.setName(t);
+            return new Made(ls.identity().id(), folder.toString(), keyed != null);
+        } catch (IOException | RuntimeException e) {
+            try { LibraryPlaces.remove(folder); } catch (IOException also) { e.addSuppressed(also); }   // made above by this call alone
+            if (keyed != null) { try { LibraryKeys.destroy(store, keyed); } catch (IOException also) { e.addSuppressed(also); } }   // and the key made for it, a fresh id's alone
+            throw e;
+        }
     }
 
     /** How long packing waits for the requests a library is answering to end before it is put to sleep; a test shortens it. */
@@ -501,6 +544,10 @@ public final class Node implements LibraryRunner, Scheduler.Libraries {
         if (!homeHere(lib) || !Files.isDirectory(LibraryPlaces.library(lib))) throw new NotHere("The node " + id + " cannot reach the folder of the library " + lib.title() + ".");
         if (!packing.add(lib.id())) throw new Packing(packingSaid());
         try {
+            synchronized (lock(lib.id())) {   // a conversion begins under this lock, and never while it is packed: one begun first is waited for
+                AccountStore.Library now = store.library(lib.id());
+                if (now != null && now.state().equals("converting")) throw new Packing(ServiceEncryption.waitsSaid(store, now));
+            }
             if (LibraryPlaces.copies() != null) {
                 // the copy as the library is now; no other pass until it is read. Asleep, its index comes too, so nothing may start it
                 // meanwhile (ROB 9): under the library's own lock, as when it goes to sleep, a request that wakes it waits for the copy
@@ -606,7 +653,7 @@ public final class Node implements LibraryRunner, Scheduler.Libraries {
 
     /** One round: every lease held on, every library told "still yours" and heard, the idle ones put to sleep, the ones of an older version started again. */
     void tick() {
-        try { store.nodeSeen(id, address, root, Version.string()); } catch (IOException e) { /* said by the leases below */ }
+        try { store.nodeSeen(id, address, root, Version.string()); mastersSaid(); } catch (IOException e) { /* said by the leases below */ }
         measureWhenDue();
         routedLost();
         if (System.currentTimeMillis() - swept > 3_600_000L) {   // what this node set aside on its disk, whose grace is over
@@ -637,11 +684,19 @@ public final class Node implements LibraryRunner, Scheduler.Libraries {
             if (!s.quiet()) continue;
             if (!s.version().equals(Version.string())) { submit("life", libraryId, () -> restart(libraryId, a, s.version())); continue; }
             if (frozen(libraryId)) { submit("life", libraryId, () -> sleep(libraryId, "its keeper's account is suspended or being deleted")); continue; }   // closed to everyone: asleep once quiet
-            if (sleepAfter <= 0 || s.idleMs() < sleepAfter) continue;
+            // a library that should be encrypted or opened is put to sleep for it once nobody has used it for ten minutes, whatever the sleep
+            // setting says, sleep turned off too (stage 4b); it wakes at its next request, in its new form
+            boolean forConversion = s.idleMs() >= ServiceEncryption.IDLE_MS && ServiceEncryption.wanted(store, libraryId);
+            if (!forConversion && (sleepAfter <= 0 || s.idleMs() < sleepAfter)) continue;
             long now = System.currentTimeMillis(), night = nextNight.applyAsLong(libraryId);
             if ((s.dueAt() > 0 && s.dueAt() - now < DUE_SOON_MS) || (night > 0 && night - now < DUE_SOON_MS)) continue;
-            submit("life", libraryId, () -> sleep(libraryId, "nothing asked of it and nothing to do for " + s.idleMs() / 1000 + " s"));
+            submit("life", libraryId, () -> { if (sleep(libraryId, forConversion ? "to be encrypted or opened, nothing asked of it for " + s.idleMs() / 1000 + " s" : "nothing asked of it and nothing to do for " + s.idleMs() / 1000 + " s") && forConversion) convertLooked = 0; });
         }
+        // a library asleep that its setting and its keeper's choice say to encrypt or open again (stage 4b): one at a time on this node, looked
+        // for once a minute (every library of the store is read), at once after a conversion, which may leave another to do
+        long now = System.currentTimeMillis();
+        if (!stopping && now - convertLooked >= CONVERT_LOOK_MS && submit("convert", "", () -> { if (ServiceEncryption.convertOne(store, id, lid -> !awake.containsKey(lid) && !holding.containsKey(lid) && !packing.contains(lid), () -> stopping, this::lock)) convertLooked = 0; }))
+            convertLooked = now;
     }
 
     /**
@@ -683,6 +738,8 @@ public final class Node implements LibraryRunner, Scheduler.Libraries {
         try {
             JsonNode j = call(libraryId, a, Held.STILL_YOURS);
             if (j == null) return null;
+            String asked = j.path("encryption_asked").asText("");   // its keeper's choice, given in the library (stage 4b): written down here
+            if (!asked.isEmpty()) ServiceEncryption.asked(store, libraryId, asked);
             return new State(j.path("version").asText(""), j.path("open").asInt(0), j.path("idle_ms").asLong(0), j.path("jobs_running").asInt(0), j.path("jobs_waiting").asInt(0),
                     j.path("jobs_held").asInt(0), j.path("night").asBoolean(false), j.path("chat_live").asBoolean(false), j.path("due_at").asLong(0), j.path("jobs_ended").asLong(0));
         } catch (IOException e) { return null; }

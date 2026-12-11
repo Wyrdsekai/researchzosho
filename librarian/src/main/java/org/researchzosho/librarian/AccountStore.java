@@ -1,6 +1,7 @@
 package org.researchzosho.librarian;
 
 import org.researchzosho.drive.Gated;
+import org.researchzosho.files.Keys;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -58,8 +59,13 @@ public final class AccountStore implements AutoCloseable {
 
     private final Connection c;
     private final boolean sqlite;
+    /** The SQLite store's file (null for PostgreSQL): its log is cut through a connection of its own (deleteLibraryKey). */
+    private final Path file;
 
-    private AccountStore(Connection c, boolean sqlite) { this.c = c; this.sqlite = sqlite; }
+    private AccountStore(Connection c, boolean sqlite, Path file) { this.c = c; this.sqlite = sqlite; this.file = file; this.finder = LibraryKeys.finder(this); Keys.finder(finder); }
+
+    /** How an encrypted library's key is found in this store while it is open (LibraryKeys): through the master key, by the library's id. */
+    private final Keys.Finder finder;
 
     /**
      * Opens the store and brings its tables up to this version: a file's path (made when it is not there), or a PostgreSQL address
@@ -71,13 +77,13 @@ public final class AccountStore implements AutoCloseable {
             if (w.startsWith("postgresql://") || w.startsWith("postgres://") || w.startsWith("jdbc:postgresql:")) {
                 Connection c = DriverManager.getConnection(jdbc(w));
                 AccountSchema.apply(c);
-                return new AccountStore(c, false);
+                return new AccountStore(c, false, null);
             }
-            Path file = Path.of(w).toAbsolutePath().normalize();
+            Path file = Path.of(w).toAbsolutePath().normalize();   // the service's own store, beside its libraries
             if (file.getParent() != null) Files.createDirectories(file.getParent());
             Connection c = openFile(file);
             try { Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------")); } catch (UnsupportedOperationException | IOException ignored) { }
-            return new AccountStore(c, true);
+            return new AccountStore(c, true, file);
         } catch (SQLException e) { throw new IOException("The account store at " + shown(w) + " could not be opened: " + e.getMessage(), e); }
     }
 
@@ -95,7 +101,8 @@ public final class AccountStore implements AutoCloseable {
             Connection c = null;
             try {
                 c = DriverManager.getConnection("jdbc:sqlite:" + file, p);
-                try (var s = c.createStatement()) { s.execute("PRAGMA journal_mode=WAL"); }
+                // a row deleted is overwritten with zeros where it lay (an encrypted library's wrapped key, at its removal, LibraryKeys)
+                try (var s = c.createStatement()) { s.execute("PRAGMA journal_mode=WAL"); s.execute("PRAGMA secure_delete=ON"); }
                 AccountSchema.apply(c);
                 return c;
             } catch (SQLException e) {
@@ -121,7 +128,7 @@ public final class AccountStore implements AutoCloseable {
 
     public boolean sqlite() { return sqlite; }
 
-    @Override public synchronized void close() { try { c.close(); } catch (SQLException ignored) { } }
+    @Override public synchronized void close() { Keys.noFinder(finder); try { c.close(); } catch (SQLException ignored) { } }
 
     // ---- small things ----
 
@@ -164,7 +171,15 @@ public final class AccountStore implements AutoCloseable {
      * that was verified: the operator typed it, or an identity provider said it was verified. Nobody else's typing is ever an account's
      * mail, since a provider's sign-in finds an account by it.
      */
-    public synchronized Account createAccount(String name, String mail, boolean admin) throws IOException {
+    public synchronized Account createAccount(String name, String mail, boolean admin) throws IOException { return createAccount(name, mail, admin, ""); }
+
+    /**
+     * The same, with a reference of a program's own ({@code ref}, "" for none; OperatorApi): one of a kind on the service, so of two
+     * accounts made at once with the same reference the store keeps one and refuses the other before anything else is made for it.
+     */
+    public synchronized Account createAccount(String name, String mail, boolean admin, String ref) throws IOException {
+        String r = ref == null ? "" : ref;
+        if (accountByRef(r) != null) throw new RefTaken(r);
         String n = name == null ? "" : name.strip().replaceAll("\\s+", " ");
         if (n.isEmpty()) throw new IOException("An account needs the person's name.");
         if (n.length() > 120) throw new IOException("Keep the name under 120 characters.");
@@ -172,8 +187,39 @@ public final class AccountStore implements AutoCloseable {
         String m = mail == null ? "" : mail.strip().toLowerCase(Locale.ROOT);
         if (!m.isEmpty() && accountByMail(m) != null) throw new IOException("An account with the mail address " + m + " is here already.");
         String id = id("a");
-        update("INSERT INTO accounts (id, name, login, mail, password_hash, admin, state, made_at, mail_verified) VALUES (?, ?, ?, ?, '', ?, 'active', ?, ?)", id, n, Accounts.login(n), m, admin, now(), m.isEmpty() ? 0 : 1);
+        try { update("INSERT INTO accounts (id, name, login, mail, password_hash, admin, state, made_at, mail_verified, ref) VALUES (?, ?, ?, ?, '', ?, 'active', ?, ?, ?)", id, n, Accounts.login(n), m, admin, now(), m.isEmpty() ? 0 : 1, r); }
+        catch (IOException e) { if (accountByRef(r) != null) throw new RefTaken(r); throw e; }   // another process of the service made one with this ref a moment ago
         return account(id);
+    }
+
+    /** An account with this reference is there already: made by another request, never by the one that is told this. */
+    public static final class RefTaken extends IOException {
+        public RefTaken(String ref) { super("An account has the ref " + ref + " already."); }
+    }
+
+    /**
+     * An account made a moment ago taken away again, because what it needed could not be made with it (its library): its row, its join
+     * link, and a library row written for it. Nothing else refers to it yet.
+     */
+    public synchronized void discardAccount(String account) throws IOException {
+        update("DELETE FROM invites WHERE account_id = ?", account);
+        update("DELETE FROM libraries WHERE owner_account_id = ?", account);
+        update("DELETE FROM accounts WHERE id = ?", account);
+    }
+
+    /** The reference a program gave an account when it made it (OperatorApi); "" when it has none. */
+    public String accountRef(String account) throws IOException { String r = one("SELECT ref FROM accounts WHERE id = ?", x -> x.getString(1), account); return r == null ? "" : r; }
+
+    /** The account a program made with this reference, while it is not removed; null when none. ({@code ref <> ''} lets the store use its index of refs.) */
+    public Account accountByRef(String ref) throws IOException { return ref == null || ref.isEmpty() ? null : one(ACCOUNT + " WHERE ref = ? AND ref <> '' AND state <> 'removed'", AccountStore::account, ref); }
+
+    /**
+     * The accounts a program of the operator's sees (OperatorApi): those that do not run the service and are not the callers with no
+     * account, in the order they were made, after the one made at {@code madeAt} with the id {@code id}; at most {@code limit}.
+     */
+    public List<Account> accountsAfter(long madeAt, String id, int limit) throws IOException {
+        return query(ACCOUNT + " WHERE state <> 'removed' AND admin = 0 AND id NOT IN (SELECT account_id FROM guest) AND (made_at > ? OR (made_at = ? AND id > ?)) ORDER BY made_at, id LIMIT " + Math.max(1, limit),
+                AccountStore::account, madeAt, madeAt, id == null ? "" : id);
     }
 
     public Account account(String id) throws IOException { return id == null || id.isBlank() ? null : one(ACCOUNT + " WHERE id = ?", AccountStore::account, id); }
@@ -189,7 +235,7 @@ public final class AccountStore implements AutoCloseable {
 
     /** The account closed: it signs in nowhere, its browsers are signed out, its keys and memberships are gone. Its own libraries stay on disk. */
     public synchronized void removeAccount(String account) throws IOException {
-        update("UPDATE accounts SET state = 'removed', login = ?, mail = '' WHERE id = ?", "removed:" + account, account);
+        update("UPDATE accounts SET state = 'removed', login = ?, mail = '', ref = '' WHERE id = ?", "removed:" + account, account);
         update("DELETE FROM sessions WHERE account_id = ?", account);
         update("DELETE FROM api_keys WHERE account_id = ?", account);
         appEndOf(account, null);
@@ -219,7 +265,8 @@ public final class AccountStore implements AutoCloseable {
     public List<Account> dueForRemoval(long now) throws IOException { return query(ACCOUNT + " WHERE state = 'deleting' AND remove_at <= ? ORDER BY remove_at, id", AccountStore::account, now); }
 
     /**
-     * What a removed account leaves behind, and nothing more: its id, the day it was made, its uses, its usage rows and its month's
+     * What a removed account leaves behind, and nothing more: its id, the day it was made, its uses (without the labels of the keys and
+     * apps they were made with), its usage rows and its month's
      * totals (the operator's bills and the plug-in's records refer to them; they hold no name and no address). Its name, sign-in name,
      * mail, password, sessions, keys, own keys, join links, sign-ins through a provider, sign-in tries, caps and places in other
      * libraries go; its audit entries keep their act, day and id, and lose their address and their detail. The libraries it kept are
@@ -231,7 +278,7 @@ public final class AccountStore implements AutoCloseable {
             String key = "svc:" + a.login();
             update("DELETE FROM signin_tries WHERE try_key = ? OR substr(try_key, 1, " + (key.length() + 1) + ") = ?", key, key + "|");
         }
-        update("UPDATE accounts SET state = 'removed', name = ?, login = ?, mail = '', password_hash = '', admin = 0, remove_at = 0 WHERE id = ?", DELETED_NAME, "removed:" + account, account);
+        update("UPDATE accounts SET state = 'removed', name = ?, login = ?, mail = '', password_hash = '', admin = 0, remove_at = 0, ref = '' WHERE id = ?", DELETED_NAME, "removed:" + account, account);   // its ref is free again
         update("DELETE FROM sessions WHERE account_id = ?", account);
         update("DELETE FROM api_keys WHERE account_id = ?", account);
         appEndOf(account, null);
@@ -243,6 +290,7 @@ public final class AccountStore implements AutoCloseable {
         update("DELETE FROM caps WHERE scope = ?", account);
         update("DELETE FROM limit_marks WHERE limit_key = ? OR limit_key = ?", "signup|acct|" + account, "changes|acct|" + account);   // the counts that held its limits (stage 4, step 2)
         update("UPDATE audit SET address = '', detail = '' WHERE subject = ? OR actor = ?", account, account);
+        update("UPDATE uses SET by_label = '' WHERE account_id = ?", account);   // the labels of its keys and apps its uses were made with (2026-12-09)
         // its libraries, removed with it, keep their ids for what was counted under them, and nothing of its name (BILL 7)
         // and the ones it let go, released or was moving: every library it owned that is not in service (round F, the second review)
         update("UPDATE libraries SET name = 'removed-' || id, title = '', folder = '' WHERE owner_account_id = ? AND state <> 'active'", account);
@@ -423,6 +471,54 @@ public final class AccountStore implements AutoCloseable {
 
     public List<Key> keys(String account) throws IOException { return query(KEY + " WHERE account_id = ? ORDER BY made_at DESC, id", AccountStore::key, account); }
 
+    // ---- the operator's keys (2026-12-09): a program's, to make and run accounts (OperatorApi); none opens a library ----
+
+    /** An operator key as it is kept: its id, the first letters of its secret, its label, when it was made and the day it was last used. */
+    public record OperatorKey(String id, String prefix, String label, long madeAt, String usedDay) { }
+    /** An operator key as made: the record kept, and the secret shown once. */
+    public record OperatorMinted(OperatorKey key, String secret) { }
+
+    private static final String OPERATOR_KEY = "SELECT id, prefix, label, made_at, used_day FROM operator_keys";
+    private static OperatorKey operatorKey(ResultSet r) throws SQLException { return new OperatorKey(r.getString(1), r.getString(2), r.getString(3), r.getLong(4), r.getString(5)); }
+
+    /** What the audit log already calls someone else; an operator key is never labelled so. */
+    static final List<String> NOT_A_LABEL = List.of("the command line", "the service");
+
+    /**
+     * A new operator key, labelled with what it is for: the secret shown once, its hash kept. The label is one of a kind, since the audit
+     * log names whoever used the key by it.
+     */
+    public synchronized OperatorMinted mintOperatorKey(String label) throws IOException {
+        String l = label == null ? "" : label.strip().replaceAll("\\s+", " ");
+        if (l.isEmpty()) throw new IOException("Say what the key is for: it names the program in the audit log.");
+        if (l.length() > 80) throw new IOException("Keep the label under 80 characters.");
+        if (NOT_A_LABEL.contains(l.toLowerCase(Locale.ROOT))) throw new IOException("The audit log calls something else \"" + l + "\"; choose another label.");
+        if (one(OPERATOR_KEY + " WHERE label = ?", AccountStore::operatorKey, l) != null) throw new IOException("An operator key is labelled \"" + l + "\" already; choose another label, so the audit log tells the two apart.");
+        String secret = OperatorApi.PREFIX + secret(32), id = "O-" + id("").substring(0, 8);
+        update("INSERT INTO operator_keys (id, hash, prefix, label, made_at, used_day) VALUES (?, ?, ?, ?, ?, '')", id, Patrons.sha256(secret), secret.substring(0, OperatorApi.PREFIX.length() + 8), l, now());
+        return new OperatorMinted(one(OPERATOR_KEY + " WHERE id = ?", AccountStore::operatorKey, id), secret);
+    }
+
+    /** The operator key a bearer token is, or null; the day it was last used is written once a day. */
+    public OperatorKey resolveOperatorKey(String secret) throws IOException {
+        if (secret == null || !secret.startsWith(OperatorApi.PREFIX)) return null;
+        OperatorKey k = one(OPERATOR_KEY + " WHERE hash = ?", AccountStore::operatorKey, Patrons.sha256(secret.strip()));
+        String today = LocalDate.now().toString();
+        if (k != null && !today.equals(k.usedDay())) update("UPDATE operator_keys SET used_day = ? WHERE id = ?", today, k.id());
+        return k;
+    }
+
+    public List<OperatorKey> operatorKeys() throws IOException { return query(OPERATOR_KEY + " ORDER BY made_at, id", AccountStore::operatorKey); }
+
+    /** An operator key revoked, by its id or the first letters of its secret: the key it was; null when there is no such key. */
+    public synchronized OperatorKey revokeOperatorKey(String idOrPrefix) throws IOException {
+        String want = idOrPrefix == null ? "" : idOrPrefix.strip();
+        for (OperatorKey k : operatorKeys()) {
+            if (k.id().equals(want) || k.prefix().equals(want) || (want.startsWith(OperatorApi.PREFIX) && want.startsWith(k.prefix()))) return update("DELETE FROM operator_keys WHERE id = ?", k.id()) > 0 ? k : null;
+        }
+        return null;
+    }
+
     /** Revokes a key of this account by its id or its prefix; false when the account has no such key. */
     /**
      * Whether a statement (by its hash) is used here for the first time; it is written down until {@code until}, after which it has run out
@@ -478,11 +574,14 @@ public final class AccountStore implements AutoCloseable {
     }
 
     public Library library(String id) throws IOException { return id == null || id.isBlank() ? null : one(LIBRARY + " WHERE id = ?", AccountStore::library, id); }
+
+    /** When a library was taken out of service (removed or let go); 0 while it is in service, or when there is no such library. */
+    public long libraryRemovedAt(String id) throws IOException { Long t = one("SELECT removed_at FROM libraries WHERE id = ?", r -> r.getLong(1), id); return t == null ? 0L : t; }
     public Library libraryByName(String name) throws IOException { return name == null || name.isBlank() ? null : one(LIBRARY + " WHERE name = ?", AccountStore::library, name.strip().toLowerCase(Locale.ROOT)); }
     public List<Library> libraries() throws IOException { return query(LIBRARY + " ORDER BY made_at, id", AccountStore::library); }
     /** Every library the account owns, in any state: active, let go, released, moving, removed. */
     public List<Library> librariesOwnedBy(String account) throws IOException { return query(LIBRARY + " WHERE owner_account_id = ? ORDER BY made_at, id", AccountStore::library, account); }
-    public List<Library> librariesKeptBy(String account) throws IOException { return query(LIBRARY + " WHERE owner_account_id = ? AND state = 'active' ORDER BY made_at, id", AccountStore::library, account); }
+    public List<Library> librariesKeptBy(String account) throws IOException { return query(LIBRARY + " WHERE owner_account_id = ? AND state IN ('active', 'converting') ORDER BY made_at, id", AccountStore::library, account); }
     public void libraryAddress(String id, String address) throws IOException { update("UPDATE libraries SET address = ? WHERE id = ?", address, id); }
 
     // ---- placement (0.8.0): who holds a library, and until when ----
@@ -539,6 +638,11 @@ public final class AccountStore implements AutoCloseable {
     /** A library's state: {@code active} (served), {@code moving} (out of service while its folder is moved or brought back), {@code removed}, {@code released}. */
     public void libraryState(String id, String state) throws IOException {
         update("UPDATE libraries SET state = ?, removed_at = ? WHERE id = ?", state, state.equals("removed") || state.equals("released") ? now() : 0L, id);
+    }
+
+    /** The same, but never over a conversion under way: false when the library is being encrypted or opened (that finishes first, stage 4b). */
+    public boolean libraryStateUnlessConverting(String id, String state) throws IOException {
+        return update("UPDATE libraries SET state = ?, removed_at = ? WHERE id = ? AND state <> 'converting'", state, state.equals("removed") || state.equals("released") ? now() : 0L, id) == 1;
     }
 
     /** The folder a library is kept in, after a move. */
@@ -660,16 +764,324 @@ public final class AccountStore implements AutoCloseable {
         catch (IOException another) { return false; }   // two took it together and the other one's row is in
     }
 
+    /** A duty let go by its holder at once, so another may take it now; a duty another holds is left as it is. */
+    public synchronized void dutyGone(String name, String holder) throws IOException { update("DELETE FROM duties WHERE name = ? AND holder = ?", name, holder); }
+
+    /** A library row written a moment ago taken away again, because what had to follow it could not be written (AccountService.newLibrary). */
+    public synchronized void discardLibrary(String id) throws IOException { update("DELETE FROM libraries WHERE id = ?", id); }
+
+    // ---- encrypted libraries' keys (stage 3): wrapped under the service's master key, which is not in the store (LibraryKeys) ----
+
+    /**
+     * An encrypted library's key as the store keeps it: wrapped (the 108 bytes of MasterKey's record), never the key. Not a record: it is
+     * never shown, and nothing names its bytes but {@link #wrapped}.
+     */
+    public static final class WrappedKey {
+        private final String library, master; private final byte[] wrapped; private final long madeAt;
+        WrappedKey(String library, byte[] wrapped, String master, long madeAt) { this.library = library; this.wrapped = wrapped; this.master = master; this.madeAt = madeAt; }
+        public String library() { return library; }
+        public byte[] wrapped() { return wrapped.clone(); }
+        public String master() { return master; }
+        public long madeAt() { return madeAt; }
+        @Override public String toString() { return "the wrapped key of " + library + " (master key " + master + ")"; }
+    }
+
+    private static WrappedKey wrappedKey(ResultSet r) throws SQLException {
+        byte[] w;
+        try { w = Base64.getDecoder().decode(r.getString(2)); } catch (IllegalArgumentException notOne) { w = new byte[0]; }
+        return new WrappedKey(r.getString(1), w, r.getString(3), r.getLong(4));
+    }
+
+    /** The library's wrapped key; null when the library is not encrypted (it never was, or it was opened again: {@link #libraryKeyKept}). */
+    public WrappedKey libraryKey(String library) throws IOException {
+        return library == null || library.isBlank() ? null : one("SELECT library_id, wrapped, master_id, made_at FROM library_keys WHERE library_id = ? AND opened_at = 0", AccountStore::wrappedKey, library);
+    }
+
+    /**
+     * The library's wrapped key, also when the library was opened again in place (stage 4b): kept for the copies and backups made while it
+     * was encrypted, and used again when it is encrypted again. Null when it never had one.
+     */
+    public WrappedKey libraryKeyKept(String library) throws IOException {
+        return library == null || library.isBlank() ? null : one("SELECT library_id, wrapped, master_id, made_at FROM library_keys WHERE library_id = ?", AccountStore::wrappedKey, library);
+    }
+
+    /** The library's key marked as that of a library opened again ({@code at} > 0), or of one encrypted again (0). */
+    public void libraryKeyOpened(String library, long at) throws IOException { update("UPDATE library_keys SET opened_at = ? WHERE library_id = ?", at, library); }
+
+    // ---- a library encrypted or opened again in place (step 23, stage 4b) ----
+
+    /** The keeper's own choice for a library's encryption: "" (none), "on" or "off". */
+    public String encryptionChoice(String library) throws IOException { String v = one("SELECT encryption_choice FROM libraries WHERE id = ?", r -> r.getString(1), library); return v == null ? "" : v; }
+    public void encryptionChoice(String library, String choice) throws IOException { update("UPDATE libraries SET encryption_choice = ? WHERE id = ?", choice == null ? "" : choice, library); }
+
+    /** A conversion under way: which way ("encrypt", "open"), on which node, how far it has come, since when, and why it stopped ("" when it did not). */
+    public record Conversion(String library, String direction, String node, long filesDone, long files, long bytesDone, long bytes, long beganAt, long updatedAt, String stopped) { }
+
+    private static final String CONVERSION = "SELECT library_id, direction, node, files_done, files, bytes_done, bytes, began_at, updated_at, stopped FROM conversions";
+    private static Conversion conversion(ResultSet r) throws SQLException { return new Conversion(r.getString(1), r.getString(2), r.getString(3), r.getLong(4), r.getLong(5), r.getLong(6), r.getLong(7), r.getLong(8), r.getLong(9), r.getString(10)); }
+
+    public Conversion conversion(String library) throws IOException { return one(CONVERSION + " WHERE library_id = ?", AccountStore::conversion, library); }
+    public List<Conversion> conversions() throws IOException { return query(CONVERSION + " ORDER BY began_at, library_id", AccountStore::conversion); }
+
+    /**
+     * A conversion begun by {@code node}: the library taken out of service as {@code converting} (start, renew and take refuse it), only
+     * when it is active and asleep (nobody holds its lease), or already converting on this node (a conversion that stopped, gone on with);
+     * its row written. False when the library is awake, held, or not there.
+     */
+    public synchronized boolean conversionBegin(String library, String direction, String node) throws IOException {
+        long now = clock();
+        return inTransaction(() -> {
+            int n = update("UPDATE libraries SET state = 'converting' WHERE id = ? AND (state = 'active' AND lease_until < ? OR state = 'converting')", library, now);
+            if (n != 1) return false;
+            Conversion c = conversion(library);
+            if (c == null) update("INSERT INTO conversions (library_id, direction, node, files_done, files, bytes_done, bytes, began_at, updated_at, stopped) VALUES (?, ?, ?, 0, 0, 0, 0, ?, ?, '')", library, direction, node, now(), now());
+            else update("UPDATE conversions SET direction = ?, node = ?, stopped = '', updated_at = ? WHERE library_id = ?", direction, node, now(), library);
+            return true;
+        });
+    }
+
+    /** How far a conversion has come. */
+    public void conversionProgress(String library, long filesDone, long files, long bytesDone, long bytes) throws IOException {
+        update("UPDATE conversions SET files_done = ?, files = ?, bytes_done = ?, bytes = ?, updated_at = ? WHERE library_id = ?", filesDone, files, bytesDone, bytes, now(), library);
+    }
+
+    /** A conversion that stopped before it changed anything ({@code why}, a sentence): the library served again as it was, the row kept to say why. */
+    public void conversionStopped(String library, String why) throws IOException {
+        inTransaction(() -> {
+            update("UPDATE conversions SET stopped = ?, updated_at = ? WHERE library_id = ?", why, now(), library);
+            update("UPDATE libraries SET state = 'active' WHERE id = ? AND state = 'converting'", library);
+            return null;
+        });
+    }
+
+    /** A conversion finished: the library served again, its row gone. */
+    public void conversionEnd(String library) throws IOException {
+        inTransaction(() -> {
+            update("DELETE FROM conversions WHERE library_id = ?", library);
+            update("UPDATE libraries SET state = 'active' WHERE id = ? AND state = 'converting'", library);
+            return null;
+        });
+    }
+
+    /**
+     * A conversion that stopped before it began, its row forgotten (the keeper or the operator changed something: the next look tries again).
+     * Not one that began: its library is out of service as converting, and its row is what goes on with it.
+     */
+    public void conversionForget(String library) throws IOException {
+        update("DELETE FROM conversions WHERE library_id = ? AND stopped <> '' AND library_id NOT IN (SELECT id FROM libraries WHERE state = 'converting')", library);
+    }
+
+    /**
+     * A conversion that began and stopped ({@code why}, a sentence that names entries by their paths on the disk only): the library stays out
+     * of service as converting and its node goes on with it at its next look; the row says why until then.
+     */
+    public void conversionHeldUp(String library, String why) throws IOException { update("UPDATE conversions SET stopped = ?, updated_at = ? WHERE library_id = ?", why, now(), library); }
+
+    /** Every wrapped key, for a new master key's wrapping of them all. */
+    public List<WrappedKey> libraryKeys() throws IOException { return query("SELECT library_id, wrapped, master_id, made_at FROM library_keys ORDER BY library_id", AccountStore::wrappedKey); }
+
+    /**
+     * A library's wrapped key written down, when it has none: true. False when it has one already (another process made it a moment ago),
+     * which is then the library's key, never replaced by this one.
+     */
+    public synchronized boolean addLibraryKey(String library, byte[] wrapped, String master) throws IOException {
+        if (libraryKey(library) != null) return false;
+        try {
+            return inTransaction(() -> {
+                // written only under the master key SEEN as the service's current one in this transaction, which nothing changes before its
+                // commit: SQLite takes the store's write lock at the transaction's start; on PostgreSQL the table's SHARE lock waits for a
+                // switch in progress (its UPDATE holds ROW EXCLUSIVE until it commits) and holds off the next until this commits, and the
+                // SELECT after it reads the roles as they are then. No current key seen: refused, the maker writes the first one and asks again
+                masterLock("SHARE");
+                String current = one("SELECT master_id FROM master_keys WHERE role = 'current'", r -> r.getString(1));
+                if (current == null || !current.equals(master)) throw new MasterNotCurrent(current);
+                if (libraryKey(library) != null) return false;
+                update("INSERT INTO library_keys (library_id, wrapped, master_id, made_at) VALUES (?, ?, ?, ?)", library, Base64.getEncoder().encodeToString(wrapped), master, now());
+                return true;
+            });
+        }
+        catch (MasterNotCurrent another) { throw another; }
+        catch (IOException e) { if (libraryKey(library) != null) return false; throw e; }
+    }
+
+    /** A key wrapped under a master key that is not the service's current one (a rotation switched meanwhile): wrapped again under {@link #current}. */
+    public static final class MasterNotCurrent extends IOException {
+        public final String current;
+        MasterNotCurrent(String current) { super(current == null ? "The service has no current master key written down yet." : "The service's master key is " + current + " now."); this.current = current; }
+    }
+
+    /**
+     * On PostgreSQL, the table of master keys locked for the rest of this transaction in {@code mode}: SHARE for a key's writing (many at
+     * once), SHARE ROW EXCLUSIVE for a change of the master keys' roles (one at a time, and none while a key is being written). SQLite: one
+     * writer at a time already.
+     */
+    private void masterLock(String mode) throws IOException { if (!sqlite) update("LOCK TABLE master_keys IN " + mode + " MODE"); }
+
+    // ---- the service's master keys by their ids (step 22): which one new keys are wrapped under, and the one a rotation brings in ----
+
+    /** A master key the service knows, by its id: {@code current} (new keys are wrapped under it), {@code next} (a rotation brings it in), {@code old}. */
+    public record MasterRow(String id, String role, long at) { }
+
+    public List<MasterRow> masterKeys() throws IOException { return query("SELECT master_id, role, at FROM master_keys ORDER BY at, master_id", r -> new MasterRow(r.getString(1), r.getString(2), r.getLong(3))); }
+
+    /** The id of the master key with this role; null when there is none. */
+    public String master(String role) throws IOException { return one("SELECT master_id FROM master_keys WHERE role = ? ORDER BY at LIMIT 1", r -> r.getString(1), role); }
+
+    /** {@code id} written down as the current master key when the service has none yet. The current one's id, this one or the one before it. */
+    public synchronized String masterFirst(String id) throws IOException {
+        return inTransaction(() -> {
+            masterLock("SHARE ROW EXCLUSIVE");
+            String now = one("SELECT master_id FROM master_keys WHERE role = 'current'", r -> r.getString(1));
+            if (now != null) return now;
+            update("INSERT INTO master_keys (master_id, role, at) VALUES (?, 'current', ?)", id, now());
+            return id;
+        });
+    }
+
+    /**
+     * {@code id} written down as the service's current master key in place of one no library's key is kept under (made again when its file
+     * was lost before it kept anything); refused when a library's key is kept under the one there.
+     */
+    public synchronized void masterNew(String id) throws IOException {
+        inTransaction(() -> {
+            masterLock("SHARE ROW EXCLUSIVE");
+            if (one("SELECT COUNT(*) FROM library_keys", x -> x.getInt(1)) > 0) throw new IOException("Libraries' keys are kept under the service's master key.");
+            for (MasterRow r : masterKeys()) {
+                Integer under = one("SELECT COUNT(*) FROM library_keys WHERE master_id = ?", x -> x.getInt(1), r.id());
+                if (under != null && under > 0) throw new IOException("Libraries' keys are kept under the master key " + r.id() + ".");
+            }
+            update("DELETE FROM master_keys");
+            update("INSERT INTO master_keys (master_id, role, at) VALUES (?, 'current', ?)", id, now());
+            return null;
+        });
+    }
+
+    /** {@code id} written down as the master key a rotation brings in, when there is none. The next one's id, this one or the one before it. */
+    public synchronized String masterNext(String id) throws IOException {
+        return inTransaction(() -> {
+            masterLock("SHARE ROW EXCLUSIVE");
+            String now = one("SELECT master_id FROM master_keys WHERE role = 'next'", r -> r.getString(1));
+            if (now != null) return now;
+            update("INSERT INTO master_keys (master_id, role, at) VALUES (?, 'next', ?)", id, now());
+            return id;
+        });
+    }
+
+    /** A rotation's switch, in one transaction: {@code from} old and {@code to} current. Whether it was made here (false: done before). */
+    public synchronized boolean masterSwitch(String from, String to) throws IOException {
+        return inTransaction(() -> {
+            masterLock("SHARE ROW EXCLUSIVE");   // waits for every key being written, and holds off the next until the switch commits
+            if (update("UPDATE master_keys SET role = 'old', at = ? WHERE master_id = ? AND role = 'current'", now(), from) != 1) return false;
+            if (update("UPDATE master_keys SET role = 'current', at = ? WHERE master_id = ? AND role = 'next'", now(), to) != 1) throw new IOException("The master key " + to + " is not the one the rotation brings in.");
+            return true;
+        });
+    }
+
+    /** An old master key no library's key is kept under any more, forgotten (the store names it nowhere). Whether it was. */
+    public synchronized boolean masterGone(String id) throws IOException {
+        return inTransaction(() -> {
+            masterLock("SHARE ROW EXCLUSIVE");   // no key is written meanwhile: the count is the truth at the commit
+            Integer under = one("SELECT COUNT(*) FROM library_keys WHERE master_id = ?", r -> r.getInt(1), id);
+            if (under != null && under > 0) return false;
+            return update("DELETE FROM master_keys WHERE master_id = ? AND role = 'old'", id) == 1;
+        });
+    }
+
+    /**
+     * A rotation's next master key whose file was lost before its switch, replaced by {@code id}: only while it is {@code next} and no
+     * library's key is kept under it. Whether it was.
+     */
+    public synchronized boolean masterNextAgain(String lost, String id) throws IOException {
+        return inTransaction(() -> {
+            masterLock("SHARE ROW EXCLUSIVE");
+            Integer under = one("SELECT COUNT(*) FROM library_keys WHERE master_id = ?", r -> r.getInt(1), lost);
+            if (under != null && under > 0) return false;
+            if (update("DELETE FROM master_keys WHERE master_id = ? AND role = 'next'", lost) != 1) return false;
+            update("INSERT INTO master_keys (master_id, role, at) VALUES (?, 'next', ?)", id, now());
+            return true;
+        });
+    }
+
+    /** The libraries whose keys the store keeps, by id. */
+    public List<String> keysByLibrary() throws IOException { return query("SELECT library_id FROM library_keys ORDER BY library_id", r -> r.getString(1)); }
+
+    /** How many libraries' keys are kept under each master key, by its id. */
+    public Map<String, Integer> keysByMaster() throws IOException {
+        Map<String, Integer> out = new TreeMap<>();
+        for (String[] r : query("SELECT master_id, COUNT(*) FROM library_keys GROUP BY master_id", r -> new String[]{r.getString(1), String.valueOf(r.getInt(2))})) out.put(r[0], Integer.parseInt(r[1]));
+        return out;
+    }
+
+    /** The master keys a node reads on its machine (their ids, comma-separated), as it said with its last heartbeat. */
+    public void nodeMasters(String id, String ids) throws IOException { update("UPDATE nodes SET master_ids = ? WHERE id = ? AND master_ids <> ?", ids, id, ids); }
+
+    /** Every node's master keys as it last said them, by the node's id. */
+    public Map<String, String> nodeMasters() throws IOException {
+        Map<String, String> out = new TreeMap<>();
+        for (String[] r : query("SELECT id, master_ids FROM nodes", r -> new String[]{r.getString(1), r.getString(2)})) out.put(r[0], r[1]);
+        return out;
+    }
+
+    /** The library's key wrapped again under another master key: only where it is still wrapped under {@code fromMaster}. Whether it was. */
+    public synchronized boolean rewrapLibraryKey(String library, String fromMaster, byte[] wrapped, String toMaster) throws IOException {
+        return update("UPDATE library_keys SET wrapped = ?, master_id = ? WHERE library_id = ? AND master_id = ?", Base64.getEncoder().encodeToString(wrapped), toMaster, library, fromMaster) == 1;
+    }
+
+    /** What a key's deletion did: there was none; it was deleted; it was deleted and the store's log still holds its old bytes (owed). */
+    public enum KeyDeleted { NONE, DONE, OWED }
+
+    /**
+     * The library's key deleted: what leaves its folder, its copies and every backup of them unreadable, as far as this store goes. In SQLite
+     * the row's bytes are overwritten where it lay ({@code secure_delete}) and the write-ahead log is emptied into the store and cut to
+     * nothing. That cut waits for every other reader of the store to let go of what it reads; when another program (an operator's sqlite3,
+     * a backup) holds a read for longer than {@link #CUT_WAIT_MS}, the log keeps the key's old bytes, the deletion is written down as OWED,
+     * and the next sweep cuts the log ({@link #cutOwed}). The file system may still hold old blocks. In PostgreSQL the row stays a dead row
+     * until VACUUM, and in the write-ahead log and whatever archives and copies of the store are kept, out of the program's reach.
+     */
+    public synchronized KeyDeleted deleteLibraryKey(String library) throws IOException {
+        if (update("DELETE FROM library_keys WHERE library_id = ?", library) != 1) return KeyDeleted.NONE;
+        if (!sqlite || cut()) return KeyDeleted.DONE;
+        update("INSERT INTO library_keys_owed (library_id, at) VALUES (?, ?) ON CONFLICT (library_id) DO NOTHING", library, now());
+        return KeyDeleted.OWED;
+    }
+
+    /** The libraries whose key's deletion still owes the cut of the store's log. */
+    public List<String> keysOwed() throws IOException { return query("SELECT library_id FROM library_keys_owed ORDER BY library_id", r -> r.getString(1)); }
+
+    /** The cut owed by earlier deletions made now, when no other reader holds the log: the libraries still owed (none when it was made). */
+    public synchronized List<String> cutOwed() throws IOException {
+        List<String> owed = keysOwed();
+        if (owed.isEmpty()) return owed;
+        if (sqlite && !cut()) return owed;
+        update("DELETE FROM library_keys_owed");
+        return List.of();
+    }
+
+    /** How long the cut of the log waits for another reader of the store before it is owed. */
+    static final long CUT_WAIT_MS = 2_000;
+
+    /**
+     * The SQLite store's write-ahead log emptied into the store and cut to nothing: whether it was (false: another program holds a read of
+     * it). Through a connection of its own, which waits {@link #CUT_WAIT_MS} at most, so the store's own connection keeps its longer wait.
+     */
+    private boolean cut() throws IOException {
+        Properties p = new Properties();
+        p.setProperty("busy_timeout", String.valueOf(CUT_WAIT_MS));
+        try (Connection k = DriverManager.getConnection("jdbc:sqlite:" + file, p); var st = k.createStatement(); ResultSet r = st.executeQuery("PRAGMA wal_checkpoint(TRUNCATE)")) {
+            return r.next() && r.getInt(1) == 0;   // its first column: 1 when another reader kept it from finishing
+        } catch (SQLException e) { throw new IOException("The account store could not be written: " + e.getMessage(), e); }
+    }
+
     /** The libraries an account can open: the ones it keeps, then the ones it is a member of. */
     public List<Library> librariesOf(String account) throws IOException {
         List<Library> out = new ArrayList<>(librariesKeptBy(account));
-        out.addAll(query(LIBRARY + " WHERE state = 'active' AND id IN (SELECT library_id FROM members WHERE account_id = ?) ORDER BY made_at, id", AccountStore::library, account));
+        out.addAll(query(LIBRARY + " WHERE state IN ('active', 'converting') AND id IN (SELECT library_id FROM members WHERE account_id = ?) ORDER BY made_at, id", AccountStore::library, account));
         return out;
     }
 
     /** What an account may do in a library: keeper, write, read, or null when it may not open it. */
     public String level(Library lib, String account) throws IOException {
-        if (lib == null || !lib.active() || account == null) return null;
+        if (lib == null || !lib.active() && !lib.state().equals("converting") || account == null) return null;   // being converted: still its keeper's and its members', and every request for it waits (AccountService)
         if (lib.owner().equals(account)) return Statement.KEEPER;
         return one("SELECT level FROM members WHERE library_id = ? AND account_id = ?", r -> r.getString(1), lib.id(), account);
     }
@@ -907,11 +1319,57 @@ public final class AccountStore implements AutoCloseable {
     }
 
     /** A use written down as it was answered: {@code open} (it may spend), or {@code refused} with the sentence the person was told. */
-    public void addUse(Use u) throws IOException {
-        update("INSERT INTO uses (id, account_id, library_id, kind, entry, payer, job, estimate_micros, estimate_minutes, ceiling_micros, ceiling_minutes, state, said, opened_at, closed_at, actual_micros) "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)", u.id(), u.account(), u.library(), u.kind(), u.entry(), u.payer(), u.job(), u.estimateMicros(), u.estimateMinutes(),
-                u.ceilingMicros(), u.ceilingMinutes(), u.state(), u.said(), u.openedAt());
+    public void addUse(Use u) throws IOException { addUse(u, null); }
+
+    /**
+     * Who made a use, as the service's statement for the request said it (2026-12-09): how the caller came ({@code via}: session, key,
+     * key-read, app, app-read, service, free) and, for a key or an app, its id and its label at that moment. "" for each when not said.
+     */
+    public record UseBy(String via, String id, String label) {
+        public UseBy { via = via == null ? "" : via; id = id == null ? "" : id; label = label == null ? "" : label; }
+        static final UseBy NONE = new UseBy("", "", "");
     }
+
+    /** The same, with who made it ({@code by}; null: not said). */
+    public void addUse(Use u, UseBy by) throws IOException {
+        UseBy b = by == null ? UseBy.NONE : by;
+        update("INSERT INTO uses (id, account_id, library_id, kind, entry, payer, job, estimate_micros, estimate_minutes, ceiling_micros, ceiling_minutes, state, said, opened_at, closed_at, actual_micros, via, by_id, by_label) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)", u.id(), u.account(), u.library(), u.kind(), u.entry(), u.payer(), u.job(), u.estimateMicros(), u.estimateMinutes(),
+                u.ceilingMicros(), u.ceilingMinutes(), u.state(), u.said(), u.openedAt(), b.via(), b.id(), b.label());
+    }
+
+    /** A use with who made it, as the uses are read back (AccountUses). */
+    public record SeenUse(Use use, UseBy by) { }
+
+    /** Who made a use, as it was written down; {@link UseBy#NONE} for a use there is not. */
+    public UseBy useBy(String id) throws IOException {
+        UseBy b = one("SELECT via, by_id, by_label FROM uses WHERE id = ?", r -> new UseBy(r.getString(1), r.getString(2), r.getString(3)), id);
+        return b == null ? UseBy.NONE : b;
+    }
+
+    /**
+     * The uses a person sees (2026-12-09): every use of a library {@code account} keeps, whoever made it, and every use charged to
+     * {@code account} in a library it does not keep; begun at or after {@code since}, and before the place {@code (beforeAt, beforeId)}
+     * (a cursor; {@code beforeAt} Long.MAX_VALUE for the first page), the newest first, at most {@code limit}. Two reads, each by its own
+     * index (the account's uses, the kept libraries' uses), made one: a use in both is one row.
+     */
+    public List<SeenUse> usesSeen(String account, long since, long beforeAt, String beforeId, int limit) throws IOException {
+        String row = USE.replace(" FROM uses", ", via, by_id, by_label FROM uses"), page = " AND opened_at >= ? AND (opened_at < ? OR (opened_at = ? AND id < ?))";
+        String before = beforeId == null ? "" : beforeId;
+        return query(row + " WHERE account_id = ?" + page
+                        + " UNION " + row + " WHERE library_id IN (SELECT id FROM libraries WHERE owner_account_id = ?)" + page
+                        + " ORDER BY 14 DESC, 1 DESC LIMIT " + Math.max(1, limit),
+                r -> new SeenUse(use(r), new UseBy(r.getString(17), r.getString(18), r.getString(19))),
+                account, since, beforeAt, beforeAt, before, account, since, beforeAt, beforeAt, before);
+    }
+
+    /**
+     * The uses begun before {@code before} and ended before {@code endedBefore} removed (a refused one never ran: it ended at 0), as the
+     * audit log's oldest are; how many. A use that ended after it is kept, so what is counted under it late is still told (the review of
+     * 2026-12-09, L1). What was counted under them stays.
+     */
+    public int usesPrune(long before, long endedBefore) throws IOException { return update("DELETE FROM uses WHERE state <> 'open' AND opened_at < ? AND closed_at < ?", before, endedBefore); }
+
 
     public Use use(String id) throws IOException { return id == null || id.isBlank() ? null : one(USE + " WHERE id = ?", AccountStore::use, id); }
 
@@ -954,7 +1412,7 @@ public final class AccountStore implements AutoCloseable {
 
     /** The uses closed since {@code since} under which more was counted after they closed (a call that began before): what they came to has changed. */
     public List<Use> lateUses(long since) throws IOException {
-        return query(USE + " WHERE state IN ('done', 'stopped', 'failed') AND closed_at >= ? AND actual_micros <> (SELECT COALESCE(SUM(micros), 0) FROM usage WHERE usage.use_id = uses.id) ORDER BY closed_at, id",
+        return query(USE + " WHERE state IN ('done', 'stopped', 'capped', 'failed') AND closed_at >= ? AND actual_micros <> (SELECT COALESCE(SUM(micros), 0) FROM usage WHERE usage.use_id = uses.id) ORDER BY closed_at, id",
                 AccountStore::use, since);
     }
 
@@ -1258,14 +1716,25 @@ public final class AccountStore implements AutoCloseable {
 
     // ---- the spending plug-in's outbox (stage 3, step 4): what was spent, in the order it was written, until the plug-in has taken it ----
 
-    /** One entry of the outbox: its place in the order, its id (the use's), what is told, and how its sending has gone. */
-    public record Outgoing(long seq, String id, String body, long madeAt, int tries, long nextAt, String last) { }
+    /**
+     * One entry of the outbox: its place in the order, its id (the use's), what is told, how its sending has gone, and its line ({@code dest}:
+     * "" the spending plug-in's, {@link UseNotices#DEST} the use notices'), each line sent in its own order (2026-12-09).
+     */
+    public record Outgoing(long seq, String id, String body, long madeAt, int tries, long nextAt, String last, String dest) {
+        public Outgoing(long seq, String id, String body, long madeAt, int tries, long nextAt, String last) { this(seq, id, body, madeAt, tries, nextAt, last, ""); }
+    }
+
+    private static final String OUTGOING = "SELECT seq, id, body, made_at, tries, next_at, last, dest FROM outbox";
+    private static Outgoing outgoing(ResultSet r) throws SQLException { return new Outgoing(r.getLong(1), r.getString(2), r.getString(3), r.getLong(4), r.getInt(5), r.getLong(6), r.getString(7), r.getString(8)); }
 
     /** The highest number this process gave an outbox entry: never given again, though the entry was taken and the table is empty. */
     private static final AtomicLong OUTBOX_ISSUED = new AtomicLong();
 
-    /** An entry written at the end of the outbox. */
-    public synchronized void outboxAdd(String id, String body) throws IOException {
+    /** An entry written at the end of the spending plug-in's line of the outbox. */
+    public void outboxAdd(String id, String body) throws IOException { outboxAdd("", id, body); }
+
+    /** An entry written at the end of the outbox, in the line {@code dest}. Every line's entries take their numbers from one order. */
+    public synchronized void outboxAdd(String dest, String id, String body) throws IOException {
         boolean within;
         try { within = !c.getAutoCommit(); } catch (SQLException e) { within = false; }
         for (int attempt = 0; ; attempt++) {
@@ -1274,19 +1743,22 @@ public final class AccountStore implements AutoCloseable {
             // millionths goes up whatever was taken, and the last number plus one keeps the order within a millisecond
             long seq = Math.max(Math.max((last == null ? 0 : last) + 1, System.currentTimeMillis() * 1000), OUTBOX_ISSUED.get() + 1);
             OUTBOX_ISSUED.accumulateAndGet(seq, Math::max);
-            try { update("INSERT INTO outbox (seq, id, body, made_at, tries, next_at, last) VALUES (?, ?, ?, ?, 0, 0, '')", seq, id, body, now()); return; }
+            try { update("INSERT INTO outbox (seq, id, body, made_at, tries, next_at, last, dest) VALUES (?, ?, ?, ?, 0, 0, '', ?)", seq, id, body, now(), dest == null ? "" : dest); return; }
             catch (IOException taken) { if (within || attempt >= 5) throw taken; }   // another process of the service wrote the same place a moment ago (in a transaction: the whole is tried again)
         }
     }
 
-    /** The first entry of the outbox not set aside; null when there is none. */
-    public Outgoing outboxHead() throws IOException {
-        return one("SELECT seq, id, body, made_at, tries, next_at, last FROM outbox WHERE parked = 0 ORDER BY seq LIMIT 1", r -> new Outgoing(r.getLong(1), r.getString(2), r.getString(3), r.getLong(4), r.getInt(5), r.getLong(6), r.getString(7)));
+    /** The first entry of the spending plug-in's line not set aside; null when there is none. */
+    public Outgoing outboxHead() throws IOException { return outboxHead(""); }
+
+    /** The first entry of the line {@code dest} not set aside; null when there is none. */
+    public Outgoing outboxHead(String dest) throws IOException {
+        return one(OUTGOING + " WHERE dest = ? AND parked = 0 ORDER BY seq LIMIT 1", AccountStore::outgoing, dest);
     }
 
-    /** The entries the plug-in refused again and again, set aside for the operator (BILL 12): sent again only when the operator says so. */
+    /** The entries a receiver refused again and again, of every line, set aside for the operator (BILL 12): sent again only when the operator says so. */
     public List<Outgoing> outboxParked() throws IOException {
-        return query("SELECT seq, id, body, made_at, tries, next_at, last FROM outbox WHERE parked = 1 ORDER BY seq", r -> new Outgoing(r.getLong(1), r.getString(2), r.getString(3), r.getLong(4), r.getInt(5), r.getLong(6), r.getString(7)));
+        return query(OUTGOING + " WHERE parked = 1 ORDER BY seq", AccountStore::outgoing);
     }
     public void outboxPark(long seq, String last) throws IOException { update("UPDATE outbox SET parked = 1, tries = tries + 1, last = ? WHERE seq = ?", last.length() > 300 ? last.substring(0, 300) : last, seq); }
     /** A parked entry put back in the line, at its place, to be sent again. */
@@ -1298,19 +1770,32 @@ public final class AccountStore implements AutoCloseable {
      * What a use came to, told whole, was taken at {@code seq}: written down for 90 days, so that an older whole of the same use, sent again
      * from the parked ones, is dropped and never overwrites it at the plug-in (round F, money 8).
      */
-    public void outboxTakenFor(String use, long seq) throws IOException { update("INSERT INTO spent_statements (hash, until) VALUES (?, ?)", "sent:" + use + ":" + seq, now() + 90L * 86_400_000L); }
+    public void outboxTakenFor(String use, long seq) throws IOException { outboxTakenFor("", use, seq); }
+
+    /** The same in the line {@code dest}: each line keeps its own. */
+    public void outboxTakenFor(String dest, String use, long seq) throws IOException { update("INSERT INTO spent_statements (hash, until) VALUES (?, ?)", sentMark(dest) + use + ":" + seq, now() + 90L * 86_400_000L); }
+
+    /** How a whole taken is written down: "sent:" in the spending plug-in's line, as before there were lines; the line's name in another. */
+    private static String sentMark(String dest) { return dest == null || dest.isEmpty() ? "sent:" : dest + ":"; }
 
     /** Whether a newer whole of the same use was taken, or waits, after {@code seq}. */
-    public boolean outboxNewerFor(String use, long seq) throws IOException {
-        for (String h : query("SELECT hash FROM spent_statements WHERE hash LIKE ?", r -> r.getString(1), "sent:" + use + ":%"))
+    public boolean outboxNewerFor(String use, long seq) throws IOException { return outboxNewerFor("", use, seq); }
+
+    /** The same in the line {@code dest}. */
+    public boolean outboxNewerFor(String dest, String use, long seq) throws IOException {
+        for (String h : query("SELECT hash FROM spent_statements WHERE hash LIKE ?", r -> r.getString(1), sentMark(dest) + use + ":%"))
             try { if (Long.parseLong(h.substring(h.lastIndexOf(':') + 1)) > seq) return true; } catch (NumberFormatException skip) { }
-        Long waiting = one("SELECT COUNT(*) FROM outbox WHERE seq > ? AND (id = ? OR id LIKE ?)", r -> r.getLong(1), seq, use, use + "~%");
+        Long waiting = one("SELECT COUNT(*) FROM outbox WHERE dest = ? AND seq > ? AND (id = ? OR id LIKE ?)", r -> r.getLong(1), dest == null ? "" : dest, seq, use, use + "~%");
         return waiting != null && waiting > 0;
     }
 
     public void outboxFailed(long seq, long nextAt, String last) throws IOException { update("UPDATE outbox SET tries = tries + 1, next_at = ?, last = ? WHERE seq = ?", nextAt, last.length() > 300 ? last.substring(0, 300) : last, seq); }
 
-    public long outboxSize() throws IOException { Long v = one("SELECT COUNT(*) FROM outbox WHERE parked = 0", r -> r.getLong(1)); return v == null ? 0 : v; }
+    /** How many entries of the spending plug-in's line wait, not set aside. */
+    public long outboxSize() throws IOException { return outboxSize(""); }
+
+    /** How many entries of the line {@code dest} wait, not set aside. */
+    public long outboxSize(String dest) throws IOException { Long v = one("SELECT COUNT(*) FROM outbox WHERE dest = ? AND parked = 0", r -> r.getLong(1), dest); return v == null ? 0 : v; }
 
     /** A library's last measure of its folder: {when, bytes}; null when it has none. */
     public long[] lastStorage(String libraryId) throws IOException {

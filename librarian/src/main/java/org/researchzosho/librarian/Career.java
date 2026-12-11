@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -103,7 +104,7 @@ public final class Career {
         try (Stream<Path> s = Files.list(dir(store))) {
             for (Path p : s.sorted().toList()) {
                 Path rec = p.resolve("record.json");
-                if (Files.isRegularFile(rec)) out.add(new Seeker(p.getFileName().toString(), M.readTree(rec.toFile()).path("name").asText(p.getFileName().toString())));
+                if (Files.isRegularFile(rec)) out.add(new Seeker(p.getFileName().toString(), JsonFiles.read(M, rec).path("name").asText(p.getFileName().toString())));
             }
         }
         return out;
@@ -174,7 +175,7 @@ public final class Career {
         Seeker s = new Seeker(LibraryStore.slug(who), who);
         Path d = s.dir(store); Files.createDirectories(d.resolve("provided"));
         Path rec = d.resolve("record.json");
-        ObjectNode record = Files.isRegularFile(rec) ? (ObjectNode) M.readTree(rec.toFile()) : M.createObjectNode().put("name", who).put("slug", s.slug()).put("created", LocalDate.now().toString());
+        ObjectNode record = Files.isRegularFile(rec) ? (ObjectNode) JsonFiles.read(M, rec) : M.createObjectNode().put("name", who).put("slug", s.slug()).put("created", LocalDate.now().toString());
         if (export != null && !export.path("location_str").asText("").isBlank()) record.put("location", export.path("location_str").asText().strip());
 
         ArrayNode items = evidence(store, s);
@@ -197,8 +198,8 @@ public final class Career {
         ArrayNode sources = record.withArray("sources");
         boolean listed = false; for (JsonNode x : sources) if (x.asText().equals(source)) listed = true;
         if (!listed) sources.add(source);
-        M.writerWithDefaultPrettyPrinter().writeValue(rec.toFile(), record);
-        M.writerWithDefaultPrettyPrinter().writeValue(d.resolve("evidence.json").toFile(), items);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), rec, record);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), d.resolve("evidence.json"), items);
         String facts = fresh.size() + (fresh.size() == 1 ? " fact" : " facts");
         switch (kind) {
             case "told" -> log(store, s, "You said what you want, in your own words.");
@@ -257,7 +258,7 @@ public final class Career {
     public static ArrayNode evidence(LibraryStore store, Seeker s) throws IOException {
         Path f = s.dir(store).resolve("evidence.json");
         if (!Files.isRegularFile(f)) return M.createArrayNode();
-        JsonNode j = M.readTree(f.toFile());
+        JsonNode j = JsonFiles.read(M, f);
         return j.isArray() ? (ArrayNode) j : M.createArrayNode();
     }
 
@@ -544,9 +545,9 @@ public final class Career {
         String md = "*Read on " + LocalDate.now() + " from " + items.size() + (items.size() == 1 ? " fact" : " facts") + ".*\n\n" + markGeneralKnowledge(out.strip(), items) + "\n";
         Files.writeString(s.dir(store).resolve("reading.md"), md, StandardCharsets.UTF_8);
         Path rec = s.dir(store).resolve("record.json");
-        ObjectNode record = Files.isRegularFile(rec) ? (ObjectNode) M.readTree(rec.toFile()) : M.createObjectNode().put("name", s.name()).put("slug", s.slug());
+        ObjectNode record = Files.isRegularFile(rec) ? (ObjectNode) JsonFiles.read(M, rec) : M.createObjectNode().put("name", s.name()).put("slug", s.slug());
         record.put("read_upto", maxId(items)).put("read_count", items.size());
-        M.writerWithDefaultPrettyPrinter().writeValue(rec.toFile(), record);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), rec, record);
         log(store, s, "The library wrote its reading from " + items.size() + (items.size() == 1 ? " fact." : " facts."));
         return md;
     }
@@ -614,7 +615,7 @@ public final class Career {
     public static boolean stale(LibraryStore store, Seeker s) throws IOException {
         Path rec = s.dir(store).resolve("record.json");
         if (readingKept(store, s).isBlank() || !Files.isRegularFile(rec)) return false;
-        JsonNode r = M.readTree(rec.toFile());
+        JsonNode r = JsonFiles.read(M, rec);
         ArrayNode items = evidence(store, s);
         return r.path("read_upto").asInt(-1) != maxId(items) || r.path("read_count").asInt(-1) != items.size();
     }
@@ -710,7 +711,7 @@ public final class Career {
             ObjectNode d = find(dims, topic);
             if (MINIMUM.contains(topic) && !q.isEmpty() && d != null && d.path("state").asText("open").equals("open")) asks.addObject().put("topic", topic).put("text", q);
         }
-        M.writerWithDefaultPrettyPrinter().writeValue(s.dir(store).resolve("wants.json").toFile(), doc);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), s.dir(store).resolve("wants.json"), doc);
         if (drafted.isEmpty()) log(store, s, "The model's draft of what you want could not be read, so every topic was left open. Its answer is kept in " + s.dir(store).resolve("wants-draft.txt") + ".");
         else {
             List<String> parts = new ArrayList<>();
@@ -729,7 +730,7 @@ public final class Career {
     public static void clearAnswerWants(LibraryStore store, Seeker s) throws IOException {
         ObjectNode doc = wantsKept(store, s);
         for (JsonNode e : doc.path("dimensions")) if (e.isObject() && e.path("by").asText("").equals("answer")) ((ObjectNode) e).put("state", "open").put("want", "").put("from", "").put("by", "library");
-        M.writerWithDefaultPrettyPrinter().writeValue(s.dir(store).resolve("wants.json").toFile(), doc);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), s.dir(store).resolve("wants.json"), doc);
     }
 
     /** The title of the person's latest role, from the record's role facts ("chef at Corvid, 2025-05 to now" gives "chef"); "" when the record has none. */
@@ -764,7 +765,7 @@ public final class Career {
     public static String location(LibraryStore store, Seeker s) throws IOException {
         Path f = s.dir(store).resolve("record.json");
         if (!Files.isRegularFile(f)) return "";
-        return M.readTree(f.toFile()).path("location").asText("").strip();
+        return JsonFiles.read(M, f).path("location").asText("").strip();
     }
 
     /** A sentence in the person's own words, for the model to take their language from: the first decided want, else the first line they told; "" when they wrote nothing. */
@@ -779,7 +780,7 @@ public final class Career {
     public static ObjectNode wantsKept(LibraryStore store, Seeker s) throws IOException {
         Path f = s.dir(store).resolve("wants.json");
         if (!Files.isRegularFile(f)) { ObjectNode o = M.createObjectNode(); o.putArray("dimensions"); return o; }
-        JsonNode j = M.readTree(f.toFile());
+        JsonNode j = JsonFiles.read(M, f);
         return j.isObject() ? (ObjectNode) j : M.createObjectNode();
     }
 
@@ -804,7 +805,7 @@ public final class Career {
         String w = want == null ? "" : want.strip();
         e.put("state", st).put("want", w).put("from", from == null ? "" : from).put("by", by).put("at", LocalDate.now().toString());
         doc.put("at", LocalDate.now().toString());
-        M.writerWithDefaultPrettyPrinter().writeValue(s.dir(store).resolve("wants.json").toFile(), doc);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), s.dir(store).resolve("wants.json"), doc);
         String what = label(dim);
         if (by.equals("answer")) log(store, s, "From " + from + ", the library set " + what + " to " + STATE_WORDS.getOrDefault(st, st) + (w.isEmpty() ? "." : ": " + ending(w)));
         else log(store, s, switch (st) {
@@ -821,7 +822,7 @@ public final class Career {
         int next = maxId(items) + 1;
         for (JsonNode it : items) if (!it.path("source").asText().equals(source)) keep.add(it);
         keep.add(M.createObjectNode().put("id", "E" + next).put("kind", "answer").put("source", source).put("text", text));
-        M.writerWithDefaultPrettyPrinter().writeValue(s.dir(store).resolve("evidence.json").toFile(), keep);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), s.dir(store).resolve("evidence.json"), keep);
     }
 
     /** Words the person said, kept as said, dated, for the draft of what they want. */
@@ -916,7 +917,7 @@ public final class Career {
     /** A real example of setting a topic, from the person's own record where it has one. */
     static String example(LibraryStore store, Seeker s) throws IOException {
         Path rec = s.dir(store).resolve("record.json");
-        String where = Files.isRegularFile(rec) ? M.readTree(rec.toFile()).path("location").asText("").strip() : "";
+        String where = Files.isRegularFile(rec) ? JsonFiles.read(M, rec).path("location").asText("").strip() : "";
         if (!where.isEmpty()) return "place decided " + where.split(",")[0].strip() + ", or remote";
         return "remote decided yes, fully remote";
     }

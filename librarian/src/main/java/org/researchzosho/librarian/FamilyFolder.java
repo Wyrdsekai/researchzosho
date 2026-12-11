@@ -1,5 +1,7 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
+import org.researchzosho.files.RootRecord;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.net.URLDecoder;
@@ -118,11 +120,20 @@ public final class FamilyFolder {
     /** Who translated which file, from the notes in a folder as the folder is now ({@link #translators}); empty when the folder is gone. */
     static Map<String, String> translatorsIn(Path dir) { return creditsIn(dir, true); }
 
+    /** Whether {@code p} lies in an encrypted library's folder under {@code top} (a folder on its way holds a record). */
+    static boolean inEncrypted(Path top, Path p) {
+        for (Path a = p.getParent(); a != null && a.startsWith(top); a = a.getParent()) if (RootRecord.in(a)) return true;
+        return false;
+    }
+
     private static Map<String, String> creditsIn(Path dir, boolean translated) {
+        dir = Layer.within(dir);   // a folder a record names: through the library's layer when it lies in the library,
+        if (!Layer.wrapped(dir)) dir = Layer.exit(dir);   // else the person's own folder: its notes read by their clear names; an encrypted library inside it is skipped
         if (dir == null || !Files.isDirectory(dir)) return Map.of();
         List<Item> items = new ArrayList<>();
-        try (var s = Files.walk(dir, 3)) {
-            for (Path p : s.filter(Files::isRegularFile).sorted().toList()) if (reads(p)) items.add(new Item(p, notes(p) ? 1 : 5, "", 0, false));
+        Path top = dir;
+        try (var s = Files.walk(dir, 3)) {   // an encrypted library inside the person's folder (its record says so) is not read: its names and bytes are sealed
+            for (Path p : s.filter(Files::isRegularFile).filter(p -> !inEncrypted(top, p)).sorted().toList()) if (reads(p)) items.add(new Item(p, notes(p) ? 1 : 5, "", 0, false));
         } catch (IOException e) {
             return Map.of();
         }

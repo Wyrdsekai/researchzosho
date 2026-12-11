@@ -1,5 +1,8 @@
 package org.researchzosho.librarian;
 
+import java.io.OutputStream;
+import org.researchzosho.files.ImageFiles;
+import org.researchzosho.files.PlainCopies;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -157,7 +160,7 @@ final class ComicPages {
     static List<String> zipNames(Path in) throws IOException {
         for (Charset cs : List.of(StandardCharsets.UTF_8, Charset.forName("IBM437"))) {
             List<String> out = new ArrayList<>();
-            try (ZipFile z = new ZipFile(in.toFile(), cs)) {
+            try (PlainCopies plain = PlainCopies.open(); ZipFile z = new ZipFile(plain.in(in).toFile(), cs)) {
                 for (Enumeration<? extends ZipEntry> e = z.entries(); e.hasMoreElements(); ) { ZipEntry x = e.nextElement(); if (!x.isDirectory()) out.add(x.getName()); }
                 return out;
             } catch (ZipException | IllegalArgumentException notThisWay) {
@@ -337,18 +340,18 @@ final class ComicPages {
                 if (plain && filters.size() == 1 && COSName.DCT_DECODE.equals(filters.get(0)) && own.getSoftMask() == null && own.getMask() == null && own.getDecode() == null) {
                     Path f = dir.resolve(stem + ".jpg");
                     try (InputStream raw = own.getStream().getCOSObject().createRawInputStream()) { Files.copy(raw, f, StandardCopyOption.REPLACE_EXISTING); }
-                    if (ImageIO.read(f.toFile()) != null) return f;
+                    if (ImageFiles.read(f) != null) return f;
                     Files.deleteIfExists(f);   // a JPEG this machine's reader does not open: the picture as the PDF's own reader decodes it
                 }
                 BufferedImage image = own.getImage();
-                if (image != null) { Path f = dir.resolve(stem + ".png"); ImageIO.write(image, "png", f.toFile()); return f; }
+                if (image != null) { Path f = dir.resolve(stem + ".png"); ImageFiles.write(image, "png", f); return f; }
             }
             // pictures alone at one resolution (a scan with the sheet's margin round it, a cover in strips): drawn at that resolution, a pixel a pixel
             float own1 = PdfGlyphs.undecodable(page).isEmpty() ? PdfGlyphs.picturesAloneDpi(page) : 0;
             double longest = own1 * Math.max(page.getCropBox().getWidth(), page.getCropBox().getHeight()) / 72.0;
             if (own1 > 0 && longest >= 400 && longest <= EXACT_MOST) {
                 BufferedImage exact = PdfGlyphs.renderExact(doc, p, own1 * 1.0001f);   // a hair over: a side of 1,754.0 pixels is not cut to 1,753 where the sum comes to 1,753.9999
-                if (exact != null) { Path f = dir.resolve(stem + ".png"); ImageIO.write(exact, "png", f.toFile()); return f; }
+                if (exact != null) { Path f = dir.resolve(stem + ".png"); ImageFiles.write(exact, "png", f); return f; }
             }
         } catch (IOException | RuntimeException e) { /* the page is drawn instead */ }
         byte[] png = PdfReading.drawn(doc, bytes, p, !PdfGlyphs.undecodable(page).isEmpty(), DRAWN_MOST);
@@ -361,7 +364,7 @@ final class ComicPages {
     /** The size each page of a PDF is shown at, in points (width, height), by the page's number from 1; empty when the file cannot be opened. */
     static Map<String, float[]> pagePoints(Path in) {
         Map<String, float[]> out = new LinkedHashMap<>();
-        try (PDDocument doc = Loader.loadPDF(in.toFile())) {
+        try (PlainCopies plain = PlainCopies.open(); PDDocument doc = Loader.loadPDF(plain.in(in).toFile())) {
             for (int p = 1; p <= doc.getNumberOfPages(); p++) {
                 PDPage page = doc.getPage(p - 1);
                 PDRectangle box = page.getCropBox();
@@ -417,7 +420,7 @@ final class ComicPages {
         for (int i : spread(names.size(), n)) chosen.add(names.get(i));
         if (kind.equals(FOLDER)) { for (String name : chosen) out.add(in.resolve(name)); return out; }
         for (Charset cs : List.of(StandardCharsets.UTF_8, Charset.forName("IBM437"))) {
-            try (ZipFile z = new ZipFile(in.toFile(), cs)) {
+            try (PlainCopies plain = PlainCopies.open(); ZipFile z = new ZipFile(plain.in(in).toFile(), cs)) {
                 for (String name : chosen) {
                     ZipEntry e = z.getEntry(name);
                     if (e == null || e.isDirectory() || e.getSize() > MAX_SAMPLE_BYTES) continue;
@@ -441,7 +444,7 @@ final class ComicPages {
 
     /** How many pages a PDF has, or 0 when it cannot be opened. */
     static int pdfPages(Path in) {
-        try (PDDocument doc = Loader.loadPDF(in.toFile())) { return doc.getNumberOfPages(); } catch (IOException | RuntimeException e) { return 0; }
+        try (PlainCopies plain = PlainCopies.open(); PDDocument doc = Loader.loadPDF(plain.in(in).toFile())) { return doc.getNumberOfPages(); } catch (IOException | RuntimeException e) { return 0; }
     }
 
     /** How many pages a file holds, for a plan: by its names, or the PDF's own count. */
@@ -485,7 +488,7 @@ final class ComicPages {
                 PDImageXObject image;
                 if (name.endsWith(".jpg") || name.endsWith(".jpeg")) { try (InputStream in = new BufferedInputStream(Files.newInputStream(picture))) { image = JPEGFactory.createFromStream(doc, in); } }
                 else {
-                    BufferedImage read = ImageIO.read(picture.toFile());
+                    BufferedImage read = ImageFiles.read(picture);
                     if (read == null) throw new IOException("The page " + picture.getFileName() + " is in a format this program cannot put into a PDF; ask for the translation as cbz (--as cbz).");
                     image = read.getColorModel().hasAlpha() ? LosslessFactory.createFromImage(doc, read) : JPEGFactory.createFromImage(doc, read, 0.9f);
                 }
@@ -494,7 +497,7 @@ final class ComicPages {
                 doc.addPage(page);
                 try (PDPageContentStream cs = new PDPageContentStream(doc, page)) { cs.drawImage(image, 0, 0, w, h); }
             }
-            doc.save(tmp.toFile());
+            try (OutputStream o = Files.newOutputStream(tmp)) { doc.save(o); }   // by a stream, so the file may lie in the file layer
         }
         Files.move(tmp, out, StandardCopyOption.REPLACE_EXISTING);
     }

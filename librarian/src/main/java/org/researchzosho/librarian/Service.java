@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import java.time.Duration;
 import java.io.OutputStream;
 import java.io.ByteArrayOutputStream;
@@ -114,7 +115,8 @@ public final class Service {
      */
     static final String[] PASSTHROUGH = {"JAVA_HOME", "JAVA_OPTS", "RESEARCHZOSHO_CONFIG",
             "RESEARCHZOSHO_JAVA", "RESEARCHZOSHO_DRIVE", "RESEARCHZOSHO_EMBED", "RESEARCHZOSHO_LIBRARY", "RESEARCHZOSHO_MODEL", "RESEARCHZOSHO_RERANK", "RESEARCHZOSHO_JAVA_OPTS",
-            "CODEZAIKU_JAVA", "CODEZAIKU_LIBRARIAN_DRIVE", "CODEZAIKU_EMBED", "CODEZAIKU_LIBRARY", "CODEZAIKU_MODEL", "CODEZAIKU_RERANK", "CODEZAIKU_JAVA_OPTS"};
+            "CODEZAIKU_JAVA", "CODEZAIKU_LIBRARIAN_DRIVE", "CODEZAIKU_EMBED", "CODEZAIKU_LIBRARY", "CODEZAIKU_MODEL", "CODEZAIKU_RERANK", "CODEZAIKU_JAVA_OPTS",
+            "DO_NOT_TRACK"};   // the person's word against the install count, which a service started at login would not see (0.8.8)
 
     /**
      * The daemon's heap cap. With no -Xmx a JVM takes a quarter of the box, and a research run
@@ -350,6 +352,30 @@ public final class Service {
      * that ran the installer had no PATH entry yet, and `service install` could not find itself, 2026-09-09), else a
      * pre-split codezaiku's sibling, else one on PATH.
      */
+    /**
+     * The installed service restarted for a conversion of the person's library (stage 4b), as {@code service restart} does it on every
+     * system: on Windows the recorded server is stopped, the task ended and started again. Asked from the service itself (its settings
+     * page) on Windows, the restart is left to a process of its own, which outlives the server it stops. Its exit: 0 when it was restarted.
+     * {@link #installedForRestart}: whether there is a service installed to restart.
+     */
+    static boolean installedForRestart() {
+        try { return Files.exists(plan(os(), "researchzosho", LibrarianDaemon.DEFAULT_PORT, 3, Path.of(System.getProperty("user.home"))).definition()); }
+        catch (RuntimeException e) { return false; }
+    }
+
+    static int restartForConversion(PrintStream out, boolean fromTheServiceItself) {
+        try {
+            Plan plan = plan(os(), "researchzosho", LibrarianDaemon.DEFAULT_PORT, 3, Path.of(System.getProperty("user.home")));
+            if (!Files.exists(plan.definition())) { out.println("The service is not installed, so there is nothing to restart. To install it: researchzosho service install"); return 1; }
+            if (fromTheServiceItself && plan.os() != Os.linux && plan.os() != Os.macos) {
+                new ProcessBuilder(resolveExec(null), "service", "restart", "--yes").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+                return 0;
+            }
+            return run("restart", plan, out);
+        } catch (IOException e) { out.println(e.getMessage()); return 1; }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); return 1; }
+    }
+
     public static String resolveExec(String explicit) {
         if (explicit != null && !explicit.isBlank()) return explicit;
         String own = System.getenv("RESEARCHZOSHO_LAUNCHER");
@@ -629,7 +655,7 @@ public final class Service {
             Files.createDirectories(f.getParent());
             Files.writeString(f, Long.toString(self), StandardCharsets.UTF_8);
             Runtime.getRuntime().addShutdownHook(new Thread(() -> forget(f, self)));
-            System.out.println("  pid " + self + " recorded at " + f + (f.equals(service) ? "" : ", inside this library, because the service's own record, " + service + ", belongs to the running pid " + other + " and is left alone"));
+            System.out.println("  pid " + self + " recorded at " + f + (Layer.same(f, service) ? "" : ", inside this library, because the service's own record, " + service + ", belongs to the running pid " + other + " and is left alone"));
             return f;
         } catch (IOException e) {
             System.out.println("  pid not recorded (" + e + "): service uninstall will stop only what the platform stops");
@@ -651,8 +677,8 @@ public final class Service {
     }
 
     static boolean sameFolder(Path a, Path b) {
-        try { return a.toRealPath().equals(b.toRealPath()); }
-        catch (IOException e) { return a.toAbsolutePath().normalize().equals(b.toAbsolutePath().normalize()); }
+        try { return Layer.same(a.toRealPath(), b.toRealPath()); }   // whichever world each path is of
+        catch (IOException e) { return Layer.same(a, b); }
     }
 
     static Long recordedPid(Path pidFile) {

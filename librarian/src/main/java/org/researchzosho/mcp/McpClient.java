@@ -1,5 +1,6 @@
 package org.researchzosho.mcp;
 
+import org.researchzosho.files.ProgramOutput;
 import org.researchzosho.tools.Outbound;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -275,8 +276,7 @@ public final class McpClient implements AutoCloseable {
             Files.createDirectories(log.toAbsolutePath().getParent());
             rotate(log);
             Files.writeString(log, "---- " + Instant.now() + " started: " + String.join(" ", command) + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            pb.redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()));   // what the program says on stderr is kept, never read back as content
-            try { process = pb.start(); }
+            try { process = ProgramOutput.startWithErrorsIn(pb, log); }   // what the program says on stderr is kept, never read back as content
             catch (IOException ex) { throw new Failure(Failure.Kind.UNREACHABLE, "The command " + command.get(0) + " could not be started: " + ex.getMessage() + "."); }
             toServer = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
             Thread t = new Thread(this::read, "mcp-stdio-" + process.pid());

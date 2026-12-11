@@ -107,6 +107,58 @@ profile needs the profile AND the foundation models behind it to be allowed, in 
 Requests go to `bedrock-runtime.<region>.amazonaws.com` and `bedrock.<region>.amazonaws.com` over HTTPS and nowhere else.
 Usage is billed to the account like any other Bedrock use, and appears in CloudTrail under the user's identity.
 
+## For a service with accounts
+
+A service with several accounts ([ACCOUNTS.md](ACCOUNTS.md)) can give every library a Bedrock model as the service's model. The
+service signs in to AWS, never the libraries: each library sends its calls to the service's node, and the node signs them with the
+service's own AWS identity and counts them like any other model's. A library under the service reads no AWS sign-in of its own,
+whatever its settings say. On the machine that runs the service:
+
+```
+researchzosho settings set drive bedrock:us-east-1
+researchzosho settings set model us.anthropic.claude-sonnet-4-20250514-v1:0
+researchzosho models set default --prices 3/15
+```
+
+The node finds its AWS identity where AWS's own tools look, in this order:
+
+1. the AWS environment variables: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`;
+2. a container service's credentials address: the task role on Amazon ECS, or EKS Pod Identity;
+3. the `aws` command, when it is installed: any of its sign-ins, and the profile `bedrock.profile` names;
+4. the machine's own role: an EC2 instance profile. It is not asked when `AWS_EC2_METADATA_DISABLED` is `true`.
+
+Temporary credentials are renewed five minutes before they run out. `bedrock.endpoint` sends the signed calls to another address
+than AWS's own, such as a VPC endpoint or a FIPS endpoint: `researchzosho settings set bedrock.endpoint https://bedrock.vpce.example`.
+There is no setting for the partition: the region decides it, and `bedrock.endpoint` covers any other address.
+
+The service's role needs `bedrock:InvokeModel` on the models it offers, and nothing else: the service does not list the models
+and does not stream. For a model called through an inference profile, allow the profile and the models behind it in every region
+the profile routes to, as in the section above. Give the service's identity only this policy: the node passes only the two calls
+the program makes (Converse for an answer, InvokeModel for embeddings), for the models the service names and in the shape the
+program makes them, and refuses any other.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "TheServicesModels",
+      "Effect": "Allow",
+      "Action": "bedrock:InvokeModel",
+      "Resource": [
+        "arn:aws:bedrock:us-east-1:111122223333:inference-profile/us.anthropic.claude-sonnet-4-20250514-v1:0",
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-20250514-v1:0",
+        "arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-embed-text-v2:0"
+      ]
+    }
+  ]
+}
+```
+
+When AWS refuses a call, a person is told "The service's model could not be used just now. Whoever runs the service can see why
+in the service's log." The service's log has AWS's answer and what usually puts it right. Nothing of AWS's answer reaches a
+library or a person: no account number and no role name from it.
+
 ## The settings it writes
 
 | setting | meaning |
@@ -117,5 +169,6 @@ Usage is billed to the account like any other Bedrock use, and appears in CloudT
 | `model` | a Bedrock model id, or an inference profile's id or ARN |
 | `bedrock.context` | how many tokens the model keeps in mind, when you know it. Bedrock cannot be asked, so ResearchZosho uses what is known of the model's family, and a cautious 32,000 for a model it does not know |
 | `embed = bedrock`, `embed.model` | an embedding model on Bedrock. Titan Text Embeddings V2 unless you name another |
+| `bedrock.endpoint` | for a service with accounts: where the service's signed calls go instead of AWS's own address, such as a VPC endpoint |
 
 A web search inside a research run still uses the search services you set up. Bedrock replaces only the model.

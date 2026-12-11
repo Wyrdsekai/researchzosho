@@ -3,6 +3,7 @@ package org.researchzosho.librarian;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.researchzosho.Config;
 import org.researchzosho.librarian.profiles.YoutubeProfile;
 import org.researchzosho.tools.ImageText;
 
@@ -18,6 +19,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongPredicate;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -306,5 +308,116 @@ class VideoRecallTest {
         Path dir = Storyboards.dir(tmp, "yyyyyyyyyyy"); Files.createDirectories(dir);
         Files.copy(a, dir.resolve("sheet-000.png")); Files.copy(b, dir.resolve("sheet-001.webp")); Files.writeString(dir.resolve("sheets.json"), "{\"rows\":2,\"columns\":2,\"fps\":0.2,\"duration\":30,\"sheets\":2}");
         assertEquals(List.of("sheet-000.png", "sheet-001.webp"), Storyboards.kept("yyyyyyyyyyy", tmp).files().stream().map(p -> p.getFileName().toString()).toList(), "sheets kept as PNG by an earlier reading and as WebP sit side by side");
+    }
+
+    /** The names in a folder, sorted; none when it is not there. */
+    static List<String> names(Path dir) throws Exception {
+        if (!Files.isDirectory(dir)) return List.of();
+        try (var s = Files.list(dir)) { return s.map(p -> p.getFileName().toString()).sorted().toList(); }
+    }
+
+    /** The files under a folder, by their place; none when it is not there. */
+    static List<String> filesUnder(Path dir) throws Exception {
+        if (!Files.isDirectory(dir)) return List.of();
+        try (var s = Files.walk(dir)) { return s.filter(Files::isRegularFile).map(Path::toString).sorted().toList(); }
+    }
+
+    /**
+     * A plain home keeps a video's small picture and its storyboards as it always did: the same files in the same places under the settings
+     * folder, byte for byte, read from there the next time without a second fetch; the tool's and ffmpeg's files leave nothing behind, beside
+     * the sheets or in the temporary folder.
+     */
+    @Test void aPlainHomeKeepsTheSmallPicturesAndStoryboardsInTheSamePlacesByteForByte(@TempDir Path tmp) throws Exception {
+        String homeWas = System.getProperty("user.home");
+        System.setProperty("user.home", tmp.resolve("home").toString());   // a home of the test's own
+        Config.invalidate();
+        Sift.Pictures picturesWas = Sift.PICTURES;
+        long siftPaceWas = Sift.paceMs;
+        try {
+            Video.installedProbe = () -> true; Video.providerProbe = () -> true; Video.readPaceMs = 0; Sift.paceMs = 0;
+            byte[] small = sheet(RED, RED, BLUE, BLUE), first = webp(sheet(BLUE, GREEN, RED, RED)), second = webp(sheet(YELLOW, WHITE, BLACK, GRAY));
+            byte[] sb = mhtml(first, second);
+            List<String> fetched = new ArrayList<>();
+            Sift.PICTURES = url -> { fetched.add(url); return small; };
+            List<List<String>> ran = new ArrayList<>();
+            Video.runner = (cmd, t) -> {   // yt-dlp: the storyboard file and its details beside where -o says
+                ran.add(cmd);
+                Path o = Path.of(cmd.get(cmd.indexOf("-o") + 1));
+                Files.write(o.resolveSibling("sb.mhtml"), sb);
+                Files.writeString(o.resolveSibling("sb.info.json"), "{\"duration\": 30, \"formats\": [{\"format_id\": \"sb0\", \"rows\": 2, \"columns\": 2, \"fps\": 0.2}]}");
+                return new Video.Result(0, "");
+            };
+            VideoRecall.FFMPEG = (cmd, t) -> decode(cmd);
+            Path video = tmp.resolve("home").resolve(".researchzosho").resolve("video");
+            // the small picture
+            assertTrue(Arrays.equals(small, Sift.thumbnail("ccccccccccc")));
+            assertEquals(List.of("ccccccccccc.jpg"), names(video.resolve("thumbs")));
+            assertTrue(Arrays.equals(small, Files.readAllBytes(video.resolve("thumbs").resolve("ccccccccccc.jpg"))), "the same file in the same place, byte for byte");
+            // a whole storyboard, as the look fetches it, opened for its tiles
+            Storyboards.Sheets s = Storyboards.fetch("ccccccccccc", VideoRecall.work(), VideoRecall.FFMPEG);
+            assertEquals(List.of(0, 5, 10, 15, 20, 25, 30), Storyboards.tiles(s, VideoRecall.FFMPEG).stream().map(Storyboards.Tile::seconds).toList());
+            Path kept = video.resolve("storyboards").resolve("ccccccccccc");
+            assertEquals(List.of("sheet-000.webp", "sheet-001.webp", "sheets.json"), names(kept), "the sheets and their grid, and nothing else beside them");
+            assertTrue(Arrays.equals(first, Files.readAllBytes(kept.resolve("sheet-000.webp"))) && Arrays.equals(second, Files.readAllBytes(kept.resolve("sheet-001.webp"))));
+            assertEquals("{\"rows\":2,\"columns\":2,\"fps\":0.2,\"duration\":30.0,\"sheets\":2}\n", Files.readString(kept.resolve("sheets.json")));
+            // the first sheet the sift keeps of another video, opened for the model
+            Sift.keepFirstSheet("ddddddddddd", new Sift.FirstSheet(2, 2, 5, 30, first));
+            Path firstKept = video.resolve("storyboards").resolve("ddddddddddd");
+            assertEquals(List.of("first.json", "first.webp"), names(firstKept));
+            assertTrue(Arrays.equals(first, Files.readAllBytes(firstKept.resolve("first.webp"))));
+            assertEquals("{\"rows\":2,\"columns\":2,\"step\":5.0,\"duration\":30.0}\n", Files.readString(firstKept.resolve("first.json")));
+            assertEquals(firstKept.resolve("first.webp").toString(), Sift.keptFirstSheet("ddddddddddd").toString());
+            assertTrue(Sift.sheetPicture(Sift.keptFirstSheet("ddddddddddd")) != null && Sift.gridOf("ddddddddddd").tiles() == 4);
+            assertEquals(List.of("ccccccccccc", "ddddddddddd"), names(video.resolve("storyboards")));
+            assertEquals(List.of("first.json", "first.webp"), names(firstKept), "nothing left beside the sheet once it was opened");
+            assertEquals(List.of(), filesUnder(video.resolve("tmp")), "nothing left in the temporary folder");
+            // read from there the next time
+            ran.clear(); fetched.clear();
+            assertTrue(Arrays.equals(small, Sift.thumbnail("ccccccccccc")));
+            assertEquals(2, Storyboards.fetch("ccccccccccc", VideoRecall.work(), VideoRecall.FFMPEG).files().size());
+            assertTrue(ran.isEmpty() && fetched.isEmpty(), "no second fetch: " + ran + fetched);
+        } finally {
+            Sift.PICTURES = picturesWas; Sift.paceMs = siftPaceWas;
+            System.setProperty("user.home", homeWas);
+            Config.invalidate();
+        }
+    }
+
+    /**
+     * A folder yt-dlp or ffmpeg worked in on a storyboard, left in the temporary folder by a process that was stopped in the middle (the
+     * storyboard file it fetched, a sheet handed out to be opened), is removed at the next call with what it holds, never taken in; the
+     * folder of another process that runs is left to it, and so is what else lies there; the call's own folder goes when the call ends.
+     */
+    @Test void aStoryboardsFolderAStopLeftInTheTemporaryFolderIsRemovedAtTheNextCall(@TempDir Path tmp) throws Exception {
+        LongPredicate aliveWas = Video.alive;
+        Video.alive = pid -> pid == 999_999_997L;   // numbers no process of this machine has: the one that runs, and one that was stopped
+        String homeWas = System.getProperty("user.home");
+        System.setProperty("user.home", tmp.resolve("home").toString());   // a home of the test's own: the tool's pace is kept there
+        Config.invalidate();
+        try {
+            VideoRecall.workDir = tmp.resolve("video");
+            Video.installedProbe = () -> true; Video.providerProbe = () -> true; Video.readPaceMs = 0;
+            Path temporary = tmp.resolve("video").resolve("tmp");
+            Path stopped = Files.createDirectories(temporary.resolve("storyboards-999999998-4711")), running = Files.createDirectories(temporary.resolve("storyboards-999999997-4712"));
+            Files.write(stopped.resolve("sb.mhtml"), mhtml(webp(sheet(RED, RED, RED, RED))));
+            Files.writeString(stopped.resolve("sb.info.json"), "{\"id\": \"stoppedcall\"}");
+            Files.write(running.resolve("sheet.webp"), webp(sheet(BLUE, BLUE, BLUE, BLUE)));
+            Files.createDirectories(temporary.resolve("eeeeeeeeeee-cut-1"));   // the frames' work: not a storyboard's folder
+            List<String> told = new ArrayList<>();
+            byte[] sb = mhtml(webp(sheet(GREEN, GREEN, GREEN, GREEN)));
+            Video.runner = (cmd, t) -> {
+                Path o = Path.of(cmd.get(cmd.indexOf("-o") + 1));
+                told.add(o.getParent().getFileName().toString());
+                Files.write(o.resolveSibling("sb.mhtml"), sb);
+                Files.writeString(o.resolveSibling("sb.info.json"), "{\"duration\": 15, \"formats\": [{\"format_id\": \"sb0\", \"rows\": 2, \"columns\": 2, \"fps\": 0.2}]}");
+                return new Video.Result(0, "");
+            };
+            assertEquals(1, Storyboards.fetch("eeeeeeeeeee", VideoRecall.work(), VideoRecall.FFMPEG).files().size());
+            long me = Video.ownerOf(Video.tracksFolder().getFileName().toString());   // this process's number, as the program names its folders
+            assertTrue(told.size() == 1 && told.get(0).startsWith("storyboards-" + me + "-"), "the tool wrote into a folder of this process's own: " + told);
+            assertEquals(List.of("eeeeeeeeeee-cut-1", "storyboards-999999997-4712"), names(temporary), "the stopped process's folder removed with what it held, the running one's left to it, this call's own gone");
+            assertTrue(Files.exists(running.resolve("sheet.webp")));
+            assertTrue(Storyboards.kept("stoppedcall", VideoRecall.work()) == null, "never taken in");
+        } finally { Video.alive = aliveWas; System.setProperty("user.home", homeWas); Config.invalidate(); }
     }
 }

@@ -46,9 +46,12 @@ class InstallerLayoutTest {
         assertTrue(List.of(m.group(1).split(",")).contains(module), m.group(1));
     }
 
-    static String install(Path prefix, String base, String version) throws Exception {
+    static String install(Path prefix, String base, String version) throws Exception { return install(prefix, base, version, Map.of()); }
+
+    static String install(Path prefix, String base, String version, Map<String, String> more) throws Exception {
         ProcessBuilder pb = new ProcessBuilder("sh", script("install-remote.sh").toString()).redirectErrorStream(true);
         Map<String, String> env = pb.environment();
+        env.putAll(more);
         env.put("RESEARCHZOSHO_PREFIX", prefix.toString()); env.put("RESEARCHZOSHO_DOWNLOAD_BASE", base); env.put("RESEARCHZOSHO_VERSION", version);
         env.remove("RESEARCHZOSHO_RUNTIME");
         env.put("PATH", Path.of(System.getProperty("java.home"), "bin") + ":" + env.getOrDefault("PATH", "/usr/bin:/bin"));   // a Java 21 or newer: the plain tarball
@@ -83,6 +86,23 @@ class InstallerLayoutTest {
         } finally { s.stop(0); }
     }
 
+    /** DO_NOT_TRACK on the install command (0.8.8): the installer turns the install count off with the program it installed, before any check. */
+    @Test @DisabledOnOs(OS.WINDOWS)
+    void doNotTrackOnTheInstallCommandTurnsTheCountOffBeforeAnyCheck(@TempDir Path tmp) throws Exception {
+        for (String tool : List.of("curl", "tar")) assumeTrue(new ProcessBuilder("sh", "-c", "command -v " + tool).start().waitFor() == 0, tool + " is on this machine");
+        UpdaterTest.release(tmp, "0.1.2", false);
+        HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            String base = UpdaterTest.serve(tmp.resolve("release"), s);
+            String quiet = install(tmp.resolve("one"), base, "0.1.2", Map.of("DO_NOT_TRACK", ""));
+            assertFalse(quiet.contains("0.1.2 settings set install_count off"), "no DO_NOT_TRACK: the program is not run: " + quiet);
+            assertTrue(quiet.contains("What is kept, and for how long: https://researchzosho.org/privacy.html"), "the notice, at the end: " + quiet);
+            assertFalse(install(tmp.resolve("zero"), base, "0.1.2", Map.of("DO_NOT_TRACK", "0")).contains("0.1.2 settings set install_count off"), "DO_NOT_TRACK=0 is no objection");
+            String off = install(tmp.resolve("two"), base, "0.1.2", Map.of("DO_NOT_TRACK", "1"));
+            assertTrue(off.contains("0.1.2 settings set install_count off"), "the installed program is told to turn the count off: " + off);
+        } finally { s.stop(0); }
+    }
+
     @Test
     void theWindowsInstallerWritesTheUpdatersOwnLaunchers() throws Exception {
         String ps = Files.readString(script("install.ps1"), StandardCharsets.UTF_8);
@@ -92,5 +112,6 @@ class InstallerLayoutTest {
         String built = ps.substring(at, ps.indexOf("\"\n", at)).replace("`r`n", "\r\n").replace("`\"", "\"");
         for (String name : List.of("researchzosho", "zosho")) assertEquals(Updater.windowsLauncher(name), built.replace("$name", name));
         assertTrue(ps.contains("[System.IO.File]::WriteAllText((Join-Path $dest 'current.txt'), \"$ver`r`n\")"), "current.txt names the version as the updater writes it");
+        assertTrue(ps.contains("if ($env:DO_NOT_TRACK -and $env:DO_NOT_TRACK -ne '0') { & \"$bin\\researchzosho.bat\" settings set install_count off }"), "DO_NOT_TRACK on the install command turns the count off (0.8.8)");
     }
 }

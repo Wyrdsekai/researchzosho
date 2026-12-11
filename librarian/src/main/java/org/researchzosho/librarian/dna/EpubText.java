@@ -1,5 +1,6 @@
 package org.researchzosho.librarian.dna;
 
+import org.researchzosho.files.PlainCopies;
 import org.researchzosho.tools.Entities;
 
 import java.io.IOException;
@@ -39,7 +40,7 @@ public final class EpubText {
 
     /** The chapters as plain text, spine order first. */
     public static List<String> chapters(Path epub) throws IOException {
-        try (ZipFile z = new ZipFile(epub.toFile())) {
+        try (PlainCopies plain = PlainCopies.open(); ZipFile z = new ZipFile(plain.in(epub).toFile())) {
             Set<String> names = new TreeSet<>();
             for (Enumeration<? extends ZipEntry> e = z.entries(); e.hasMoreElements(); ) names.add(e.nextElement().getName());
             List<String> docs = new ArrayList<>();
@@ -132,7 +133,7 @@ public final class EpubText {
     public static Map<String, Object> record(Path epub) {
         Map<String, Object> rec = new LinkedHashMap<>();
         rec.put("title", ""); rec.put("authors", ""); rec.put("year", ""); rec.put("language", ""); rec.put("tags", new ArrayList<String>()); rec.put("isbn", "");
-        try (ZipFile z = new ZipFile(epub.toFile())) {
+        try (PlainCopies plain = PlainCopies.open(); ZipFile z = new ZipFile(plain.in(epub).toFile())) {
             Matcher m = ROOTFILE.matcher(read(z, "META-INF/container.xml"));
             if (m.find()) {
                 String x = read(z, m.group(1));

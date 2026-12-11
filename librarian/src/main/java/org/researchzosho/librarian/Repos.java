@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.PlainCopies;
 import org.researchzosho.tools.Outbound;
 import java.net.URI;
 import java.io.IOException;
@@ -117,14 +118,16 @@ public final class Repos {
         if (!gitInstalled()) throw new IOException("git is not installed on this machine, so the library cannot clone " + s + ". Install git, or clone it yourself (git clone " + s + ") and give the folder's path instead.");
         Path dir = store.rawDir().resolve("repos").resolve(nameOf(s));
         Files.createDirectories(dir.getParent());
-        List<String> cmd = Files.isDirectory(dir.resolve(".git"))
-                ? List.of("git", "-C", dir.toString(), "pull", "--ff-only", "--quiet")
-                : List.of("git", "clone", "--depth", "1", "--quiet", "--", s, dir.toString());   // --: what follows is an address, never an option
-        try {
+        boolean had = Files.isDirectory(dir.resolve(".git"));
+        try (PlainCopies plain = PlainCopies.open()) {   // git writes by the folder's text: a repository in the file layer is given as a plain copy, and copied back
+            Path at = had ? plain.inOut(dir) : plain.out(dir);
+            List<String> cmd = had
+                    ? List.of("git", "-C", at.toString(), "pull", "--ff-only", "--quiet")
+                    : List.of("git", "clone", "--depth", "1", "--quiet", "--", s, at.toString());   // --: what follows is an address, never an option
             Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
             String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            if (!p.waitFor(CLONE_SECONDS, TimeUnit.SECONDS)) { p.destroyForcibly(); throw new IOException("git took longer than " + CLONE_SECONDS + " seconds on " + s); }
-            if (p.exitValue() != 0 && !Files.isDirectory(dir.resolve(".git"))) throw new IOException("git could not clone " + s + ": " + Acquisitions.compress(out.strip(), 300));
+            if (!p.waitFor(CLONE_SECONDS, TimeUnit.SECONDS)) { p.destroyForcibly(); plain.discard(); throw new IOException("git took longer than " + CLONE_SECONDS + " seconds on " + s); }
+            if (p.exitValue() != 0 && !Files.isDirectory(at.resolve(".git"))) { plain.discard(); throw new IOException("git could not clone " + s + ": " + Acquisitions.compress(out.strip(), 300)); }
         } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("interrupted while cloning " + s); }
         return new Repo(dir, nameOf(s), s, true);
     }

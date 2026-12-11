@@ -41,6 +41,8 @@ jobs:
       # the first tier: every test but those that start programs, open raw sockets or wait on real time (librarian/gates-only-tests.txt),
       # which run on the maintainers' machines before each release
       - run: ./gradlew :librarian:test :client:test -Ptier=one --console=plain
+      # the site's tools: the install count's digest, the file every install's check reads, and its check after a deploy
+      - run: python3 scripts/site/test_count_installs.py && python3 scripts/site/test_site_tools.py
       # What each test class took on this runner, the slowest first, in the job's log. The script's budget is set on the
       # development machine's cores, so here it is read and never fails the job.
       - name: The test classes' times

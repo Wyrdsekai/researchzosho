@@ -14,8 +14,10 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.time.ZonedDateTime;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.net.URI;
@@ -313,7 +315,7 @@ public final class Updater {
         StringBuilder b = new StringBuilder();
         b.append("installed: ").append(Version.string()).append(root == null ? " (from the source tree; updates are git pull)" : " at " + root).append('\n');
         if (l != null && l.installed().size() > 1) b.append("kept:      ").append(String.join(", ", l.installed())).append(" (researchzosho update back runs the one before)").append('\n');
-        b.append("latest:    ").append(latest == null ? "unknown (could not reach GitHub)" : latest).append('\n');
+        b.append("latest:    ").append(latest != null ? latest : !Version.isRelease() ? "not asked from the source tree" : "unknown (neither researchzosho.org nor GitHub answered)").append('\n');
         b.append("mode:      ").append(mode()).append(" (RESEARCHZOSHO_UPDATE = check | auto | off; researchzosho update auto on|off)").append('\n');
         if (updating()) b.append("an update is running now\n");
         if (latest != null && Version.isRelease() && Version.compare(latest, Version.string()) > 0)
@@ -335,7 +337,7 @@ public final class Updater {
     static Outcome nowLocked(Path root, String version, boolean restart, PrintStream out) {
         String have = installedVersion(root);
         String target = version != null ? version : Version.latest();
-        if (target == null) return new Outcome(false, have, have, "could not reach GitHub for the latest release", false, Result.FAILED);
+        if (target == null) return new Outcome(false, have, have, "could not reach researchzosho.org or GitHub for the latest release", false, Result.FAILED);
         if (Version.compare(target, have) <= 0) return new Outcome(false, have, target, "already " + have, false, Result.CURRENT);
         try {
             out.println("researchzosho: updating " + have + " to " + target);   // "to", not an arrow: a Windows console has no arrow and printed "?"
@@ -575,6 +577,24 @@ public final class Updater {
         for (String n : List.of("lib", "jre", "README.md", "LICENSE")) { try { deleteTree(l.root().resolve(n)); } catch (IOException ignored) { } }
     }
 
+    /** The first version that reads an encrypted library: a way back to one older is refused while a library here is encrypted or being converted. */
+    static final String READS_ENCRYPTED = "0.8.8";
+
+    /**
+     * Whether a library of this machine is encrypted or in the middle of a conversion: the person's own (and their settings folder's own
+     * content), or, with accounts on, any library the service keeps a key for or converts. A store that cannot be read is taken for one that
+     * does: a way back is refused rather than risked.
+     */
+    static boolean encryptedHere() {
+        try {
+            if (PersonEncryption.anyEncrypted(PersonEncryption.folder(LibraryStore.open()))) return true;
+            for (Path f : PersonEncryption.encryptedFolders()) if (PersonEncryption.anyEncrypted(f)) return true;   // every library this install encrypted, wherever its folder is
+        } catch (RuntimeException e) { return true; }
+        if (!AccountService.on()) return false;
+        try (AccountStore st = AccountService.openStore()) { return !st.keysByMaster().isEmpty() || !st.conversions().isEmpty(); }
+        catch (IOException | RuntimeException e) { return true; }
+    }
+
     /**
      * {@code researchzosho update back}: the version before the one that runs runs again, and the service restarts onto it at once. The one
      * gone back from stays beside it, and the auto mode does not take it again; {@code researchzosho update now} goes to it again.
@@ -596,6 +616,7 @@ public final class Updater {
         if (!l.versioned()) return new Outcome(false, have, have, "this install keeps one version; the way back is there after its next update, which keeps " + have + " beside the new one", false, Result.NOT_HERE);
         String prev = previous(l, have);
         if (prev == null) return new Outcome(false, have, have, "no version older than " + have + " is kept; nothing was changed", false, Result.FAILED);
+        if (Version.compare(prev, READS_ENCRYPTED) < 0 && encryptedHere()) return new Outcome(false, have, have, EncryptionWords.terminal(EncryptionWords.UPDATE_BACK, prev), false, Result.FAILED);   // that version takes an encrypted library for an empty one (stage 4b)
         point(l, prev);
         try { Files.createDirectories(heldMark().getParent()); Files.writeString(heldMark(), have + "\n", StandardCharsets.UTF_8); } catch (IOException ignored) { }
         out.println("researchzosho: " + prev + " runs again; " + have + " stays beside it");
@@ -612,11 +633,54 @@ public final class Updater {
         return below;
     }
 
+    /** The longest the nightly road waits before its check, so that the services of one time zone do not all ask in the same minute. */
+    static final long NIGHT_SPREAD_MS = 3_600_000;
+    /** Where the wait is drawn from, and how it is waited; a test seeds the one and stands in the other. */
+    static volatile Random nightRandom = new Random();
+    interface Sleeper { void sleep(long ms) throws InterruptedException; }
+    static volatile Sleeper sleeper = Thread::sleep;
+
+    /** A wait before the night's check: from none to an hour, never more. */
+    static long nightWait(Random r) { return r.nextLong(NIGHT_SPREAD_MS + 1); }
+
+    /**
+     * The nightly road, after the housekeeping (0.8.8): unless updates are off, a random wait of up to an hour, then the day's check for a
+     * newer version when it is due (at most one a day, whatever asked before), and in auto mode the update. In check mode too, so that a
+     * service nobody opens a page of still learns of a release, and is counted. Returns what the auto mode did, or "".
+     */
+    public static String nightly(LibraryStore store) {
+        if (mode().equals("off")) return "";
+        try { sleeper.sleep(nightWait(nightRandom)); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); return ""; }
+        String latest = Version.checkIfDue();
+        return maybeAuto(store, latest);
+    }
+
+    /**
+     * The account service's own daily check (0.8.8): at {@code hour} every day, after the same random wait, when it is due. The libraries
+     * under the service make none; the service checks, with its one id. A daemon thread, which never keeps a program alive.
+     */
+    public static Thread dailyCheck(int hour) {
+        Thread t = new Thread(() -> {
+            while (!Thread.currentThread().isInterrupted()) {
+                try {
+                    Thread.sleep(Math.max(60_000, Crews.millisUntil(hour, ZonedDateTime.now())));
+                    if (mode().equals("off")) continue;
+                    sleeper.sleep(nightWait(nightRandom));
+                    Version.checkIfDue();
+                } catch (InterruptedException e) { return; }
+                catch (RuntimeException e) { /* the next day tries again; the check keeps its own record of what failed */ }
+            }
+        }, "update-check");
+        t.setDaemon(true);
+        return t;
+    }
+
     /** The auto mode's turn: after the housekeeping, at once, whether or not a job runs (the jobs resume after the restart). Returns what it did, or "". */
-    public static String maybeAuto(LibraryStore store) {
+    static String maybeAuto(LibraryStore store, String latest) {
         if (!mode().equals("auto")) return "";
         boolean release = Version.isRelease();
-        String latest = release ? Version.latest() : null;
+        if (!release) latest = null;
         Path root = root();
         String whyNot = whyNot(release, latest, root == null ? Version.string() : installedVersion(root), held());
         if (!whyNot.isEmpty()) { Crews.log(store, "update", "auto: " + whyNot, 0); return ""; }   // said, so a night that did nothing is never silent
@@ -631,7 +695,7 @@ public final class Updater {
     /** Why the auto mode does nothing tonight, in a line for the log; "" when a newer release should be installed. {@code held}: the version gone back from. */
     static String whyNot(boolean release, String latest, String installed, String held) {
         if (!release) return "this is not an installed release, so nothing is installed";
-        if (latest == null) return "the latest release could not be read from GitHub; the next try is tomorrow night";
+        if (latest == null) return "the latest release could not be read from researchzosho.org or GitHub; the next try is tomorrow night";
         if (Version.compare(latest, installed) <= 0) return "up to date (" + installed + ")";
         if (held != null && Version.compare(latest, held) <= 0) return "you went back from " + held + " with researchzosho update back, so the auto-update waits for a release newer than it; researchzosho update now installs " + latest;
         return "";

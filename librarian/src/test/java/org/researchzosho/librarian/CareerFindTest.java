@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -175,7 +176,7 @@ class CareerFindTest {
                 + " This search paid for no web search; the detail is on the Career page, under Searches.", summary);
         assertTrue(said.contains("Reading the companies' openings, 4 of 4 done") && said.contains("Reading the openings nearest to what you want, 4 of 4 read"), said.toString());
         assertTrue(Files.list(CareerFind.dir(store, s).resolve("runs")).count() == 1, "a record of the search is kept");
-        JsonNode record = M.readTree(Files.list(CareerFind.dir(store, s).resolve("runs")).findFirst().orElseThrow().toFile());
+        JsonNode record = JsonFiles.read(M, Files.list(CareerFind.dir(store, s).resolve("runs")).findFirst().orElseThrow());
         assertEquals("{\"searches\":0,\"paid_searches\":0,\"paid_most\":37,\"paid\":{},\"free\":{},\"dollars\":{},\"lookups\":{\"searches\":0,\"paid\":0,\"paid_most\":20,\"known\":0,\"left\":0}}",
                 record.path("web_searches").toString(), "the record keeps what the search spent on web searches (0.8.5)");
         assertFalse(record.has("job"), "a search run in the terminal names no run");
@@ -258,7 +259,7 @@ class CareerFindTest {
         assertEquals(List.of(), asked.stream().filter(lookups::contains).toList(), "the second asks none of them again: " + asked);
         assertFalse(again.contains("Looking up the employers") || again.contains("look-up"), "the look-ups' account is the search's report, not its summary: " + again);
         Path newest = Files.list(CareerFind.dir(store, s).resolve("runs")).max(Path::compareTo).orElseThrow();
-        JsonNode l = M.readTree(newest.toFile()).path("web_searches").path("lookups");
+        JsonNode l = JsonFiles.read(M, newest).path("web_searches").path("lookups");
         assertTrue(l.path("searches").asInt(-1) == 0 && l.path("known").asInt() >= 3, "the second search's record: no look-up searched, what the library knew answered them: " + l);
         String past = CareerOpeningsPage.body(store, s, true, newest.getFileName().toString().replaceFirst("\\.json$", ""));
         assertTrue(past.contains("Looking up the employers (their careers pages, websites and sizes) took no search: what the library already knew of the employers answered " + l.path("known").asInt() + " look-ups."), past);

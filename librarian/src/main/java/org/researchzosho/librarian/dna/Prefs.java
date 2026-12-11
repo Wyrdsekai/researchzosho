@@ -1,5 +1,7 @@
 package org.researchzosho.librarian.dna;
 
+import org.researchzosho.files.KeyProblem;
+import org.researchzosho.files.Layer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -53,7 +55,7 @@ public final class Prefs {
     /** A test's own folder. */
     static volatile Path override;
     public static void useDir(Path dir) { override = dir; }
-    public static Path dir() { return override != null ? override : Config.home().resolve("prefs"); }
+    public static Path dir() { return override != null ? override : Layer.part(Config.home().resolve("prefs"), "prefs"); }   // the person's: through the file layer when one is asked for
     static Path file(String kind) { return dir().resolve(kind + "s.json"); }
 
     /** The file as it stands; the defaults, unsaved, when there is none. */
@@ -61,7 +63,7 @@ public final class Prefs {
         Prefs p = new Prefs(kind);
         Path f = file(kind);
         if (Files.isRegularFile(f)) {
-            try { p.read(Dna.M.readTree(Files.readString(f, StandardCharsets.UTF_8)), ""); return p; } catch (Exception e) { /* a broken file: the defaults, and the next save rewrites it */ }
+            try { p.read(Dna.M.readTree(Files.readString(f, StandardCharsets.UTF_8)), ""); return p; } catch (Exception e) { KeyProblem.loud(e); /* a broken file: the defaults, and the next save rewrites it */ }
         }
         p.addDefaults();
         return p;

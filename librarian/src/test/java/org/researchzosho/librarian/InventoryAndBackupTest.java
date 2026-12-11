@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.DiskNames;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -76,10 +77,12 @@ class InventoryAndBackupTest {
         for (int i = 0; i < 3; i++) Files.writeString(target.resolve("lib-2026-01-0" + (i + 1) + ".zip"), "old", StandardCharsets.UTF_8);
         Path zip = Backup.run(store, target, 2);
         assertTrue(Files.exists(zip));
+        DiskNames names = DiskNames.of(store.root());   // an encrypted library's backup holds its files as they lie, by their names on disk
         try (ZipFile z = new ZipFile(zip.toFile())) {
-            assertNotNull(z.getEntry("findings/F-0001-a.md"));
-            assertNotNull(z.getEntry("catalog/subjects.md"));
-            assertTrue(z.stream().noneMatch(e -> e.getName().startsWith(".index")), "the index is rebuildable, not backed up");
+            assertNotNull(z.getEntry(names.disk("findings/F-0001-a.md")));
+            assertNotNull(z.getEntry(names.disk("catalog/subjects.md")));
+            String index = names.disk(".index");
+            assertTrue(z.stream().noneMatch(e -> e.getName().startsWith(index)), "the index is rebuildable, not backed up");
         }
         try (var s = Files.list(target)) { assertEquals(2, s.count(), "pruned to keep=2: today's and the newest old one"); }
         assertEquals(tmp.resolve("lib-backups"), Backup.dir(store));

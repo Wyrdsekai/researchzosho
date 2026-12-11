@@ -141,8 +141,11 @@ public final class Gated {
         return costs(path);
     }
 
-    /** The endings of the model servers' paths whose calls cost: an answer, embeddings, a reranking. Each is asked for by POST. */
-    static final String[] COSTS = {"/chat/completions", "/completions", "/messages", "/responses", "/embeddings", "/rerank"};
+    /** The endings of the model servers' paths whose calls cost: an answer, embeddings, a reranking; Amazon Bedrock's Converse and InvokeModel. Each is asked for by POST. */
+    static final String[] COSTS = {"/chat/completions", "/completions", "/messages", "/responses", "/embeddings", "/rerank", "/converse", "/invoke"};
+
+    /** The setting that tells a library under an account service where its node's search gate is: set in every such library's environment, and in no other process's. */
+    public static final String SEARCH_GATE = "RESEARCHZOSHO_SEARCH_GATE";
     /** The endings of the paths the program looks at a model server with (GET), which cost nothing: its models, its properties, its slots, its health. */
     static final String[] LOOKS = {"/models", "/props", "/slots", "/running", "/health", "/api/tags", "/api/version"};
 

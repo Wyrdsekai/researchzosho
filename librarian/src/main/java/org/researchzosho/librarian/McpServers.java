@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -197,7 +198,7 @@ public final class McpServers {
         Path f = file(store);
         if (!Files.isRegularFile(f)) return new ArrayList<>();
         JsonNode j;
-        try { j = M.readTree(f.toFile()); } catch (IOException e) { throw new IOException("The list of MCP servers in " + f + " could not be read: " + e.getMessage()); }
+        try { j = JsonFiles.read(M, f); } catch (IOException e) { throw new IOException("The list of MCP servers in " + f + " could not be read: " + e.getMessage()); }
         List<Server> out = new ArrayList<>();
         for (JsonNode s : j.path("servers")) { Server x = Server.of(s); if (NAME.matcher(x.name).matches()) out.add(x); }
         return out;

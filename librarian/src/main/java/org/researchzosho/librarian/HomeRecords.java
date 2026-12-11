@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -93,7 +94,7 @@ public final class HomeRecords {
         Path f = file(store, city, state);
         try {
             if (Files.isRegularFile(f)) {
-                JsonNode j = M.readTree(f.toFile());
+                JsonNode j = JsonFiles.read(M, f);
                 LocalDate at = LocalDate.parse(j.path("at").asText("2000-01-01"));
                 boolean found = j.has("sales") || j.has("permits");
                 boolean researched = j.path("researched").asBoolean(false);
@@ -165,7 +166,7 @@ public final class HomeRecords {
             if (sales != null) o.set("sales", json(sales));
             if (permits != null) o.set("permits", json(permits));
             ArrayNode a = o.putArray("looked"); for (String x : looked) a.add(x);
-            M.writerWithDefaultPrettyPrinter().writeValue(f.toFile(), o);
+            JsonFiles.write(M.writerWithDefaultPrettyPrinter(), f, o);
         } catch (IOException ignored) { }
         return out;
     }

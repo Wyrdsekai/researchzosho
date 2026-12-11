@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -42,11 +43,21 @@ import org.researchzosho.Stopping;
  */
 public final class Bedrock {
 
-    public record Settings(String region, String profile) {
+    /**
+     * Where the models are. {@code gate} is the address of a node's gate for Bedrock in this region, given to a library under an account
+     * service in place of AWS's (0.8.8): its calls go there unsigned, and the gate signs them with the service's own AWS identity; "" for
+     * every other program, which signs its own.
+     */
+    public record Settings(String region, String profile, String gate) {
+        public Settings(String region, String profile) { this(region, profile, ""); }
         /** amazonaws.com everywhere but China. GovCloud has its own regions under the same name. */
         String suffix() { return region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com"; }
         public String runtimeHost() { return "bedrock-runtime." + region + "." + suffix(); }
         public String controlHost() { return "bedrock." + region + "." + suffix(); }
+        /** Whether the calls go through a node's gate, which signs them. */
+        public boolean gated() { return gate != null && !gate.isEmpty(); }
+        /** Where the runtime's calls go: the gate's address for it, else AWS's own. */
+        String runtimeBase() { return gated() ? gate : "https://" + runtimeHost(); }
     }
 
     /** One exchange with AWS, so that the tests can stand in for it. */
@@ -56,13 +67,16 @@ public final class Bedrock {
     /** What went wrong, in words for the person: what AWS said, and what usually puts it right. */
     public static final class Refused extends RuntimeException {
         public final int status;
-        public Refused(int status, String message) { super(message); this.status = status; }
+        /** What the server said, for the program to act on (a tool choice the model does not take, its output limit); never shown as it is. */
+        final String said;
+        public Refused(int status, String message) { this(status, message, message); }
+        Refused(int status, String message, String said) { super(message); this.status = status; this.said = said == null ? "" : said; }
     }
 
     private static final ObjectMapper J = new ObjectMapper();
     private static final HttpClient HTTP = Outbound.client(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build());
     private static final Transport REAL = (method, uri, headers, body, timeout) -> {
-        HttpRequest.Builder b = HttpRequest.newBuilder(uri).timeout(timeout);
+        HttpRequest.Builder b = Gated.request(uri.toString()).timeout(timeout);   // through a node's gate, a call that costs carries its use and its lane
         headers.forEach(b::header);
         b.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
         // waited for under the run's stop and a total limit that holds when AWS took the request and never answers
@@ -84,10 +98,21 @@ public final class Bedrock {
         this.settings = settings; this.transport = transport; this.credentials = credentials; this.pause = pause;
     }
 
-    /** Whether the drive setting means Bedrock: {@code bedrock}, {@code bedrock:<region>}, or the address of a bedrock-runtime endpoint. */
+    /** Whether the drive setting means Bedrock: {@code bedrock}, {@code bedrock:<region>}, or the address of a bedrock-runtime endpoint, also through a node's gate. */
     public static boolean is(String drive) {
-        String d = drive == null ? "" : drive.strip().toLowerCase(Locale.ROOT);
+        String d = drive == null ? "" : Gated.upstream(drive.strip()).toLowerCase(Locale.ROOT);
+        if (!d.contains("bedrock")) return false;   // most drives, asked often (every entry, every call): no pattern needed
         return d.equals("bedrock") || d.startsWith("bedrock:") || d.matches("https?://bedrock-runtime\\.[a-z0-9-]+\\.amazonaws\\.com(\\.cn)?(/.*)?");
+    }
+
+    /**
+     * AWS's own address of the Bedrock runtime a drive setting names ({@code bedrock}, {@code bedrock:<region>} or the address itself),
+     * the one form a node's gate and the model entries know it by; null for one that is not Bedrock, is a gate's already, or names no region.
+     */
+    public static String address(String drive, Function<String, String> setting, Map<String, String> env) {
+        if (drive == null || !is(drive) || Gated.gated(drive.strip())) return null;
+        try { return "https://" + settings(drive, setting, env).runtimeHost(); }
+        catch (Refused noRegion) { return null; }
     }
 
     /** The region from the drive setting, else from the settings, else from the AWS environment. */
@@ -102,7 +127,7 @@ public final class Bedrock {
         if (region.isBlank()) throw new Refused(0, "Bedrock needs to know which AWS region your models are in, for example us-east-1. Add `--region us-east-1` to a `researchzosho bedrock` command, or put `bedrock.region = us-east-1` in the settings.");
         String profile = blankToEmpty(setting.apply("RESEARCHZOSHO_BEDROCK_PROFILE"));
         if (profile.isBlank()) profile = env.getOrDefault("AWS_PROFILE", "").strip();
-        return new Settings(region.toLowerCase(Locale.ROOT), profile);
+        return new Settings(region.toLowerCase(Locale.ROOT), profile, Gated.gated(d) ? d.replaceAll("/+$", "") : "");
     }
 
     private static String blankToEmpty(String s) { return s == null ? "" : s.strip(); }
@@ -116,12 +141,12 @@ public final class Bedrock {
         Integer most = MOST_OUTPUT.get(model);
         if (most != null && request.path("inferenceConfig").path("maxTokens").asInt(0) > most) ((ObjectNode) request.path("inferenceConfig")).put("maxTokens", most);
         dump(request);
-        URI uri = URI.create("https://" + settings.runtimeHost() + "/model/" + SigV4.encode(model) + "/converse");
+        URI uri = URI.create(settings.runtimeBase() + "/model/" + SigV4.encode(model) + "/converse");
         Answer a = null;
         for (int adjusted = 0; a == null; adjusted++) {
             try { a = call("POST", uri, request.toString(), timeout); }
             catch (Refused r) {
-                String said = r.getMessage().toLowerCase(Locale.ROOT);
+                String said = r.said.toLowerCase(Locale.ROOT);
                 Matcher limit = Pattern.compile("model limit of (\\d+)").matcher(said);
                 // some models on Bedrock take tools but no choice among them: ask again and let the model choose
                 if (adjusted < 2 && r.status == 400 && request.path("toolConfig").has("toolChoice") && said.contains("toolchoice")) request = Converse.withoutToolChoice(request);
@@ -151,7 +176,7 @@ public final class Bedrock {
         boolean cohere = model.toLowerCase(Locale.ROOT).contains("cohere");
         if (cohere) { body.putArray("texts").add(text); body.put("input_type", "search_document"); }
         else { body.put("inputText", text); if (dimensions > 0 && model.contains("v2")) { body.put("dimensions", dimensions); body.put("normalize", true); } }
-        Answer a = call("POST", URI.create("https://" + settings.runtimeHost() + "/model/" + SigV4.encode(model) + "/invoke"), body.toString(), Duration.ofSeconds(60));
+        Answer a = call("POST", URI.create(settings.runtimeBase() + "/model/" + SigV4.encode(model) + "/invoke"), body.toString(), Duration.ofSeconds(60));
         try {
             JsonNode n = J.readTree(a.body());
             JsonNode v = cohere ? n.path("embeddings").path(0) : n.path("embedding");
@@ -162,6 +187,26 @@ public final class Bedrock {
             return out;
         } catch (Refused r) { throw r; }
         catch (Exception e) { throw new Refused(a.status(), "Bedrock's embedding model " + model + " answered something that is not a vector."); }
+    }
+
+    /**
+     * What in an embedding request this program would never write ({@link #embed}), said for whoever runs a service; null when it is
+     * Titan's request ({@code inputText}, with {@code dimensions} and {@code normalize} or without) or Cohere's ({@code texts}, {@code input_type}).
+     */
+    public static String notOursToEmbed(JsonNode b) {
+        String never = Converse.keyAnywhere(b, Converse.NEVER);
+        if (never != null) return "the field " + never;
+        if (b.has("texts")) {
+            String odd = Converse.exactly(b, Map.of("texts", "array", "input_type", "string"), "an embedding request");
+            if (odd != null) return odd;
+            for (JsonNode t : b.path("texts")) if (!t.isTextual()) return "a text to embed that is not text";
+            return null;
+        }
+        String odd = Converse.only(b, Set.of("inputText", "dimensions", "normalize"), "an embedding request");
+        if (odd != null) return odd;
+        if (!b.path("inputText").isTextual()) return "an embedding request with no text";
+        if (b.has("dimensions") && !b.path("dimensions").canConvertToInt() || b.has("normalize") && !b.path("normalize").isBoolean()) return "dimensions or normalize of another kind";
+        return null;
     }
 
     /** A model or an inference profile the account can see in this region. {@code id} is what goes into the model setting. */
@@ -206,14 +251,18 @@ public final class Bedrock {
         return 32_000;
     }
 
-    /** One signed call. Throttling waits and asks again; credentials AWS refuses as run out are fetched anew once; anything else is said plainly. */
+    /**
+     * One signed call. Throttling waits and asks again; credentials AWS refuses as run out are fetched anew once; anything else is said plainly.
+     * Through a node's gate the call goes unsigned and no AWS identity is read here: the gate signs it with the service's own, and says
+     * in its own words what the service's AWS account refused.
+     */
     Answer call(String method, URI uri, String body, Duration timeout) {
         Outbound.owners(uri.getScheme() + "://" + uri.getAuthority());   // the owner's own AWS region: its host is made from their setting, and no list names every region
         byte[] bytes = body == null ? null : body.getBytes(StandardCharsets.UTF_8);
-        boolean refetched = false;
+        boolean refetched = false, gated = settings.gated();
         for (int attempt = 1; ; attempt++) {
-            AwsCredentials.Keys keys = credentials.apply(settings.profile());
-            Map<String, String> headers = new LinkedHashMap<>(SigV4.sign(method, uri, bytes == null ? null : "application/json", bytes, settings.region(), "bedrock", keys, Instant.now()));
+            Map<String, String> headers = new LinkedHashMap<>();
+            if (!gated) headers.putAll(SigV4.sign(method, uri, bytes == null ? null : "application/json", bytes, settings.region(), "bedrock", credentials.apply(settings.profile()), Instant.now()));
             if (bytes != null) headers.put("content-type", "application/json");
             Answer a;
             // a call that costs is held by the caps and settled from its answer, one send at a time (0.8.5); its model is in the address
@@ -237,14 +286,24 @@ public final class Bedrock {
                 r.initCause(e);
                 throw r;
             }
+            if (gated) Gated.throwIfRefused(a.status(), a.body());   // the gate's own no (a cap, the service's AWS account), in its words
             if (a.status() / 100 == 2) return a;
             String said = message(a.body()), kind = (a.body() + " " + said).toLowerCase(Locale.ROOT);
-            boolean staleKeys = a.status() == 403 && (kind.contains("expired") || kind.contains("security token") || kind.contains("invalidclienttokenid") || kind.contains("unrecognizedclient"));
+            boolean staleKeys = !gated && a.status() == 403 && (kind.contains("expired") || kind.contains("security token") || kind.contains("invalidclienttokenid") || kind.contains("unrecognizedclient"));
             if (staleKeys && !refetched) { AwsCredentials.forget(settings.profile()); refetched = true; continue; }
             boolean busy = a.status() == 429 || a.status() == 503 || kind.contains("throttl") || kind.contains("modelnotready") || kind.contains("serviceunavailable");
             if (busy && attempt < 5) { pause.accept(1500L * attempt * attempt); continue; }
+            if (gated) throw new Refused(a.status(), throughTheGate(a.status()), said);
             throw new Refused(a.status(), explain(a.status(), said, kind));
         }
+    }
+
+    /** What a person under an account service is told when the service's Bedrock did not answer the call: the service's words, nothing of AWS's. */
+    static String throughTheGate(int status) {
+        if (status == 400) return "The service's model did not take this request as it was asked.";
+        if (status == 429 || status == 503) return "The service's model is busy: it was asked several times. Ask again in a minute.";
+        if (status >= 500) return "The service's model did not answer. Ask again in a while.";
+        return "The service's model refused this request (HTTP " + status + ").";
     }
 
     private static String message(String body) {

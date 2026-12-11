@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.util.Iterator;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 /**
@@ -82,6 +85,125 @@ public final class Converse {
             // "auto" is Converse's own default, and it has no "none": the tools stay, because the history may hold their calls
         } else if (usesTools) throw new IllegalArgumentException("the conversation holds tool calls but the request lists no tools: Converse needs the tools to read them");
         return out;
+    }
+
+    // ---- what this program writes, and nothing else (0.8.8) ----
+
+    /** The top-level fields {@link #request} writes. */
+    static final Set<String> FIELDS = Set.of("system", "messages", "inferenceConfig", "toolConfig");
+    /** The fields of {@code inferenceConfig} it writes. */
+    static final Set<String> INFERENCE = Set.of("maxTokens", "temperature", "topP", "stopSequences");
+    /** The kinds of content block it writes; a block is one of them. */
+    static final Set<String> BLOCKS = Set.of("text", "image", "toolUse", "toolResult");
+    /** The picture formats it writes, each with its bytes in the request. */
+    static final Set<String> IMAGE_FORMATS = Set.of("png", "jpeg", "gif", "webp");
+    /** Fields that make Bedrock read something with the caller's AWS identity: never in a request of this program, at any depth. */
+    static final Set<String> NEVER = Set.of("s3Location", "bucketOwner");
+
+    /**
+     * What in a Converse request this program would never write, said for whoever runs a service; null when it is made only of what
+     * {@link #request} writes: the four fields above, messages of the user and the assistant made of text, pictures as their bytes, tool
+     * calls and tool results, the tools' specs and a choice among them. A node's gate signs a library's request only when this is null:
+     * whatever else Bedrock takes (a guardrail, a service tier, a document read from S3, fields of a model's own) is not the program's.
+     */
+    public static String notOurs(JsonNode r) {
+        String never = keyAnywhere(r, NEVER);
+        if (never != null) return "the field " + never;
+        String odd = only(r, FIELDS, "the request");
+        if (odd != null) return odd;
+        if (r.has("system")) {
+            if (!r.path("system").isArray()) return "a system that is not a list";
+            for (JsonNode b : r.path("system")) { odd = exactly(b, Map.of("text", "string"), "a system block"); if (odd != null) return odd; }
+        }
+        if (!r.path("messages").isArray()) return "no list of messages";
+        for (JsonNode m : r.path("messages")) {
+            odd = exactly(m, Map.of("role", "string", "content", "array"), "a message");
+            if (odd != null) return odd;
+            String role = m.path("role").asText();
+            if (!role.equals("user") && !role.equals("assistant")) return "the role " + role;
+            for (JsonNode block : m.path("content")) { odd = block(block); if (odd != null) return odd; }
+        }
+        if (r.has("inferenceConfig")) {
+            JsonNode c = r.path("inferenceConfig");
+            odd = only(c, INFERENCE, "inferenceConfig");
+            if (odd != null) return odd;
+            if (c.has("maxTokens") && !c.path("maxTokens").canConvertToInt()) return "a maxTokens that is not a whole number";
+            if (c.has("temperature") && !c.path("temperature").isNumber() || c.has("topP") && !c.path("topP").isNumber()) return "a temperature or topP that is not a number";
+            if (c.has("stopSequences") && !strings(c.path("stopSequences"))) return "stopSequences that are not words";
+        }
+        if (r.has("toolConfig")) {
+            JsonNode t = r.path("toolConfig");
+            odd = only(t, Set.of("tools", "toolChoice"), "toolConfig");
+            if (odd != null) return odd;
+            if (!t.path("tools").isArray()) return "toolConfig with no list of tools";
+            for (JsonNode tool : t.path("tools")) {
+                odd = exactly(tool, Map.of("toolSpec", "object"), "a tool");
+                if (odd == null) odd = exactly(tool.path("toolSpec"), Map.of("name", "string", "description", "string", "inputSchema", "object"), "a tool's spec");
+                if (odd == null) odd = exactly(tool.path("toolSpec").path("inputSchema"), Map.of("json", "object"), "a tool's input schema");
+                if (odd != null) return odd;
+            }
+            if (t.has("toolChoice")) {
+                JsonNode c = t.path("toolChoice");
+                boolean any = c.isObject() && c.size() == 1 && c.path("any").isObject() && c.path("any").isEmpty();
+                boolean tool = c.isObject() && c.size() == 1 && exactly(c.path("tool"), Map.of("name", "string"), "") == null;
+                if (!any && !tool) return "a tool choice other than any or one tool";
+            }
+        }
+        return null;
+    }
+
+    private static String block(JsonNode b) {
+        if (!b.isObject() || b.size() != 1) return "a content block that is not one of text, image, toolUse, toolResult";
+        String kind = b.fieldNames().next();
+        if (!BLOCKS.contains(kind)) return "a content block of the kind " + kind;
+        JsonNode v = b.path(kind);
+        return switch (kind) {
+            case "text" -> v.isTextual() ? null : "a text block that is not text";
+            case "image" -> {
+                String odd = exactly(v, Map.of("format", "string", "source", "object"), "a picture");
+                if (odd == null) odd = exactly(v.path("source"), Map.of("bytes", "string"), "a picture's source");
+                yield odd != null ? odd : IMAGE_FORMATS.contains(v.path("format").asText()) ? null : "a picture of the format " + v.path("format").asText();
+            }
+            case "toolUse" -> exactly(v, Map.of("toolUseId", "string", "name", "string", "input", "object"), "a tool call");
+            default -> {   // toolResult
+                String odd = exactly(v, Map.of("toolUseId", "string", "content", "array"), "a tool result");
+                if (odd == null) for (JsonNode part : v.path("content")) { odd = exactly(part, Map.of("text", "string"), "a tool result's part"); if (odd != null) break; }
+                yield odd;
+            }
+        };
+    }
+
+    /** Null when {@code n} is an object with no field outside {@code allowed}. */
+    static String only(JsonNode n, Set<String> allowed, String what) {
+        if (!n.isObject()) return what + " that is not an object";
+        for (Iterator<String> it = n.fieldNames(); it.hasNext(); ) { String f = it.next(); if (!allowed.contains(f)) return "the field " + f + " in " + what; }
+        return null;
+    }
+
+    /** Null when {@code n} is an object with exactly these fields, each of its kind: string, array or object. */
+    static String exactly(JsonNode n, Map<String, String> fields, String what) {
+        String odd = only(n, fields.keySet(), what);
+        if (odd != null) return odd;
+        for (Map.Entry<String, String> f : fields.entrySet()) {
+            JsonNode v = n.path(f.getKey());
+            boolean ok = switch (f.getValue()) { case "string" -> v.isTextual(); case "array" -> v.isArray(); default -> v.isObject(); };
+            if (!ok) return what + " whose " + f.getKey() + " is not " + (f.getValue().equals("array") ? "a list" : "an " + f.getValue());
+        }
+        return null;
+    }
+
+    private static boolean strings(JsonNode a) { if (!a.isArray()) return false; for (JsonNode x : a) if (!x.isTextual()) return false; return true; }
+
+    /** The first of {@code keys} that is a field name anywhere in {@code n}, at any depth; null when none is. */
+    static String keyAnywhere(JsonNode n, Set<String> keys) {
+        if (n.isObject()) for (Iterator<Map.Entry<String, JsonNode>> it = n.fields(); it.hasNext(); ) {
+            Map.Entry<String, JsonNode> e = it.next();
+            if (keys.contains(e.getKey())) return e.getKey();
+            String deeper = keyAnywhere(e.getValue(), keys);
+            if (deeper != null) return deeper;
+        }
+        else if (n.isArray()) for (JsonNode x : n) { String deeper = keyAnywhere(x, keys); if (deeper != null) return deeper; }
+        return null;
     }
 
     /** The same request without a forced tool choice: some models on Bedrock take tools but not a choice among them. */

@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.researchzosho.Config;
 import org.researchzosho.drive.DriveClient;
+import org.researchzosho.files.KeyProblem;
+import org.researchzosho.files.Layer;
 import org.researchzosho.tools.VideoText;
 
 import javax.imageio.ImageIO;
@@ -775,19 +777,23 @@ public final class Sift {
         }
     }
 
-    static Path thumbFile(String id) { return VideoRecall.work().resolve("thumbs").resolve(id + ".jpg"); }
+    /**
+     * Where a video's thumbnail is kept, under its id: a part of the home of its own ({@code thumbs}), encrypted where the home's content is:
+     * the small pictures show the videos a person looked at. Made when the first one is kept, never by a look.
+     */
+    static Path thumbFile(String id) { return Layer.part(VideoRecall.work().resolve("thumbs"), "thumbs").resolve(id + ".jpg"); }
 
-    /** A video's thumbnail, kept once fetched; null when it could not be had. */
+    /** A video's thumbnail, kept once fetched; null when it could not be had. The program fetches it and keeps it itself, through the file layer. */
     static byte[] thumbnail(String id) {
         Path f = thumbFile(id);
         try {
-            if (Files.isRegularFile(f)) return Files.readAllBytes(f);
+            if (Storyboards.held(f)) return Files.readAllBytes(f);
             byte[] b = picture(thumbnailUrl(id));
             if (b == null || b.length < 100) return null;
             Files.createDirectories(f.getParent());
             Files.write(f, b);
             return b;
-        } catch (IOException e) { return null; }
+        } catch (IOException e) { KeyProblem.loud(e); return null; }   // the part with its key missing: its sentence, never "could not be had"
     }
 
     /** The grid of a first sheet as kept: how many tiles it holds of the video, and the seconds between them. */
@@ -798,8 +804,8 @@ public final class Sift {
     /** The first sheet kept for a video: the one of a whole storyboard the look fetched, else the one the sift fetched; null when none. */
     static Path keptFirstSheet(String id) {
         Path dir = Storyboards.dir(VideoRecall.work(), id);
-        if (Files.isRegularFile(dir.resolve("sheets.json"))) for (String ext : new String[]{"webp", "png"}) { Path p = dir.resolve("sheet-000." + ext); if (Files.isRegularFile(p)) return p; }
-        for (String ext : new String[]{"webp", "png"}) { Path p = dir.resolve("first." + ext); if (Files.isRegularFile(p)) return p; }
+        if (Storyboards.held(dir.resolve("sheets.json"))) for (String ext : new String[]{"webp", "png"}) { Path p = dir.resolve("sheet-000." + ext); if (Files.isRegularFile(p)) return p; }
+        for (String ext : new String[]{"webp", "png"}) { Path p = dir.resolve("first." + ext); if (Storyboards.held(p)) return p; }
         return null;
     }
 
@@ -807,17 +813,18 @@ public final class Sift {
         Path dir = Storyboards.dir(VideoRecall.work(), id);
         for (String name : new String[]{"sheets.json", "first.json"}) {
             Path p = dir.resolve(name);
-            if (!Files.isRegularFile(p)) continue;
+            if (!Storyboards.held(p)) continue;
             try {
                 JsonNode o = M.readTree(Files.readString(p, StandardCharsets.UTF_8));
                 double fps = o.path("fps").asDouble(0);
                 double step = o.has("step") ? o.path("step").asDouble(0) : fps > 0 ? new Storyboards.Sheets(1, 1, fps, 0, List.of()).step() : 0;
                 return new FirstSheetGrid(o.path("rows").asInt(1), o.path("columns").asInt(1), step, o.path("duration").asDouble(0));
-            } catch (IOException | RuntimeException ignored) { }
+            } catch (IOException | RuntimeException e) { KeyProblem.loud(e); }
         }
         return null;
     }
 
+    /** A first sheet the helper fetched, kept by the program itself in the storyboards' part through the file layer, its folder made with it. */
     static void keepFirstSheet(String id, FirstSheet s) {
         if (s == null || s.image() == null) return;
         try {
@@ -828,7 +835,7 @@ public final class Sift {
             Path named = dir.resolve("first." + (file.getFileName().toString().endsWith(".webp") ? "webp" : "png"));
             Files.move(file, named, StandardCopyOption.REPLACE_EXISTING);
             Files.writeString(dir.resolve("first.json"), M.createObjectNode().put("rows", s.rows()).put("columns", s.columns()).put("step", s.step()).put("duration", s.duration()).toString() + "\n", StandardCharsets.UTF_8);
-        } catch (IOException ignored) { }
+        } catch (IOException e) { KeyProblem.loud(e); }
     }
 
     /** A kept first sheet as a PNG at least {@link #SHEET_WIDTH} wide, for the model, as the tiles go to it; null when it cannot be opened. */

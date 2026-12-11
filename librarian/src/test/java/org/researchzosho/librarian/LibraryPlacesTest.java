@@ -5,8 +5,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.researchzosho.Config;
+import org.researchzosho.files.Layer;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -101,11 +104,15 @@ class LibraryPlacesTest {
 
             // a pass that was cut off: the copy says so, and the next pass finishes it
             Files.writeString(copy.resolve("updating"), "2026-11-17T10:00:00Z\n");
-            Files.writeString(copy.resolve("files").resolve("library").resolve("raw").resolve("harbour.md" + LibraryPlaces.HALF), "half");
+            // the half-written file a pass leaves beside a file of the copy, as the pass writes it: beside the file's name on disk (an encrypted
+            // library's sealed), so planted round the layer, by java.io
+            Path whole = LibraryPlaces.Names.of(copy.resolve("files")).at(LibraryPlaces.library(copy.resolve("files")), "raw/harbour.md");
+            File half = new File(Layer.asItLies(whole).toFile().getPath() + LibraryPlaces.HALF);
+            try (FileOutputStream o = new FileOutputStream(half)) { o.write("half".getBytes(StandardCharsets.UTF_8)); }
             assertTrue(LibraryPlaces.lastCopy(lib.id()).interrupted());
             places.bringUp(lib, 4, true);
             assertFalse(LibraryPlaces.lastCopy(lib.id()).interrupted());
-            assertFalse(Files.exists(copy.resolve("files").resolve("library").resolve("raw").resolve("harbour.md" + LibraryPlaces.HALF)), "what was half written is gone");
+            assertFalse(half.exists(), "what was half written is gone");
 
             // the folder is lost and brought back from the copy: what the copy holds, a note the library shows, the old folder set aside
             Files.writeString(library.resolve("raw").resolve("after-the-copy.md"), "written after the last copy");
@@ -144,7 +151,9 @@ class LibraryPlacesTest {
             assertEquals(other.resolve("libraries").resolve(lib.name()).toAbsolutePath().normalize(), at);
             assertEquals(at.toString(), store.library(lib.id()).folder());
             Map<String, String> arrived = files(LibraryPlaces.library(at));
-            assertEquals(LibraryPlaces.library(lib).toAbsolutePath().normalize() + "\n", arrived.remove("catalog/" + LibraryPlaces.MOVED_FROM), "it says where it was, so its jobs' paths are put right at its start");
+            // where it was, in its catalog (a plain library) or in its folder's clear home (an encrypted one, which the service writes nothing into)
+            String note = LibraryPlaces.encrypted(at) ? Files.readString(LibraryPlaces.home(at).resolve(LibraryPlaces.MOVED_FROM)) : arrived.remove("catalog/" + LibraryPlaces.MOVED_FROM);
+            assertEquals(LibraryPlaces.library(lib).toAbsolutePath().normalize() + "\n", note, "it says where it was, so its jobs' paths are put right at its start");
             assertEquals(before, arrived, "the library as it was, file for file");
             assertFalse(Files.exists(LibraryPlaces.folder(lib)), "the old folder is not where it was");
             List<AccountStore.Aside> asides = store.asides(lib.id());

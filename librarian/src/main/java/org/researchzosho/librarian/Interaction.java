@@ -27,11 +27,16 @@ public final class Interaction {
     public static boolean interactive() {
         if (OVERRIDE != null) return OVERRIDE;
         Console c = System.console();
-        if (c == null) return false;
-        try {
-            Method m = Console.class.getMethod("isTerminal");
-            return (Boolean) m.invoke(c);
-        } catch (ReflectiveOperationException e) { return true; }   // Java 21: a console exists only for a terminal
+        Method m;
+        try { m = Console.class.getMethod("isTerminal"); } catch (NoSuchMethodException e) { m = null; }   // Java 21: a console exists only for a terminal
+        return terminal(c, m);
+    }
+
+    /** The decision itself, for any console and its isTerminal (null where the running Java has none): no console, no terminal. */
+    static boolean terminal(Object console, Method isTerminal) {
+        if (console == null) return false;
+        if (isTerminal == null) return true;
+        try { return Boolean.TRUE.equals(isTerminal.invoke(console)); } catch (ReflectiveOperationException | RuntimeException e) { return false; }
     }
 
     /** One line the person types, or null at the end of the input. */

@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -39,8 +40,9 @@ final class CapsStore implements AutoCloseable {
         p.setProperty("transaction_mode", "IMMEDIATE");
         Connection c = null;
         try {
-            if (f.getParent() != null) Files.createDirectories(f.getParent());
-            c = DriverManager.getConnection("jdbc:sqlite:" + f, p);
+            Path at = Layer.textExit(f);   // exit, stage 3: SQLite opens its file by its text, round any layer (layer-outside.txt)
+            if (at.getParent() != null) Files.createDirectories(at.getParent());
+            c = DriverManager.getConnection("jdbc:sqlite:" + at, p);   // exit, stage 3: SQLite opens its file by its text, round any layer (layer-outside.txt)
             try (Statement s = c.createStatement()) {
                 s.execute("PRAGMA journal_mode=WAL");
                 // the write-ahead file folded into the store every 200 pages and cut back to a megabyte after: the files never grow with the library's age

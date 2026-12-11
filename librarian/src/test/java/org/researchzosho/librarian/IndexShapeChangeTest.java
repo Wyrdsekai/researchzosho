@@ -18,7 +18,6 @@ import org.apache.lucene.search.KnnFloatVectorQuery;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.store.Directory;
-import org.apache.lucene.store.FSDirectory;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -88,7 +87,7 @@ class IndexShapeChangeTest {
 
     /** How 0.8.4 wrote a report into the index (450ac41f, LibrarianIndex.upsert(Investigation)). */
     static void olderUpsert(LibraryStore store, Investigation inv, Embeddings.Embedder e) throws Exception {
-        try (Directory dir = FSDirectory.open(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(new CJKAnalyzer()))) {
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); IndexWriter w = new IndexWriter(dir, new IndexWriterConfig(new CJKAnalyzer()))) {
             Document d = new Document();
             d.add(new StringField("id", inv.id(), Field.Store.YES));
             d.add(new StringField("kind", "investigation", Field.Store.YES));
@@ -105,7 +104,7 @@ class IndexShapeChangeTest {
     /** How 0.8.4 searched the index: its words in "text", its vectors in "vec", a saved page's parts folded into the page; the ids and kinds it would show. */
     static List<String> olderSearch(LibraryStore store, String query, float[] qv) throws Exception {
         List<String> out = new ArrayList<>();
-        try (Directory dir = FSDirectory.open(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) {
             IndexSearcher s = new IndexSearcher(r);
             StoredFields stored = s.storedFields();
             List<ScoreDoc> all = new ArrayList<>(List.of(s.search(new QueryParser("text", new CJKAnalyzer()).parse(QueryParser.escape(query)), 30).scoreDocs));
@@ -121,7 +120,7 @@ class IndexShapeChangeTest {
     }
 
     static int count(LibraryStore store, String field, String value) throws Exception {
-        try (Directory dir = FSDirectory.open(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) { return new IndexSearcher(r).count(new TermQuery(new Term(field, value))); }
+        try (Directory dir = LibrarianIndex.openDir(store.luceneDir()); DirectoryReader r = DirectoryReader.open(dir)) { return new IndexSearcher(r).count(new TermQuery(new Term(field, value))); }
     }
 
     @Test

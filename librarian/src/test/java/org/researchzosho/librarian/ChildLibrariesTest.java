@@ -99,9 +99,11 @@ class ChildLibrariesTest {
             assertEquals("off", env.get("RESEARCHZOSHO_UPDATE")); assertEquals("off", env.get("RESEARCHZOSHO_LOCAL_HELPERS")); assertEquals("off", env.get("RESEARCHZOSHO_SHARE"));
             assertEquals("8192", env.get("RESEARCHZOSHO_CTX")); assertEquals("Japanese", env.get("RESEARCHZOSHO_LANGUAGE_DEFAULT"), "an offer of a setting that is the library's own");
             assertEquals("/usr/bin", env.get("PATH")); assertEquals("en_US.UTF-8", env.get("LANG"));
+            // stage 4b: a service's library takes no single person's use lock, and is told what the service allows its keeper of encryption
+            assertEquals("on", env.get(UseLock.HOSTED)); assertEquals(Encryption.value(), env.get(ServiceEncryption.SERVICE_VALUE));
             // and every variable of the program's that is there now has a reason to be: a setting the service hands down, one it fixes, how Java runs, a host's key, or an offer
             Set<String> fixed = Set.of("RESEARCHZOSHO_LIBRARY", "RESEARCHZOSHO_HOME", "RESEARCHZOSHO_TRUSTED_PROXY", "RESEARCHZOSHO_FETCH_PRIVATE", "RESEARCHZOSHO_WEB_SIGNIN", "RESEARCHZOSHO_WEB_LOCAL", "RESEARCHZOSHO_UPDATE", "RESEARCHZOSHO_SHARE", "RESEARCHZOSHO_LOCAL_HELPERS", "RESEARCHZOSHO_LOG",
-                    "RESEARCHZOSHO_XMX", "RESEARCHZOSHO_JAVA", "RESEARCHZOSHO_JAVA_OPTS", "RESEARCHZOSHO_CTX", "RESEARCHZOSHO_RERANK", "RESEARCHZOSHO_ENRICH");
+                    "RESEARCHZOSHO_XMX", "RESEARCHZOSHO_JAVA", "RESEARCHZOSHO_JAVA_OPTS", "RESEARCHZOSHO_CTX", "RESEARCHZOSHO_RERANK", "RESEARCHZOSHO_ENRICH", UseLock.HOSTED, ServiceEncryption.SERVICE_VALUE);
             Set<String> known = new HashSet<>(); for (Settings.Setting s : Settings.known()) known.add(s.key());
             for (String k : env.keySet()) if (k.startsWith("RESEARCHZOSHO_") || k.startsWith("CODEZAIKU_"))
                 assertTrue(fixed.contains(k) || known.contains(k) || k.equals(NodeGates.SEARCH_GATE) || k.endsWith("_DEFAULT"), k + " is in a library's environment for no reason this test knows");

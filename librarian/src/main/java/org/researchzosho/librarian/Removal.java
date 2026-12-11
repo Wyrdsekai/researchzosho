@@ -1,5 +1,7 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.DiskNames;
+import org.researchzosho.files.PlainCopies;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -35,6 +37,7 @@ import java.util.HexFormat;
 import java.util.Locale;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -432,14 +435,30 @@ public final class Removal {
         String lib = root.getFileName() == null ? "library" : root.getFileName().toString();
         Pattern dated = Pattern.compile("^" + Pattern.quote(lib) + "-(\\d{4}-\\d{2}-\\d{2})\\.zip$");
         Set<String> copies = sha16 == null || sha16.isEmpty() ? Set.of() : Set.copyOf(Collection.copyNames(sha16));
+        // an encrypted library's backups hold its files as they lie (Backup): the picture's files are looked for by their names on disk,
+        // sealed under the library's key (a name is the same in every folder of a library)
+        List<String> named = new ArrayList<>(inside);
+        Set<String> copyNames = copies;
+        String collections = "catalog/images/collections/";
+        try {
+            DiskNames d = DiskNames.of(store.root());
+            if (d.sealed()) {
+                named.clear(); for (String i : inside) named.add(d.disk(i));
+                Set<String> c = new HashSet<>(); for (String n : copies) c.add(d.disk(n));
+                copyNames = c;
+                collections = d.disk("catalog/images/collections") + "/";
+            }
+        } catch (IOException noKey) { return ""; }
         List<String> days = new ArrayList<>();
+        String inCollections = collections;
+        Set<String> theCopies = copyNames;
         try (var s = Files.list(dir)) {
             for (Path z : s.sorted().toList()) {
                 Matcher m = dated.matcher(z.getFileName().toString());
                 if (!m.matches() || !Files.isRegularFile(z)) continue;
-                try (ZipFile zip = new ZipFile(z.toFile())) {
-                    boolean has = inside.stream().anyMatch(i -> zip.getEntry(i) != null);
-                    if (!has && !copies.isEmpty()) has = zip.stream().anyMatch(e -> e.getName().startsWith("catalog/images/collections/") && copies.contains(lastPart(e.getName())));
+                try (PlainCopies plain = PlainCopies.open(); ZipFile zip = new ZipFile(plain.in(z).toFile())) {
+                    boolean has = named.stream().anyMatch(i -> zip.getEntry(i) != null);
+                    if (!has && !theCopies.isEmpty()) has = zip.stream().anyMatch(e -> e.getName().startsWith(inCollections) && theCopies.contains(lastPart(e.getName())));
                     if (has) days.add(m.group(1));
                 } catch (IOException e) { days.add(m.group(1)); }
             }

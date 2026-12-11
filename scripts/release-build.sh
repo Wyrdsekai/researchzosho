@@ -17,7 +17,11 @@ for f in npm/package.json server.json plugins/researchzosho/.claude-plugin/plugi
 done
 grep -q "researchzosho:$VER\b" docker-compose.yml || { echo "docker-compose.yml does not name researchzosho:$VER" >&2; exit 1; }
 grep -q "\"identifier\": \"ghcr.io/wyrdsekai/researchzosho:$VER\"" server.json || { echo "server.json's image is not :$VER" >&2; exit 1; }
+# the site's answer to every install's daily check, {"latest":"<version>"}: written from this version, and refused when the
+# front page or the download page names another (in the private tree only: the site is not in the public one)
+if [ -d site ]; then python3 scripts/site/write-latest site "$VER"; fi
 ./gradlew -q :librarian:installDist
+export DO_NOT_TRACK=1   # the checks below run the program just built: a build machine is never counted (0.8.8)
 # every model row and pinned build the on-demand install would fetch must still resolve (a row went 404 upstream once, 2026-09-12)
 librarian/build/install/researchzosho/bin/researchzosho model check
 rm -rf dist && mkdir -p dist

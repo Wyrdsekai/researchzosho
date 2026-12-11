@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -255,7 +256,7 @@ public final class CareerLookups {
             try {
                 Path f = file(store);
                 if (!Files.isRegularFile(f)) return M.createObjectNode();
-                JsonNode j = M.readTree(f.toFile());
+                JsonNode j = JsonFiles.read(M, f);
                 return j instanceof ObjectNode o ? o : M.createObjectNode();
             } catch (IOException e) { return M.createObjectNode(); }
         }

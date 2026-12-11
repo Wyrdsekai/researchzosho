@@ -38,6 +38,7 @@ function Show($label, $text) { Write-Output "    $label"; foreach ($l in ($text 
 $W = Join-Path $env:TEMP ("rzv-" + [guid]::NewGuid().ToString().Substring(0,8)); New-Item -ItemType Directory -Path "$W\www", "$W\home" | Out-Null
 $env:RESEARCHZOSHO_PREFIX = "$W\prefix"; $env:RESEARCHZOSHO_CONFIG = "$W\config"; $env:RESEARCHZOSHO_LIBRARY = "$W\lib"
 $env:JAVA_OPTS = "-Duser.home=$W\home"; $env:RESEARCHZOSHO_DRIVE = 'http://127.0.0.1:9'
+$env:DO_NOT_TRACK = '1'   # a test install is never counted (0.8.8)
 $State = "$W\home\.researchzosho"
 $env:RESEARCHZOSHO_JAVA = 'C:\tools\jdk25\bin\java.exe'; $env:Path = 'C:\tools\jdk25\bin;' + $env:Path
 Copy-Item "$Dist\researchzosho-$Ver*.tar.gz" "$W\www\"; Copy-Item "$Dist\SHA256SUMS" "$W\www\"

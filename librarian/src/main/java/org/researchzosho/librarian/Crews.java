@@ -451,12 +451,17 @@ public final class Crews {
                 + (waiting == 0 ? "" : "; " + waiting + " left as " + (waiting == 1 ? "a draft that waits" : "drafts that wait") + " for the keeper's eye (researchzosho inbox lists " + (waiting == 1 ? "it" : "them") + ")");
     }
 
+    /**
+     * One line of the research log: the step's name, how long it took, and its outcome. Where the setting log_words keeps no words
+     * ({@link LogWords}), the outcome is only the number of the job or report it begins with, or nothing: a run's lines quote its
+     * sub-questions, the searches it made and its report's summary.
+     */
     static void log(LibraryStore store, String name, String outcome, long ms) {
         try {
             var f = store.root().resolve("catalog").resolve("crews.log");
             NotHolder.check(f);   // another process holds the library: its log is not this one's to write
             Files.createDirectories(f.getParent());
-            Files.writeString(f, Instant.now() + "\t" + name + "\t" + ms + "ms\t" + outcome.replaceAll("\\s+", " ") + "\n",
+            Files.writeString(f, Instant.now() + "\t" + name + "\t" + ms + "ms\t" + LogWords.of(store, outcome).replaceAll("\\s+", " ") + "\n",
                     StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException ignored) {
             // the log is telemetry; it never breaks a crew
@@ -645,7 +650,7 @@ public final class Crews {
                     log(store, "nightly", "begin (" + LocalDateTime.now().withNano(0) + ")", 0);
                     Service.rotate(Config.home().resolve("logs").resolve("librarian-serve.log"), 20L * 1024 * 1024);
                     fire.run();
-                    try { Updater.maybeAuto(store); }
+                    try { Updater.nightly(store); }   // the day's check for a newer version after a random wait, and in auto mode the update
                     catch (Throwable e) { log(store, "update", "FAILED: " + e, 0); }
                 } catch (InterruptedException e) {
                     return;

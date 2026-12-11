@@ -46,7 +46,12 @@ final class AccountActs {
             InetAddress from = x == null ? null : Proxy.client(x);
             return new By(account, via, from == null ? "" : from.getHostAddress());
         }
+        /** A program of the operator's (OperatorApi): named by its key's label, which is one of a kind. */
+        static By operator(AccountStore.OperatorKey key, HttpExchange x) { return person(key.label(), OPERATOR_KEY, x); }
     }
+
+    /** How an act done with an operator key is written down. */
+    static final String OPERATOR_KEY = "operator key";
 
     /** An act written to the audit log; a log that cannot be written is said in the service's log, and the act stands. */
     static void audit(AccountStore store, By by, String act, String subject, String library, ObjectNode detail) {
@@ -152,6 +157,7 @@ final class AccountActs {
      * its uses and its usage ({@link AccountStore#forgetAccount}).
      */
     static void remove(AccountStore store, AccountStore.Account a, By by) throws IOException {
+        String ref = store.accountRef(a.id());   // the reference of the program that made it, told with its removal; the store forgets it below
         PrintStream quiet = new PrintStream(OutputStream.nullOutputStream());
         for (AccountStore.Library l : store.librariesKeptBy(a.id())) {
             AccountsCli.places(store, l, "delete", null, true, quiet);
@@ -162,20 +168,31 @@ final class AccountActs {
         // account's name on it, after the account was removed)
         for (AccountStore.Library l : store.librariesOwnedBy(a.id())) {
             if (l.active()) continue;
-            for (AccountStore.Aside aside : store.asides(l.id())) store.asideDueNow(aside.path());
+            List<AccountStore.Aside> asides = store.asides(l.id());
+            for (AccountStore.Aside aside : asides) store.asideDueNow(aside.path());
             if (!l.state().equals("removed")) store.libraryState(l.id(), "removed");
+            // its key: at the sweep of its own removal's aside when it has one, which is due now; with none (a library being moved, or let go
+            // and stopped part way), destroyed here, since no sweep would
+            if (asides.stream().noneMatch(x -> x.why().equals("removed"))) LibraryKeys.destroy(store, l.id());
         }
-        // what it had open is closed now, with what it spent, before the plug-in hears the account is gone (round F, money 6)
-        Spending spending = Uses.spending(store, AccountService.issuer(""));
+        // what it had open is closed now, with what it spent, before the plug-in hears the account is gone (round F, money 6); the plug-in
+        // the service names, also from the command line's own process, which may not carry the setting (2026-12-10)
+        String plugin = PluginSpending.url(store);
+        Spending spending = Uses.spending(store, AccountService.issuer(""), plugin);
         for (AccountStore.Use u : store.openUses(a.id())) { try { Uses.end(store, spending, u.id(), "failed"); } catch (IOException e) { LOG.warn("The use {} could not be closed at the account's removal: {}", u.id(), e.getMessage()); } }
         store.forgetAccount(a.id());
         audit(store, by.actor().equals(a.id()) ? new By(by.actor(), by.via(), "") : by, "account_removed", a.id(), "", null);   // at its own word: none of its addresses kept
-        if (!Uses.builtIn()) toldRemoved(store, a.id());
+        if (plugin != null) toldRemoved(store, a.id(), ref);
     }
 
     /** An account removed, told to the spending plug-in by its id, through the outbox, in its order (BILL 12; SPENDING_PLUGIN.md, account_deleted). */
-    static void toldRemoved(AccountStore store, String account) throws IOException {
-        store.outboxAdd("del_" + account, Statement.M.createObjectNode().put("notice", "account_deleted").put("account", account).toString());
+    static void toldRemoved(AccountStore store, String account) throws IOException { toldRemoved(store, account, ""); }
+
+    /** The same, with the reference the program that made it gave it ("" for none): a billing program knows whose it was by its own. */
+    static void toldRemoved(AccountStore store, String account, String ref) throws IOException {
+        ObjectNode n = Statement.M.createObjectNode().put("notice", "account_deleted").put("account", account);
+        if (ref != null && !ref.isEmpty()) n.put("account_ref", ref);
+        store.outboxAdd("del_" + account, n.toString());
     }
 
     /** The accounts whose day has come, removed; the audit log's oldest pruned. For the service's scheduler. */
@@ -190,12 +207,23 @@ final class AccountActs {
 
     private static volatile long prunedAt = 0;
 
-    /** Once a day: the audit log's entries older than {@link #auditDays()} removed. */
+    /** Once a day: the audit log's entries older than {@link #auditDays()} removed, and the uses begun before then (2026-12-09). */
     static void prune(AccountStore store) {
         long now = System.currentTimeMillis();
         if (now - prunedAt < 86_400_000L) return;
         prunedAt = now;
+        pruneNow(store, now);
+    }
+
+    /**
+     * The pruning itself, as of {@code now}: the uses are kept as long as the audit log, by its setting, and each at least as long after it
+     * ended as what is counted late under it is still told ({@link Uses#LATE_MS}); what was counted under them stays.
+     */
+    static void pruneNow(AccountStore store, long now) {
         try { int n = store.auditPrune(now - auditDays() * 86_400_000L); if (n > 0) LOG.info("{} audit entries older than {} days removed.", n, auditDays()); }
         catch (IOException e) { LOG.warn("The audit log could not be pruned: {}", e.getMessage()); }
+        long cut = now - auditDays() * 86_400_000L;
+        try { int n = store.usesPrune(cut, Math.min(cut, now - Uses.LATE_MS)); if (n > 0) LOG.info("{} uses begun and ended more than {} days ago removed.", n, auditDays()); }
+        catch (IOException e) { LOG.warn("The uses could not be pruned: {}", e.getMessage()); }
     }
 }

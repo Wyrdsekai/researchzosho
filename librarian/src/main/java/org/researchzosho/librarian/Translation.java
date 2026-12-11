@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import org.researchzosho.tools.Outbound;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -1040,7 +1041,7 @@ public final class Translation {
         translated = new Doc(doc.format(), translatedTitle, code, chapters, translated.images(), meta);
         String footer = store.identity().name() + " · " + Translate.LANGUAGES.getOrDefault(code, code) + " · " + LocalDate.now();
         DocWriters.Written w = DocWriters.write(translated, fmt, footer);
-        Path output = out != null ? out : keptPath(cp, "output", () -> outputPath(in, null, code, fmt));
+        Path output = out != null ? out : keptPath(store.root(), cp, "output", () -> outputPath(in, null, code, fmt));
         Files.createDirectories(output.toAbsolutePath().getParent());
         AtomicWrite.bytes(output, w.bytes());
         long seconds = Math.max(1, (System.currentTimeMillis() - t0) / 1000);
@@ -1552,11 +1553,11 @@ public final class Translation {
     }
 
     /** A path chosen once and kept, so that a resumed translation writes the file it would have written. */
-    static Path keptPath(Checkpoint cp, String key, Supplier<Path> choose) {
+    static Path keptPath(Path root, Checkpoint cp, String key, Supplier<Path> choose) {
         JsonNode k = cp.get(key);
-        if (k != null && k.isTextual() && !k.asText().isBlank()) return Path.of(k.asText());
+        if (k != null && k.isTextual() && !k.asText().isBlank()) return Layer.kept(root, k.asText());
         Path p = choose.get();
-        cp.put(key, M.getNodeFactory().textNode(p.toAbsolutePath().normalize().toString()));
+        cp.put(key, M.getNodeFactory().textNode(Layer.keep(root, p)));   // the absolute place, as the released versions write it; read back through the library's layer
         return p;
     }
 
@@ -2298,10 +2299,13 @@ public final class Translation {
      * them is another translation. The notes are not in it: they change only where the doubts are written, after every call is made, and
      * the job's arguments keep the choice as it was filed.
      */
-    public static String basis(JsonNode job) {
+    public static String basis(JsonNode job) { return basis(null, job); }
+
+    /** The same, the document read through the library's file layer when it lies in the library ({@code store} null: as its path says). */
+    public static String basis(LibraryStore store, JsonNode job) {
         JsonNode a = job.path("args");
         String file;
-        try { Path path = Path.of(a.path("path").asText()); file = Files.isDirectory(path) || a.path("comic").asText("").equals("on") ? ComicPages.sha(path) : Checkpoint.sha(new String(Files.readAllBytes(path), StandardCharsets.ISO_8859_1)); }   // a comic: its file hashed as it is read, a volume being large; a folder of pages by its pages' names and sizes
+        try { Path path = store == null ? Layer.path(a.path("path").asText()) : Layer.kept(store.root(), a.path("path").asText()); file = Files.isDirectory(path) || a.path("comic").asText("").equals("on") ? ComicPages.sha(path) : Checkpoint.sha(new String(Files.readAllBytes(path), StandardCharsets.ISO_8859_1)); }   // a comic: its file hashed as it is read, a volume being large; a folder of pages by its pages' names and sizes
         catch (IOException | RuntimeException e) { file = "missing"; }
         String choice = a.path("choice").asText(""), quality = !choice.isEmpty() && tier(choice) != null ? tier(choice) : a.path("quality").asText("");
         String from = a.path("from").asText("");   // the language the person named, when they named one: another is another translation
@@ -2322,9 +2326,9 @@ public final class Translation {
      */
     public static String runJob(LibraryStore store, ObjectNode job, String driveUrl, String model, Consumer<ObjectNode> progress, BooleanSupplier stop, Checkpoint cp, Consumer<ObjectNode> facts) {
         JsonNode a = job.path("args");
-        Path in = Path.of(a.path("path").asText());
+        Path in = Layer.kept(store.root(), a.path("path").asText());   // the document, through the library's file layer when it lies in the library
         String quality = tierOf(a);   // the chat's question answered: a tier names the tier; a yes keeps the one asked for
-        Path out = a.path("out").asText("").isEmpty() ? null : Path.of(a.path("out").asText());
+        Path out = a.path("out").asText("").isEmpty() ? null : Layer.kept(store.root(), a.path("out").asText());
         boolean exports = out == null && !a.path("by").asText("").equals("cli");
         String judge = a.path("judge").asText(""), modelEntry = a.path("model_entry").asText(""), back = a.path("back").asText("");
         Seats seats = null;
@@ -2342,7 +2346,7 @@ public final class Translation {
                 if (spent >= Holds.micros(e.cap())) throw new Jobs.Failure("The model " + e.name() + " has spent " + Caps.dollarsUp(spent) + " this month against its cap of " + Spend.dollars(e.cap()) + ". The translation is not started. Raise the cap (researchzosho models set " + e.name() + " --cap <dollars>) or ask again with another model.");
             }
             ComicTranslation.Said comic = ComicTranslation.Said.of(a);
-            if (exports) { Path dir = Export.exportsDir(store); Files.createDirectories(dir); String q2 = quality; out = keptPath(cp, "output", () -> { try { return outputPath(in, dir, a.path("to").asText(), plan(store, in, a.path("to").asText(), a.path("as").asText(""), q2, model, "", "", a.path("from").asText(""), comic, false).as()); } catch (IOException e) { throw new UncheckedIOException(e); } }); }
+            if (exports) { Path dir = Export.exportsDir(store); Files.createDirectories(dir); String q2 = quality; out = keptPath(store.root(), cp, "output", () -> { try { return outputPath(in, dir, a.path("to").asText(), plan(store, in, a.path("to").asText(), a.path("as").asText(""), q2, model, "", "", a.path("from").asText(""), comic, false).as()); } catch (IOException e) { throw new UncheckedIOException(e); } }); }
             String notes = notes(a.path("notes").asText(""));   // as filed; a job filed before the choice existed takes the setting's
             // a comic whose language the run finds at its start tells it with its progress: the job's record holds it from that moment, so every place that shows the job says which language
             Consumer<ObjectNode> told = p -> { if (p != null && p.hasNonNull("found")) { ((ObjectNode) ran.get("ran")).put("from", p.path("found").asText()); facts.accept(ran); } if (progress != null) progress.accept(p); };

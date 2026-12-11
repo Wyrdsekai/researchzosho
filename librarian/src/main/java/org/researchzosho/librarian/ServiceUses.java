@@ -48,9 +48,23 @@ final class ServiceUses {
     /**
      * An end not taken yet: how the use ended, the service it is told to (the one this process ran under when the use ended, which let
      * it start), when it is told next, and how long it waited after its last refusal. Each end keeps its own: one the service keeps
-     * refusing, or one for a service that is gone, holds back no other, and is never told to another service.
+     * refusing, or one for a service that is gone, holds back no other, and is never told to another service. {@code why}: what stopped
+     * it, {@link #CAP} for a cap, "" for anything else (2026-12-09).
      */
-    private record Ending(String state, String at, long next, long waited, String key) { }
+    private record Ending(String state, String at, long next, long waited, String key, String why) { }
+
+    /**
+     * Why a use was stopped when a cap stopped it (2026-12-09): told beside the state {@code stopped}, which every service takes, and never
+     * as a state of its own, which a service of 0.8.7 and before writes down as {@code done}. The service writes the use down as capped.
+     */
+    static final String CAP = "cap";
+
+    /** The body an end is told with: the use, how it ended, the key it was given with, and why it stopped when a cap stopped it. */
+    static String endBody(String use, String state, String key, String why) {
+        ObjectNode b = Statement.M.createObjectNode().put("use", use).put("state", state).put("key", key);
+        if (why != null && !why.isEmpty()) b.put("why", why);
+        return b.toString();
+    }
 
     /** The key the service gave with each use this process started, which its end and its state are told with (round C, SEC 12). */
     private static final Map<String, String> KEYS = new ConcurrentHashMap<>();
@@ -101,7 +115,7 @@ final class ServiceUses {
                         try {
                             JsonNode j = Statement.M.readTree(Files.readString(f, StandardCharsets.UTF_8));
                             String use = j.path("use").asText(""), at = ServiceAccess.service;
-                            if (use.matches("[A-Za-z0-9_-]{1,64}") && at != null) PENDING.putIfAbsent(use, new Ending(j.path("state").asText("done"), at, 0, 0, j.path("key").asText("")));
+                            if (use.matches("[A-Za-z0-9_-]{1,64}") && at != null) PENDING.putIfAbsent(use, new Ending(j.path("state").asText("done"), at, 0, 0, j.path("key").asText(""), j.path("why").asText("")));
                         } catch (IOException | RuntimeException e) { /* half written: the next round */ }
                     }
                 } catch (IOException e) { /* read next round */ }
@@ -111,12 +125,12 @@ final class ServiceUses {
                 Ending d = e.getValue();
                 long now = System.currentTimeMillis();
                 if (d.next() > now) { soonest = Math.min(soonest, d.next()); continue; }
-                if (told(e.getKey(), d.state(), d.at(), d.key())) {
+                if (told(e.getKey(), d.state(), d.at(), d.key(), d.why())) {
                     PENDING.remove(e.getKey(), d);   // unless the same use ended again meanwhile
                     if (dir != null) { try { Files.deleteIfExists(dir.resolve(e.getKey() + ".json")); } catch (IOException ignored) { } }
                 } else {
                     long waited = Math.min(RETRY_MOST_MS, d.waited() <= 0 ? RETRY_MS : d.waited() * 2);
-                    Ending again = new Ending(d.state(), d.at(), System.currentTimeMillis() + waited, waited, d.key());
+                    Ending again = new Ending(d.state(), d.at(), System.currentTimeMillis() + waited, waited, d.key(), d.why());
                     PENDING.replace(e.getKey(), d, again);
                     soonest = Math.min(soonest, again.next());
                 }
@@ -128,12 +142,12 @@ final class ServiceUses {
     }
 
     /** One end told to the service at {@code at}: whether it took it. */
-    private static boolean told(String use, String state, String at, String key) {
+    private static boolean told(String use, String state, String at, String key, String why) {
         if (at == null) return false;
         try {
             Outbound.owners(at);   // the account service this library runs under
             HttpResponse<String> r = HTTP.send(HttpRequest.newBuilder(URI.create(at + Uses.END)).timeout(Duration.ofSeconds(15)).header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(Statement.M.createObjectNode().put("use", use).put("state", state).put("key", key).toString(), StandardCharsets.UTF_8)).build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    .POST(HttpRequest.BodyPublishers.ofString(endBody(use, state, key, why), StandardCharsets.UTF_8)).build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (r.statusCode() == 200) KEYS.remove(use);
             return r.statusCode() == 200;
         } catch (IOException e) { return false; }
@@ -219,17 +233,20 @@ final class ServiceUses {
      * Tells the service a use ended ({@code done}, {@code stopped}, {@code failed}): kept in the library's folder first, so a library that
      * stops before the service has taken it tells it again at its next start, and told until the service takes it.
      */
-    static void end(String use, String state) {
+    static void end(String use, String state) { end(use, state, ""); }
+
+    /** The same, saying why it stopped: {@link #CAP} when a cap stopped it, "" for anything else. */
+    static void end(String use, String state, String why) {
         String at = ServiceAccess.service;
         if (use == null || !use.matches("[A-Za-z0-9_-]{1,64}") || at == null) return;
         String key = keyOf(use);
-        PENDING.put(use, new Ending(state, at, 0, 0, key));   // told at once, to the service that let it start
+        PENDING.put(use, new Ending(state, at, 0, 0, key, why == null ? "" : why));   // told at once, to the service that let it start
         Path dir = ENDING.get();
         if (dir != null) {
             try {
                 Files.createDirectories(dir);
                 Path half = dir.resolve(use + ".json.half");
-                Files.writeString(half, Statement.M.createObjectNode().put("use", use).put("state", state).put("key", key).toString(), StandardCharsets.UTF_8);
+                Files.writeString(half, endBody(use, state, key, why), StandardCharsets.UTF_8);
                 Files.move(half, dir.resolve(use + ".json"), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (IOException e) { LOG.warn("The end of the use {} could not be kept in the library's folder ({}); it is told from memory.", use, e.getMessage()); }
         }
@@ -242,13 +259,16 @@ final class ServiceUses {
      * reply, so every call whose answer was read is in it. Null when the service did not say: it could not be reached or did not take the
      * end now (the end is then kept and told until taken, as {@link #end} does), or it had closed the use before.
      */
-    static Double endNow(String use, String state) {
+    static Double endNow(String use, String state) { return endNow(use, state, ""); }
+
+    /** The same, saying why it stopped: {@link #CAP} when a cap stopped it, "" for anything else. */
+    static Double endNow(String use, String state, String why) {
         String at = ServiceAccess.service;
         if (use == null || !use.matches("[A-Za-z0-9_-]{1,64}") || at == null) return null;
         try {
             Outbound.owners(at);   // the account service this library runs under
             HttpResponse<String> r = HTTP.send(HttpRequest.newBuilder(URI.create(at + Uses.END)).timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(Statement.M.createObjectNode().put("use", use).put("state", state).put("key", keyOf(use)).toString(), StandardCharsets.UTF_8)).build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    .POST(HttpRequest.BodyPublishers.ofString(endBody(use, state, keyOf(use), why), StandardCharsets.UTF_8)).build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (r.statusCode() == 200) {   // taken: never told again, whatever its answer says
                 KEYS.remove(use);
                 try {
@@ -258,7 +278,7 @@ final class ServiceUses {
             }
         } catch (IOException e) { /* told from now until taken */ }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-        end(use, state);
+        end(use, state, why);
         return null;
     }
 

@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -272,7 +273,7 @@ class CareerTownTest {
                 + "<button name=\"country\" value=\"Chile\">It is the one in Chile</button></form></p>"), "and on the page a button that changes it");
         assertFalse(CareerOpeningsPage.body(store, s, false).contains("name=\"country\""), "for those who may write");
         assertFalse(CareerOpeningsPage.body(store, s, true).contains("The one in Spain</button>"), "nothing is asked");
-        assertEquals("Spain", M.readTree(CareerCut.answersFile(store, s).toFile()).path("towns").path("Valdora").path("country").asText(), "kept with the person's answers");
+        assertEquals("Spain", JsonFiles.read(M, CareerCut.answersFile(store, s)).path("towns").path("Valdora").path("country").asText(), "kept with the person's answers");
         assertEquals(List.of("Valdora/"), looked, "nothing looked up yet");
         // the next search: the towns near it are looked up with the country, and nothing is asked
         Cut next = CareerCut.current(store, s);
@@ -334,7 +335,7 @@ class CareerTownTest {
         assertTrue(CareerCut.townAsked(CareerCut.kept(store, s), "researchzosho career").endsWith("To change it, type researchzosho career town Valdora, Chile."));
         // the page's button beside what was taken
         p.page(store, Patrons.Patron.PERSON, "/career/openings", "POST", Map.of(), Map.of("op", "town", "seeker", s.slug(), "town", "Valdora", "country", "Chile"));
-        assertEquals("Chile", M.readTree(CareerCut.answersFile(store, s).toFile()).path("towns").path("Valdora").path("country").asText(), "the answer replaced");
+        assertEquals("Chile", JsonFiles.read(M, CareerCut.answersFile(store, s)).path("towns").path("Valdora").path("country").asText(), "the answer replaced");
         Cut c = CareerCut.kept(store, s);
         assertEquals(List.of("Valdora", "Chile"), c.places());
         assertEquals(List.of("Chile"), c.around());
@@ -389,7 +390,7 @@ class CareerTownTest {
         Cut next = CareerCut.current(store, s);
         assertTrue(next.townsAt().get("Valdora").unplaced());
         assertTrue(CareerCut.townAsked(next, "/career").startsWith(had));
-        assertEquals(CareerCut.NEAR_LOOKUP, M.readTree(CareerCut.file(store, s).toFile()).path("near_lookup").asInt());
+        assertEquals(CareerCut.NEAR_LOOKUP, JsonFiles.read(M, CareerCut.file(store, s)).path("near_lookup").asInt());
         // a filter of 0.8.4, which kept no places: its towns near the town are the larger's, so it had taken the larger
         String v084 = old.replaceFirst(",\"around\":\\[\\],\"towns_at\":\\{.*\\}\\}$", "}");
         assertFalse(v084.contains("towns_at"), v084);

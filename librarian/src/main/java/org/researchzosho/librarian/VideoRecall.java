@@ -1,5 +1,7 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.KeyProblem;
+import org.researchzosho.files.Layer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -816,9 +818,31 @@ public final class VideoRecall {
      * kept under the frames ({@code scenes.txt}), so the video is fetched for them once, whichever library or model asks. Empty when
      * the video could not be had.
      */
+    /**
+     * Where a video's kept frames lie: a part of the home of their own ({@code frames}), encrypted where the home's content is (stage 3):
+     * the frames show what a person looked at.
+     */
+    static Path framesOf(String videoId) { return Layer.part(work().resolve("frames"), "frames").resolve(videoId); }
+
+    /**
+     * Where ffmpeg cuts a video's frames, which it writes by their names: the kept frames' own folder when it is plain; when it is encrypted,
+     * a scratch folder of the helper's own beside the small copies, clear, from which the kept frames are moved in and which goes after.
+     */
+    private static Path cutInto(Path dir, String videoId) throws IOException {
+        if (!Layer.encrypted(dir)) return dir;
+        Path cut = work().resolve("tmp").resolve(videoId + "-cut-" + Long.toHexString(System.nanoTime()));
+        Files.createDirectories(cut);
+        return cut;
+    }
+
+    /** The scratch folder of {@link #cutInto} removed, when it is one. */
+    private static void cutDone(Path cut, Path dir) { if (cut != dir) { try { LibraryPlaces.remove(cut); } catch (IOException ignored) { } } }
+
     static List<Path> sceneFrames(String videoId, Map<String, Path> fetched, Tally tally) {
+        Path dir = null, cut = null;
         try {
-            Path dir = work().resolve("frames").resolve(videoId), known = dir.resolve("scenes.txt");
+            dir = framesOf(videoId);
+            Path known = dir.resolve("scenes.txt");
             Files.createDirectories(dir);
             if (Files.isRegularFile(known)) {
                 List<Path> out = new ArrayList<>();
@@ -827,16 +851,17 @@ public final class VideoRecall {
             }
             Path file = smallCopy(videoId, fetched, tally);
             if (file == null) return List.of();
-            Video.Result sc = FFMPEG.run(List.of("ffmpeg", "-nostdin", "-loglevel", "info", "-i", file.toString(), "-vf", "select='gt(scene," + SCENE_CHANGE + ")',scale=640:-2,showinfo", "-vsync", "vfr", "-frames:v", "2000", "-q:v", "4", dir.resolve("s-%04d.jpg").toString()), Duration.ofMinutes(10));
+            cut = cutInto(dir, videoId);
+            Video.Result sc = FFMPEG.run(List.of("ffmpeg", "-nostdin", "-loglevel", "info", "-i", file.toString(), "-vf", "select='gt(scene," + SCENE_CHANGE + ")',scale=640:-2,showinfo", "-vsync", "vfr", "-frames:v", "2000", "-q:v", "4", cut.resolve("s-%04d.jpg").toString()), Duration.ofMinutes(10));
             List<Double> at = new ArrayList<>();
             Matcher pm = Pattern.compile("pts_time:\\s*([0-9.]+)").matcher(sc.out() == null ? "" : sc.out());
             while (pm.find()) at.add(Double.parseDouble(pm.group(1)));
-            List<Path> cut = new ArrayList<>();
-            try (var s = Files.list(dir)) { for (Path p : s.sorted().toList()) if (p.getFileName().toString().startsWith("s-")) cut.add(p); }
-            int keepEvery = Math.max(1, (int) Math.ceil((double) Math.min(cut.size(), at.size()) / SCENES_PER_VIDEO));
+            List<Path> shots = new ArrayList<>();
+            try (var s = Files.list(cut)) { for (Path p : s.sorted().toList()) if (p.getFileName().toString().startsWith("s-")) shots.add(p); }
+            int keepEvery = Math.max(1, (int) Math.ceil((double) Math.min(shots.size(), at.size()) / SCENES_PER_VIDEO));
             List<Path> out = new ArrayList<>();
-            for (int i = 0; i < cut.size(); i++) {
-                Path p = cut.get(i);
+            for (int i = 0; i < shots.size(); i++) {
+                Path p = shots.get(i);
                 if (i >= at.size() || i % keepEvery != 0) { Files.deleteIfExists(p); continue; }
                 int sec = (int) Math.round(at.get(i));
                 Path named = dir.resolve("t-" + sec + "s.jpg");   // a shot's own frame, apart from a frame cut at that whole second
@@ -847,7 +872,8 @@ public final class VideoRecall {
             StringBuilder b = new StringBuilder(); for (Path p : out) b.append(secondOf(p)).append("\n");
             Files.writeString(known, b.toString(), StandardCharsets.UTF_8);
             return out;
-        } catch (Exception e) { return List.of(); }
+        } catch (Exception e) { KeyProblem.loud(e); return List.of(); }   // the frames' part with its key missing: its sentence, never "no frames"
+        finally { if (cut != null) cutDone(cut, dir); }
     }
 
     /**
@@ -888,7 +914,7 @@ public final class VideoRecall {
      * one at every change of scene, since a shot of a few seconds falls between the fixed ones; empty when the video could not be had.
      */
     static List<Path> frames(String videoId) {
-        Path dir = work().resolve("frames").resolve(videoId);
+        Path dir = framesOf(videoId), cut = null;
         try {
             if (Files.isDirectory(dir)) { List<Path> have = framesIn(dir); if (!have.isEmpty()) return have; }
             Files.createDirectories(dir);
@@ -901,21 +927,22 @@ public final class VideoRecall {
                 try { duration = Double.parseDouble(FFMPEG.run(List.of("ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file.toString()), Duration.ofMinutes(2)).out().strip().split("\n")[0].strip()); } catch (Exception ignored) { }
                 int half = Math.max(1, FRAMES_PER_VIDEO / 2);
                 int every = Math.max(FRAME_EVERY_SECONDS, duration > 0 ? (int) Math.ceil(duration / half) : FRAME_EVERY_SECONDS);
-                Video.Result f = FFMPEG.run(List.of("ffmpeg", "-nostdin", "-loglevel", "error", "-i", file.toString(), "-vf", "fps=1/" + every + ",scale=640:-2", "-frames:v", String.valueOf(half), "-q:v", "4", dir.resolve("f-%04d.jpg").toString()), Duration.ofMinutes(10));
+                cut = cutInto(dir, videoId);
+                Video.Result f = FFMPEG.run(List.of("ffmpeg", "-nostdin", "-loglevel", "error", "-i", file.toString(), "-vf", "fps=1/" + every + ",scale=640:-2", "-frames:v", String.valueOf(half), "-q:v", "4", cut.resolve("f-%04d.jpg").toString()), Duration.ofMinutes(10));
                 if (f.code() != 0) return List.of();
                 List<Path> fixed = new ArrayList<>();
-                try (var s = Files.list(dir)) { for (Path p : s.sorted().toList()) if (p.getFileName().toString().startsWith("f-")) fixed.add(p); }
+                try (var s = Files.list(cut)) { for (Path p : s.sorted().toList()) if (p.getFileName().toString().startsWith("f-")) fixed.add(p); }
                 for (Path p : fixed) {
                     int n = Integer.parseInt(p.getFileName().toString().substring(2, 6));
                     Files.move(p, dir.resolve("t-" + ((n - 1) * every) + ".jpg"), StandardCopyOption.REPLACE_EXISTING);
                 }
                 // the changes of scene: showinfo says each kept frame's second; a frame within three seconds of a fixed one is not kept twice
-                Video.Result sc = FFMPEG.run(List.of("ffmpeg", "-nostdin", "-loglevel", "info", "-i", file.toString(), "-vf", "select='gt(scene," + SCENE_CHANGE + ")',scale=640:-2,showinfo", "-vsync", "vfr", "-frames:v", String.valueOf(half), "-q:v", "4", dir.resolve("s-%04d.jpg").toString()), Duration.ofMinutes(10));
+                Video.Result sc = FFMPEG.run(List.of("ffmpeg", "-nostdin", "-loglevel", "info", "-i", file.toString(), "-vf", "select='gt(scene," + SCENE_CHANGE + ")',scale=640:-2,showinfo", "-vsync", "vfr", "-frames:v", String.valueOf(half), "-q:v", "4", cut.resolve("s-%04d.jpg").toString()), Duration.ofMinutes(10));
                 List<Double> at = new ArrayList<>();
                 Matcher pm = Pattern.compile("pts_time:\\s*([0-9.]+)").matcher(sc.out() == null ? "" : sc.out());
                 while (pm.find()) at.add(Double.parseDouble(pm.group(1)));
                 List<Path> scenes = new ArrayList<>();
-                try (var s = Files.list(dir)) { for (Path p : s.sorted().toList()) if (p.getFileName().toString().startsWith("s-")) scenes.add(p); }
+                try (var s = Files.list(cut)) { for (Path p : s.sorted().toList()) if (p.getFileName().toString().startsWith("s-")) scenes.add(p); }
                 for (int i = 0; i < scenes.size(); i++) {
                     Path p = scenes.get(i);
                     if (i >= at.size()) { Files.deleteIfExists(p); continue; }
@@ -927,7 +954,8 @@ public final class VideoRecall {
                 }
             } finally { try { Files.deleteIfExists(file); } catch (IOException ignored) { } }
             return framesIn(dir);
-        } catch (Exception e) { return List.of(); }
+        } catch (Exception e) { KeyProblem.loud(e); return List.of(); }
+        finally { if (cut != null) cutDone(cut, dir); }
     }
 
     /** The kept frames of a folder, by their second. */
@@ -950,11 +978,11 @@ public final class VideoRecall {
      * moment's frame is never one nearby.
      */
     static byte[] frameAt(String videoId, int seconds, boolean shot) {
-        Path dir = work().resolve("frames").resolve(videoId);
+        Path dir = framesOf(videoId);
         try {
             Path p = dir.resolve("t-" + seconds + (shot ? "s" : "") + ".jpg");
             return Files.isRegularFile(p) ? Files.readAllBytes(p) : null;
-        } catch (IOException e) { return null; }
+        } catch (IOException e) { KeyProblem.loud(e); return null; }
     }
 
     /**
@@ -965,12 +993,18 @@ public final class VideoRecall {
         try {
             Path file = smallCopy(videoId, fetched, tally);
             if (file == null) return null;
-            Path dir = work().resolve("frames").resolve(videoId);
+            Path dir = framesOf(videoId);
             Files.createDirectories(dir);
-            Path out = dir.resolve("t-" + seconds + ".jpg");
-            Video.Result f = FFMPEG.run(List.of("ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-ss", String.valueOf(seconds), "-i", file.toString(), "-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "3", out.toString()), Duration.ofMinutes(2));
-            return f.code() == 0 && Files.isRegularFile(out) ? Files.readAllBytes(out) : null;
-        } catch (Exception e) { return null; }
+            Path cut = cutInto(dir, videoId);
+            try {
+                Path out = cut.resolve("t-" + seconds + ".jpg");
+                Video.Result f = FFMPEG.run(List.of("ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-ss", String.valueOf(seconds), "-i", file.toString(), "-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "3", out.toString()), Duration.ofMinutes(2));
+                if (f.code() != 0 || !Files.isRegularFile(out)) return null;
+                byte[] img = Files.readAllBytes(out);
+                if (cut != dir) Files.write(dir.resolve(out.getFileName().toString()), img);   // kept with the other frames, in their part
+                return img;
+            } finally { cutDone(cut, dir); }
+        } catch (Exception e) { KeyProblem.loud(e); return null; }
     }
 
     /** A small copy of a video, fetched through the helper once in a search and kept in {@code fetched} until the search ends; null when it could not be had. */

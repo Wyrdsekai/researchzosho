@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.JsonFiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -87,7 +88,7 @@ public final class HomeFind {
 
     static ObjectNode pages(LibraryStore store, Home.Search s) throws IOException {
         Path f = pagesFile(store, s);
-        return Files.isRegularFile(f) ? (ObjectNode) M.readTree(f.toFile()) : M.createObjectNode();
+        return Files.isRegularFile(f) ? (ObjectNode) JsonFiles.read(M, f) : M.createObjectNode();
     }
 
     /** What RentCast holds beyond what is fetched, for the cut as it stands; null when RentCast was not asked, or the cut has changed since. */
@@ -154,7 +155,7 @@ public final class HomeFind {
                 if (y.left() > 0) Home.log(store, s, new More(y.total(), offset + y.listings().size()).sentence() + " Narrow the radius (" + (cut.nearKm() > 0 ? cut.nearKm() + " km now" : "none set") + "), the budget or the kind to see fewer and nearer, or fetch the next " + Math.min(HomeSources.RENTCAST_PAGE, y.left()) + " with one more call: researchzosho home search --more, or the button on the Home page.");
             }
             Files.createDirectories(pagesFile(store, s).getParent());
-            M.writerWithDefaultPrettyPrinter().writeValue(pagesFile(store, s).toFile(), p);
+            JsonFiles.write(M.writerWithDefaultPrettyPrinter(), pagesFile(store, s), p);
         } else Home.log(store, s, "No RentCast key is set (" + HomeSources.RENTCAST_KEY + "), so the listings come from the web search's leads, the agents' own sites and what you save yourself; the portals' pages cannot be read by a program.");
         // the search engines' snippets: not again for a next page, and not in Japan
         for (String t : more || cut.inJapan() ? List.<String>of() : tenures) {
@@ -329,7 +330,7 @@ public final class HomeFind {
         o.put("aside", v.aside().size());
         Path d = s.dir(store).resolve("search").resolve("runs");
         Files.createDirectories(d);
-        M.writerWithDefaultPrettyPrinter().writeValue(d.resolve(o.path("at").asText().replace(":", "") + ".json").toFile(), o);
+        JsonFiles.write(M.writerWithDefaultPrettyPrinter(), d.resolve(o.path("at").asText().replace(":", "") + ".json"), o);
     }
 
     static String summary(View v, List<String[]> yields, int cards) {

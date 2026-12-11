@@ -339,14 +339,15 @@ class LibrarianClientQuickTest {
             "public final int status",
             "public final java.lang.String code");
 
-    /** The calls this change adds, and nothing else. */
+    /** The calls added since, and nothing else: the quick answer and the draft check (0.8.7), and the research call that takes the caller's own key (0.8.8). */
     static final List<String> ADDED = List.of(
             "public com.fasterxml.jackson.databind.JsonNode quick(java.lang.String)",
             "public com.fasterxml.jackson.databind.JsonNode quick(java.lang.String,int,int)",
             "public com.fasterxml.jackson.databind.JsonNode quick(java.lang.String,int,int,java.lang.String,java.util.List<java.lang.String>,java.lang.String)",
             "public com.fasterxml.jackson.databind.JsonNode verify(java.lang.String)",
             "public com.fasterxml.jackson.databind.JsonNode verify(java.lang.String,java.util.List<?>)",
-            "public com.fasterxml.jackson.databind.JsonNode verify(java.lang.String,java.util.List<?>,int,java.lang.String)");
+            "public com.fasterxml.jackson.databind.JsonNode verify(java.lang.String,java.util.List<?>,int,java.lang.String)",
+            "public com.fasterxml.jackson.databind.JsonNode research(java.lang.String,java.lang.String,int,int,java.util.List<java.lang.String>,java.lang.String,java.util.List<java.lang.String>,java.lang.String,java.lang.String)");
 
     static List<String> members(Class<?> c) {
         List<String> out = new ArrayList<>();

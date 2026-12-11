@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import org.researchzosho.files.Layer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -56,12 +57,12 @@ class InstalledLauncherTest {
         // a Java that prints the arguments it was given, one to a line
         Path java = Files.createDirectories(tmp.resolve("jdk").resolve("bin")).resolve("java");
         Files.writeString(java, "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n", StandardCharsets.UTF_8);
-        assertTrue(java.toFile().setExecutable(true));
+        assertTrue(Layer.asItLies(java).toFile().setExecutable(true));
         for (Path script : scripts()) {
             if (script.getFileName().toString().endsWith(".bat")) continue;
             Path bin = Files.createDirectories(tmp.resolve("app-" + script.getFileName()).resolve("bin"));
             Path launcher = Files.copy(script, bin.resolve(script.getFileName()));
-            assertTrue(launcher.toFile().setExecutable(true));
+            assertTrue(Layer.asItLies(launcher).toFile().setExecutable(true));
             String name = script.getFileName().toString();
 
             List<String> args = run(launcher, tmp, Map.of("RESEARCHZOSHO_JAVA_OPTS", opts));
