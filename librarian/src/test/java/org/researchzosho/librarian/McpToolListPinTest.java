@@ -35,6 +35,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * account at {@code /rpc} is listed its free tools, in the same order. The pinned file holds each tool's name and the SHA-256 of its
  * description and of its input schema as the server writes them, taken from the code before the titles and labels were added.
  * {@code library_remove}'s line was recorded again on 2026-12-06: its description and its {@code id}'s say it takes a kept picture too.
+ * {@code library_get}'s and {@code library_read}'s input schemas were recorded again on 2026-12-14: each takes {@code allow}, as
+ * {@code library_research} does, to read what a run that let something in filed ({@link HeldBack}).
  */
 class McpToolListPinTest {
     static final ObjectMapper M = new ObjectMapper();

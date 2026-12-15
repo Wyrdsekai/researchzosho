@@ -5,8 +5,10 @@ can be one on your own machine (llama.cpp, Ollama, LM Studio) or a hosted API wi
 the library already holds works without a model.
 
 The choice depends on **VRAM**: the memory on your graphics card, not the computer's RAM. `nvidia-smi`
-shows it on an NVIDIA card; on an AMD graphics chip it is what the BIOS set aside for it, and
-`researchzosho models` reads it from the machine. On a Mac with Apple silicon the card shares the machine's
+shows it on an NVIDIA card; on an AMD card it is the card's own memory. AMD graphics built into the
+processor (a Ryzen's) have little memory of their own and borrow the computer's RAM: `model install`
+counts what the BIOS set aside for them and half the RAM, never more than the system lets them borrow,
+and stops at 8 GB except on a Ryzen AI MAX. `researchzosho models` reads all of it from the machine. On a Mac with Apple silicon the card shares the machine's
 unified memory, of which `model install` counts seven tenths as the card's. This page has a measured recommendation
 for both kinds: the local models by card, first, and then the hosted models by what they got right,
 how long a run took and what it cost.

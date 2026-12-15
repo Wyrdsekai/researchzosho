@@ -2,6 +2,7 @@ package org.researchzosho.librarian.profiles;
 
 import org.researchzosho.librarian.Evidence;
 import org.researchzosho.librarian.Fields;
+import org.researchzosho.librarian.HeldBack;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.researchzosho.librarian.Patrons;
@@ -2032,7 +2033,7 @@ public final class GenealogyProfile implements Profile {
         Set<String> setAside = new HashSet<>();   // the people a disputed or retired claim is about
         {
             Graph g = FamilyPeople.view(store);
-            for (Finding f : store.scanFindings().findings()) if (f.state() == Finding.State.disputed || f.state() == Finding.State.retired) setAside.addAll(FamilyQuestions.peopleOf(g, f));
+            for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) if (f.state() == Finding.State.disputed || f.state() == Finding.State.retired) setAside.addAll(FamilyQuestions.peopleOf(g, f));
         }
         List<FamilyQuestions.Ask> namedTodo = new ArrayList<>(), plan = new ArrayList<>();
         Map<String, String> fromWaiting = new LinkedHashMap<>();   // person → the question already on the waiting list for them
@@ -2586,7 +2587,7 @@ public final class GenealogyProfile implements Profile {
             // the names as the entries write them, before the evidence links them: what tidy offers is the person's own join
             var g = FamilyPeople.unlinkedView(store);
             Map<String, Finding> findings = new LinkedHashMap<>();
-            for (Finding f : store.scanFindings().findings()) findings.put(f.id(), f);
+            for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) findings.put(f.id(), f);
             var pairs = FamilyNames.sameByName(g, Graph.differentPairs(store));
             // each pair laid out with what else agrees; a pair whose facts do not fit one person is left for the family to decide on its own
             List<String[]> join = new ArrayList<>(), held = new ArrayList<>();

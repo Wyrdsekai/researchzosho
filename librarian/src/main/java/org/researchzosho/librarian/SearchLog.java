@@ -129,10 +129,13 @@ public final class SearchLog {
      * an ordinary run on a name is not told what a family-history run searched for it. Then each of the run's fields adds what it works
      * out from the log ({@link Profile#knownBlock}).
      */
-    public static String block(LibraryStore store, String question, int k, List<String> fields) {
+    public static String block(LibraryStore store, String question, int k, List<String> fields) { return block(store, question, k, fields, HeldBack.ordinary(store)); }
+
+    /** The same for {@code reader}: the searches of a run that let in what it does not are left out, and counted ({@link HeldBack}). */
+    public static String block(LibraryStore store, String question, int k, List<String> fields, HeldBack.Reader reader) {
         try {
             List<Entry> answered = new ArrayList<>(), unanswered = new ArrayList<>();
-            for (Entry e : ofTheseFields(store, about(store, question), fields)) (e.failed() ? unanswered : answered).add(e);
+            for (Entry e : reader.keep(ofTheseFields(store, about(store, question), fields), Entry::job)) (e.failed() ? unanswered : answered).add(e);
             if (answered.isEmpty() && unanswered.isEmpty()) return "";
             // a search that did not answer once and answered later is an answered search
             unanswered.removeIf(f -> answered.stream().anyMatch(a -> a.where().equalsIgnoreCase(f.where()) && plain(a.query()).equals(plain(f.query()))));

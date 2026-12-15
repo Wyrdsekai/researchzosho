@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 import java.util.HashSet;
 import java.util.Locale;
@@ -120,6 +121,12 @@ public final class LibrarianReview {
     public Outcome review(Investigation inv) throws Exception {
         List<String> accepted = new ArrayList<>(), kept = new ArrayList<>(),
                 disputed = new ArrayList<>(), dupes = new ArrayList<>(), problems = new ArrayList<>();
+        // what the report's run let in (HeldBack): its claims are filed with it, held back as it is, and are weighed only against claims held
+        // back for the same; an ordinary report's claims only against ordinary ones. A claim of one kind is never grown, disputed or taken as
+        // the duplicate of a claim of the other, so nothing of a held report reaches an ordinary claim, and no ordinary claim is lost behind a held one
+        HeldBack.Ledger heldBack = HeldBack.ledger(store);
+        Set<String> letIn = heldBack.report(inv.id());
+        Predicate<String> sameHold = id -> heldBack.claim(id).equals(letIn);
         List<String> invUrls = numbered(inv.body());   // as the reviewer's model is shown them: S<n> is the report's own [n]
 
         // THE REPORT AGAINST ITS QUESTION, before any claim is read out of it. A report whose answer is on another subject yields no
@@ -275,7 +282,7 @@ public final class LibrarianReview {
             Finding personNo = null, libraryNo = null;
             if (triple != null) {
                 for (Finding other : store.scanFindings().findings()) {
-                    if (!sameTriple(other.triple(), triple)) continue;
+                    if (!sameTriple(other.triple(), triple) || !sameHold.test(other.id())) continue;
                     Finding.SetAside by = other.setAsideBy();
                     if (by == Finding.SetAside.person && personNo == null) personNo = other;
                     else if (by == Finding.SetAside.library && libraryNo == null) libraryNo = other;
@@ -292,7 +299,7 @@ public final class LibrarianReview {
             if (triple != null) {
                 String year = yearOf(held);
                 for (Finding other : store.scanFindings().findings()) {
-                    if (other.state() == Finding.State.retired || other.triple() == null) continue;
+                    if (other.state() == Finding.State.retired || other.triple() == null || !sameHold.test(other.id())) continue;
                     if (!other.triple().clashes(triple)) continue;
                     // the same relation at another date is a succession, not a contradiction: 54 metrics in 2021 and 42 in 2026 both stand, each for its date
                     String otherYear = heldYear(other);
@@ -302,7 +309,7 @@ public final class LibrarianReview {
             }
             List<LibrarianIndex.Hit> neighbors = new ArrayList<>();
             for (var h : index.search(title + " " + claim, 4)) {
-                if ("finding".equals(h.kind()) && !clashIds.contains(h.id())) neighbors.add(h);
+                if ("finding".equals(h.kind()) && !clashIds.contains(h.id()) && sameHold.test(h.id())) neighbors.add(h);
             }
             String verdict = "independent";
             String conflictId = null;
@@ -338,6 +345,7 @@ public final class LibrarianReview {
                     conflictId = v.path("id").asText(null);
                 }
             }
+            if (conflictId != null && !sameHold.test(conflictId)) { verdict = "independent"; conflictId = null; }   // the model named a claim it was not shown
             if ("duplicate".equals(verdict) && conflictId != null && store.finding(conflictId) != null) {
                 // CORROBORATION: the same claim again, from a source the existing finding does not have, is the second
                 // independent source the one-source rule waits for. The existing finding gains the source; a draft that
@@ -350,7 +358,7 @@ public final class LibrarianReview {
                 if (setAside == Finding.SetAside.library) { furtherSource(existing, cited, title, claim, inv, findingIds, problems); continue; }
                 Finding personCopy = null, libraryCopy = null;
                 if (existing.triple() != null) for (Finding other : store.scanFindings().findings()) {
-                    if (other.id().equals(existing.id()) || !sameTriple(other.triple(), existing.triple())) continue;
+                    if (other.id().equals(existing.id()) || !sameTriple(other.triple(), existing.triple()) || !sameHold.test(other.id())) continue;
                     Finding.SetAside by = other.setAsideBy();
                     if (by == Finding.SetAside.person && personCopy == null) personCopy = other;
                     else if (by == Finding.SetAside.library && libraryCopy == null) libraryCopy = other;

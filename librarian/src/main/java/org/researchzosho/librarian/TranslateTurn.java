@@ -486,7 +486,7 @@ final class TranslateTurn {
     /** A document on the shelves by its entry: its file where it lies when it is still there, else the shelved text as Markdown. */
     static Path fromShelves(LibraryStore store, String id) throws IOException {
         Path raw = RawCapture.find(store, id);
-        if (raw == null) return null;
+        if (raw == null || !HeldBack.ordinary(store).page(raw)) return null;   // the chat hands no held page to a translator (HeldBack)
         String[] parts = RawCapture.read(raw);
         if (parts[0].startsWith("file://")) { Path f = Layer.kept(store.root(), parts[0].substring(7)); if (Files.isRegularFile(f)) return f; }
         Path copy = Translation.inbox(store).resolve((parts[1].isBlank() ? "document" : parts[1]).replaceAll("[^A-Za-z0-9._ ()\\-\\p{L}\\p{N}]", "_") + ".md");

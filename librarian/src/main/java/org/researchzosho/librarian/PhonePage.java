@@ -243,7 +243,7 @@ final class PhonePage {
         r.put("takeUp", r.path("mine").asBoolean() && (capped || "failed".equals(v.state()) && raw.hasNonNull("kept_until") && Jobs.takesUp(raw)));   // its own failed run, still kept: it can be taken up again from here
         if (capped) r.put("said", Acquisitions.compress(raw.path("waiting").asText(""), 400));
         else if (!v.active() && !v.result().isBlank() && v.report().isEmpty()) r.put("said", Acquisitions.compress(v.result(), 300));   // a run that ended without a report says why (a cap, a stop, a failure)
-        if (!v.report().isEmpty()) { try { Investigation inv = store.investigation(v.report()); if (inv != null) r.put("title", inv.title()); } catch (IOException | RuntimeException ignored) { } }
+        if (!v.report().isEmpty() && HeldBack.ordinary(store).report(v.report())) { try { Investigation inv = store.investigation(v.report()); if (inv != null) r.put("title", inv.title()); } catch (IOException | RuntimeException ignored) { } }
         return r;
     }
 
@@ -295,6 +295,7 @@ final class PhonePage {
     static String read(LibraryStore store, Patrons.Patron patron, String id) throws IOException {
         if (!LibraryStore.safeName(id) || !id.matches("[IF]-\\d{4,}-[A-Za-z0-9_-]+")) throw ProtocolError.notFound("Not found.");
         boolean report = id.startsWith("I-");
+        if (!HeldBack.ordinary(store).entry(id)) throw ProtocolError.notFound(t("This is held back: the run that filed it let in what the library leaves out by default. It opens in the library's own pages on your computer."));   // the phone is not the library's own pages (HeldBack)
         Investigation inv = report ? store.investigation(id) : null;
         Finding claim = report ? null : store.finding(id);
         if (inv == null && claim == null) throw ProtocolError.notFound("Not found.");

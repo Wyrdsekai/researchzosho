@@ -339,7 +339,10 @@ class LibrarianClientQuickTest {
             "public final int status",
             "public final java.lang.String code");
 
-    /** The calls added since, and nothing else: the quick answer and the draft check (0.8.7), and the research call that takes the caller's own key (0.8.8). */
+    /**
+     * The calls added since, and nothing else: the quick answer and the draft check (0.8.7), the research call that takes the caller's own key
+     * (0.8.8), and after it the reading calls and the research call that take allow.
+     */
     static final List<String> ADDED = List.of(
             "public com.fasterxml.jackson.databind.JsonNode quick(java.lang.String)",
             "public com.fasterxml.jackson.databind.JsonNode quick(java.lang.String,int,int)",
@@ -347,7 +350,11 @@ class LibrarianClientQuickTest {
             "public com.fasterxml.jackson.databind.JsonNode verify(java.lang.String)",
             "public com.fasterxml.jackson.databind.JsonNode verify(java.lang.String,java.util.List<?>)",
             "public com.fasterxml.jackson.databind.JsonNode verify(java.lang.String,java.util.List<?>,int,java.lang.String)",
-            "public com.fasterxml.jackson.databind.JsonNode research(java.lang.String,java.lang.String,int,int,java.util.List<java.lang.String>,java.lang.String,java.util.List<java.lang.String>,java.lang.String,java.lang.String)");
+            "public com.fasterxml.jackson.databind.JsonNode research(java.lang.String,java.lang.String,int,int,java.util.List<java.lang.String>,java.lang.String,java.util.List<java.lang.String>,java.lang.String,java.lang.String)",
+            // 2026-12-15: allow on the reading calls and on research, for what a run that let something in filed (held back from a call without it)
+            "public com.fasterxml.jackson.databind.JsonNode get(java.lang.String,java.lang.String,java.util.List<java.lang.String>)",
+            "public com.fasterxml.jackson.databind.JsonNode read(java.lang.String,int,java.util.List<java.lang.String>)",
+            "public com.fasterxml.jackson.databind.JsonNode research(java.lang.String,java.lang.String,int,int,java.util.List<java.lang.String>,java.lang.String,java.util.List<java.lang.String>,java.lang.String,java.lang.String,java.util.List<java.lang.String>)");
 
     static List<String> members(Class<?> c) {
         List<String> out = new ArrayList<>();

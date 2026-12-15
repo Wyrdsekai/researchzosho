@@ -160,12 +160,17 @@ public final class Vault {
     static Map<String, String> notes(LibraryStore store) throws IOException {
         Map<String, String> notes = new TreeMap<>();      // relative path → content
 
-        List<Finding> findings = store.scanFindings().findings();
+        // a vault is a copy written out for another program: what a run that let something in filed is left out of it, and the Home note says how
+        // many items that was (HeldBack)
+        HeldBack.Reader reader = HeldBack.ordinary(store);
+        List<Finding> all = store.scanFindings().findings();
+        List<Finding> findings = reader.claims(all);
+        int leftOut = all.size() - findings.size();
         List<Investigation> investigations = new ArrayList<>();
         if (Files.isDirectory(store.investigationsDir())) {
             try (var s = Files.list(store.investigationsDir())) {
                 for (Path p : s.filter(p -> p.toString().endsWith(".md")).sorted().toList()) {
-                    try { investigations.add(Investigation.parse(Files.readString(p, StandardCharsets.UTF_8))); } catch (Exception ignored) { }
+                    try { Investigation inv = Investigation.parse(Files.readString(p, StandardCharsets.UTF_8)); if (reader.report(inv.id())) investigations.add(inv); else leftOut++; } catch (Exception ignored) { }
                 }
             }
         }
@@ -178,6 +183,7 @@ public final class Vault {
         if (Files.isDirectory(store.rawDir())) {
             try (var s = Files.list(store.rawDir())) {
                 for (Path p : s.filter(p -> p.toString().endsWith(".md")).sorted().toList()) {
+                    if (!reader.page(p)) { leftOut++; continue; }
                     String[] r = RawCapture.read(p);
                     String stem = p.getFileName().toString().replaceAll("\\.md$", "");
                     String title = r[1].isBlank() ? r[0] : r[1];
@@ -291,6 +297,8 @@ public final class Vault {
             .append("- [[Housekeeping]] — the searches kept up to date and the open questions the explorer draws from\n")
             .append("- Findings: ").append(findings.size()).append(" · Investigations: ").append(investigations.size()).append(" · Sources: ").append(sourceNoteByLocator.size()).append(" · Subjects: ").append(bySubject.size()).append('\n')
             .append("- Folders: `Findings/`, `Investigations/`, `Sources/`, `Subjects/`, `Things/` (people, places, works and the rest, with what connects them)\n");
+        if (leftOut > 0) home.append("\n").append(HeldBack.leftOut(leftOut, HeldBack.heldCategories(store), Chrome.now()))
+            .append(" ").append(Chrome.now().t("They open in the library itself.")).append("\n");
         notes.put("Home.md", home.toString());
         // what the housekeeping keeps running, and the questions it draws from: a read-only view of two catalog files
         StringBuilder hk = new StringBuilder("---\n"); kv(hk, "type", "housekeeping"); kv(hk, "title", "Housekeeping");

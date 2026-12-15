@@ -91,15 +91,25 @@ class Librarian:
             if not cursor:
                 return hits
 
-    def get(self, entry_id: str, find: Optional[str] = None) -> Dict[str, Any]:
-        """find (0.8.5): only the passages that hold these words, each with its section (passages[], found)."""
+    def get(self, entry_id: str, find: Optional[str] = None, allow: Optional[List[str]] = None) -> Dict[str, Any]:
+        """find (0.8.5): only the passages that hold these words, each with its section (passages[], found).
+        allow: what a research run let in that the library leaves out by default ("explicit", "howto"). What such a run
+        filed is given only to a call whose allow names every category it let in; without it the library answers
+        not_found, its message saying what the run let in. allow stands for the person's yes, as it does for a run:
+        send it only if the person said yes."""
         args: Dict[str, Any] = {"id": entry_id}
         if find:
             args["find"] = find
+        if allow:
+            args["allow"] = list(allow)
         return self._post("get", args)["entry"]
 
-    def read(self, locator: str, max_chars: int = 20000) -> Dict[str, Any]:
-        return self._post("read", {"locator": locator, "max_chars": max_chars})
+    def read(self, locator: str, max_chars: int = 20000, allow: Optional[List[str]] = None) -> Dict[str, Any]:
+        """A saved page's text. allow: as get takes it."""
+        args: Dict[str, Any] = {"locator": locator, "max_chars": max_chars}
+        if allow:
+            args["allow"] = list(allow)
+        return self._post("read", args)
 
     def established(self, claim: str) -> Dict[str, Any]:
         return self._post("established", {"claim": claim})
@@ -152,15 +162,20 @@ class Librarian:
     def research(self, question: str, mode: str = "broad", max_turns: Optional[int] = None,
                  sub_questions: Optional[List[str]] = None, sources: str = "both",
                  collections: Optional[List[str]] = None, max_minutes: Optional[int] = None,
-                 field: Optional[str] = None) -> Dict[str, Any]:
+                 field: Optional[str] = None, allow: Optional[List[str]] = None) -> Dict[str, Any]:
         """File an overnight ask. max_turns and max_minutes are ceilings, either, both or neither: the most
         model turns the whole run may spend, the most minutes it may take. With neither the run goes until
         the work is done. sub_questions (≤8) is the plan when you already have one.
         sources: both (shelves first) | shelves (the person's corpus only) | web; collections scope the shelves.
         field: the field the run is to be, one of the library's fields by name. A field that acts only when asked
         for (family history, say) joins the run only this way; without it, a question that looks like one of its
-        questions comes back with suggestion {field, why, how} in the result and is researched as ordinary research."""
+        questions comes back with suggestion {field, why, how} in the result and is researched as ordinary research.
+        allow: what this run lets in that the library leaves out by default, for this run only ("explicit", "howto";
+        "self-harm" is the person's yes to a question that reads as them asking about harming themselves). Send it only
+        if the person said yes."""
         body: Dict[str, Any] = {"question": question, "mode": mode, "sources": sources}
+        if allow:
+            body["allow"] = list(allow)
         if field:
             body["field"] = field.strip()
         if max_turns:

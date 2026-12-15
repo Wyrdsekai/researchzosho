@@ -86,8 +86,10 @@ public final class Enrichment {
         if (!Files.isDirectory(store.rawDir())) return new Outcome(0, 0, 0, problems);
         List<Path> raws;
         try (var l = Files.list(store.rawDir())) { raws = l.filter(p -> p.toString().endsWith(".md")).sorted().toList(); }
+        HeldBack.Reader reader = HeldBack.ordinary(store);   // a page only held runs read is not handed to the model that enriches (HeldBack)
         for (Path p : raws) {
             if (limit > 0 && files >= limit) break;
+            if (!reader.page(p)) continue;
             String name = p.getFileName().toString();
             String[] r = RawCapture.read(p);
             if (RawCapture.looksBinary(r[2])) continue;

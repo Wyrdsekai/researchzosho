@@ -439,7 +439,7 @@ public final class Surveys {
     /** The claim a survey filed for a name, the newest, or null. */
     public static Finding claimFor(LibraryStore store, String name) throws IOException {
         Finding best = null;
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (!f.title().startsWith(name + ": ")) continue;
             boolean ours = f.notes() != null && f.notes().stream().anyMatch(x -> "survey".equals(x.kind()));
             if (ours && (best == null || Council.moment(f.recordedAt()).compareTo(Council.moment(best.recordedAt())) > 0)) best = f;   // the newest by the moment, not its text

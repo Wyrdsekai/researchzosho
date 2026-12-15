@@ -107,7 +107,7 @@ public final class FamilySplit {
         Graph.Node old = g.node(id);
         List<String> notFound = new ArrayList<>(), notAbout = new ArrayList<>();
         int moved = 0;
-        List<Finding> all = store.scanFindings().findings();
+        List<Finding> all = HeldBack.ordinary(store).claims(store.scanFindings().findings());
         for (String want : claimIds) {
             Finding f = all.stream().filter(x -> x.id().equals(want) || x.id().startsWith(want + "-")).findFirst().orElse(null);
             if (f == null) { notFound.add(want); continue; }

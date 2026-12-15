@@ -72,6 +72,7 @@ final class ReadInTurn {
         if (report == null) return null;   // not a report this turn can name: the words may be a file's ("translate this file into Japanese"); {@link #UNRESOLVED} when nobody takes them
         Investigation inv;
         try { inv = store.investigation(report); } catch (Exception e) { inv = null; }
+        if (inv != null && !HeldBack.ordinary(store).report(inv.id())) inv = null;   // the chat hands no held report to a translator; the person opens it on its page (HeldBack)
         if (inv == null) return c.t("The library holds no report {0}.", report);
         String written = Translate.writtenIn(inv);
         String link = "/entry/" + report + "?in=" + ask.lang();

@@ -76,7 +76,7 @@ public final class FamilyChecks {
         Set<String> apart = Graph.differentPairs(store);
         Map<String, Map<String, List<String>>> sexes = FamilyKin.sexes(g);
         Map<String, Finding> findings = new LinkedHashMap<>();
-        for (Finding f : store.scanFindings().findings()) findings.put(f.id(), f);
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) findings.put(f.id(), f);
         Map<String, Life> lives = new LinkedHashMap<>();
         Map<String, List<String[]>> birthParents = new LinkedHashMap<>();   // child → [parent, claim]
         List<String[]> marriages = new ArrayList<>();                      // [a, b, claim]

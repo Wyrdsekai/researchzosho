@@ -54,7 +54,7 @@ public final class FamilyTree {
         if (start == null) start = g.node(g.nodeIdOf(KanjiForms.modern(focusName)));   // asked for as the register writes it (髙橋), held as a directory does (高橋)
         if (start == null) return new Tree(null, List.of(), List.of());
         Map<String, Finding> findings = new LinkedHashMap<>();
-        for (Finding f : store.scanFindings().findings()) findings.put(f.id(), f);
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) findings.put(f.id(), f);
         // the kinship claims, each turned the same way round: parent → child, spouse — spouse
         List<Link> all = new ArrayList<>();
         Map<String, String[]> facts = new LinkedHashMap<>();   // person → [born, died, work]

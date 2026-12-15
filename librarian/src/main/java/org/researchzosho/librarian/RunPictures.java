@@ -105,6 +105,11 @@ final class RunPictures {
     /** The seeing entry's tokens this run: prompt, cached, completion, in the tally's order. */
     private final long[] usage = new long[3];
 
+    /** What the run lets in and when it started: a picture it keeps that was not there before is recorded as its own ({@link HeldBack#kept}). */
+    private volatile Collection<String> letIn = List.of();
+    private volatile long since;
+    void letIn(Collection<String> allow, long startedMs) { this.letIn = allow == null ? List.of() : List.copyOf(allow); this.since = startedMs; }
+
     RunPictures(LibraryStore store, Consumer<String> log, BiConsumer<String, ObjectNode> event) {
         this.store = store; this.log = log == null ? s -> { } : log; this.event = event == null ? (t, o) -> { } : event;
         ModelEntries.Entry e = null;
@@ -1020,6 +1025,7 @@ final class RunPictures {
         Removal.keptWithoutTheLock();   // what an earlier keep of this thread left is not this one's
         try {
             Images.Kept k = Images.keep(store, j.found(), got, j.why(), "", j);
+            HeldBack.kept(store, k.raw(), letIn, since);   // a run that let something in: the picture is held back with what it filed
             held(k.id());
             Picture p = new Picture(k, j, sub, why, section == null ? "" : section);
             kept.add(p);

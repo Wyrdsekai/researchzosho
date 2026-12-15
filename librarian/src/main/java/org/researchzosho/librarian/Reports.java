@@ -31,7 +31,7 @@ public final class Reports {
     /** Accepted findings that look like the same claim (term overlap on title + body ≥ {@link #DUP_JACCARD}), for the person to merge by supersession. */
     public static String duplicates(LibraryStore store) throws IOException {
         List<Finding> live = new ArrayList<>();
-        for (Finding f : store.scanFindings().findings()) if (f.state() == Finding.State.accepted) live.add(f);
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) if (f.state() == Finding.State.accepted) live.add(f);
         List<String> pairs = new ArrayList<>();
         for (int i = 0; i < live.size(); i++) {
             Set<String> a = Frontier.terms(live.get(i).title() + " " + live.get(i).body());

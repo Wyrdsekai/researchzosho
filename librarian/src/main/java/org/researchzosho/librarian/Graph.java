@@ -161,7 +161,7 @@ public final class Graph {
         Relations wideRelations = lens == null ? new Relations(wide) : g.relations;
         for (Vocabulary.Term t : g.nodes.terms().values()) g.kinds.put(t.slug(), kindOf(t.description()));
         g.merges.putAll(merges(store));
-        List<Finding> all = store.scanFindings().findings();
+        List<Finding> all = HeldBack.ordinary(store).claims(store.scanFindings().findings());
         // a field's own view reads the names of each claim as the field linked them; the core graph never does
         if (lens != null && linked) g.links = lens.links(store, all);
         Map<String, Set<String>> runs = Fields.runs(store);
@@ -886,7 +886,7 @@ public final class Graph {
     /** The claims a node's name is written in, as subject or object. */
     static List<String> claimsOf(LibraryStore store, Graph g, String id) throws IOException {
         List<String> out = new ArrayList<>();
-        for (Finding f : store.scanFindings().findings())
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings()))
             if (f.state() != Finding.State.retired && f.triple() != null && (g.idOf(f, true).equals(id) || g.idOf(f, false).equals(id))) out.add(f.id());
         return out;
     }

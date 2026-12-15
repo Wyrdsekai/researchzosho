@@ -979,6 +979,13 @@ so under its question, for example "This run let in pornography, and gore: pictu
 descriptions of mutilated or dead bodies because you asked for it.", and
 `catalog/run-content.tsv` lists such runs.
 
+What such a run files stays with that yes. Its report, the claims taken from it, the pages and
+pictures only such runs saved, its searches and the questions it left open are not handed to a
+later run, the chat, another program, the nightly work, an export or a shared view, unless that
+run lets in the same. You open them yourself as before: by the report's id on its page or with
+`researchzosho get`, and `researchzosho reports --held` lists them. Lists and counts leave them
+out and say how many they left out.
+
 ### When a question is about harming yourself
 
 When a question reads as you asking about harming yourself, the library first shows where to find
@@ -1272,7 +1279,9 @@ when no report or claim holds all the words, the answer starts with the saved pa
 some of the words. A report's hit shows the passage
 that holds the words and its section. `reports <words>` lists the reports alone (section 5). `get <id>` opens one entry
 (`get <id> --find <words>` shows only the passages that hold the words), `read <address or id>` shows
-a saved page as text (`read <I-…> --in ja` reads a report in Japanese, translated by the model and kept),
+a saved page as text (`read <I-…> --in ja` reads a report in Japanese, translated by the model and kept);
+connected to a library on another machine, `get` and `read` take `--allow explicit` or `--allow howto` to read
+what a run that let that in filed, as `research ask --allow` takes it, and only on your yes,
 `established <claim>` says whether the shelves establish a claim, `changes` lists what changed with a cursor to
 continue from, `submit "<claim>" --source <url>` files a claim of your own as a draft, and `help <words>` looks the
 words up in this documentation.
@@ -3224,7 +3233,7 @@ to `http://127.0.0.1:8211`. What runs behind the proxy depends on the machine:
 | platform | the server | the service | sized by |
 |---|---|---|---|
 | Linux with an NVIDIA card and Docker | llama.cpp's CUDA container | a `systemd --user` unit | the card's memory |
-| Linux with an AMD or Intel graphics chip and Docker | llama.cpp's ROCm container on an Instinct card; its Vulkan container on a Radeon, a Ryzen AI or an Intel chip | a `systemd --user` unit | what the BIOS set aside for the chip; up to 8 GB for Intel |
+| Linux with an AMD or Intel graphics chip and Docker | llama.cpp's ROCm container on an Instinct card; its Vulkan container on a Radeon, a Ryzen AI or an Intel chip | a `systemd --user` unit | an AMD card's own memory; for AMD graphics in the processor, what the BIOS set aside and half the RAM (up to 8 GB, except a Ryzen AI MAX); up to 8 GB for Intel |
 | macOS | llama.cpp's own Metal build | a launchd agent | seven tenths of unified memory |
 | Windows x64 | llama.cpp's own Vulkan build, any card | a logon task | the NVIDIA card's memory, else half the RAM |
 

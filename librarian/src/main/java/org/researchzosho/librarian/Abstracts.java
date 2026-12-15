@@ -45,7 +45,7 @@ public final class Abstracts {
     /** The shelf for a subject: non-retired findings carrying it, accepted first. */
     public static List<Finding> shelf(LibraryStore store, String subject) {
         List<Finding> out = new ArrayList<>();
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (f.state() == Finding.State.retired || !f.subjects().contains(subject)) continue;
             out.add(f);
         }

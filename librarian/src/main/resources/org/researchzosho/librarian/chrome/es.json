@@ -4236,5 +4236,20 @@
  "The key file {0} is not there, so nothing was converted. Put back that file (from the copy you keep of it), then try again.": "El archivo de clave {0} no está, así que no se convirtió nada. Vuelva a poner ese archivo (de la copia que guarda) y luego inténtelo de nuevo.",
  "The conversion stopped at {0}: the disk said \"{1}\". Nothing is lost: it goes on from there the next time it is started.": "La conversión se detuvo en {0}: el disco dijo «{1}». No se ha perdido nada: sigue desde ahí la próxima vez que se inicie.",
  "A program has {0} open, and Windows does not let the file be removed or moved while it is. Close that program, then start the conversion again: nothing is lost, and it goes on from there.": "Un programa tiene {0} abierto, y Windows no deja quitar ni mover el archivo mientras lo tenga. Cierre ese programa y vuelva a iniciar la conversión: no se pierde nada y sigue desde ahí.",
- "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "El disco que guarda esta biblioteca no lleva diario ({0}): si se corta la corriente mientras se trabaja, puede perderse el archivo en el que se está trabajando. Guarde una copia de seguridad de la biblioteca hasta que el trabajo haya terminado."
+ "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "El disco que guarda esta biblioteca no lleva diario ({0}): si se corta la corriente mientras se trabaja, puede perderse el archivo en el que se está trabajando. Guarde una copia de seguridad de la biblioteca hasta que el trabajo haya terminado.",
+ "1 report is held back: its run let in {0}. {1}": "1 informe está retenido: su investigación dejó entrar {0}. {1}",
+ "{0} reports are held back: their runs let in {1}. {2}": "{0} informes están retenidos: sus investigaciones dejaron entrar {1}. {2}",
+ "explicit material": "material explícito",
+ "step-by-step instructions": "instrucciones paso a paso",
+ "1 item was left out: its run let in {0}.": "Se dejó fuera 1 elemento: su investigación dejó entrar {0}.",
+ "{0} items were left out: their runs let in {1}.": "Se dejaron fuera {0} elementos: sus investigaciones dejaron entrar {1}.",
+ "{0} lists them; each opens by its id.": "{0} los enumera; cada uno se abre por su id.",
+ "See what is held back": "Ver lo retenido",
+ "Held back": "Retenido",
+ "Nothing is held back: no research run let in what the library leaves out by default.": "No hay nada retenido: ninguna investigación dejó entrar lo que la biblioteca deja fuera por defecto.",
+ "Held back: what these runs filed is not handed to a later run, the chat, another program, the nightly work, an export or a shared view; a run that lets in the same is given it. Each opens by its id:": "Retenido: lo que archivaron estas investigaciones no se entrega a una investigación posterior, al chat, a otro programa, al trabajo nocturno, a una exportación ni a una vista compartida; una investigación que deje entrar lo mismo sí lo recibe. Cada uno se abre por su id:",
+ "They open in the library itself.": "Se abren en la propia biblioteca.",
+ "This is held back: the run that filed it let in what the library leaves out by default. It opens in the library's own pages on your computer.": "Esto está retenido: la investigación que lo archivó dejó entrar lo que la biblioteca deja fuera por defecto. Se abre en las páginas propias de la biblioteca en su ordenador.",
+ "This is held back: you see it here, and the chat's model does not.": "Esto está retenido: usted lo ve aquí y el modelo del chat no.",
+ "Its report {0} is held back from this conversation: its run let in {1}. Type /read {0} to see it here; the chat's model does not see it.": "Su informe {0} está retenido de esta conversación: su investigación dejó entrar {1}. Escriba /read {0} para verlo aquí; el modelo del chat no lo ve."
 }

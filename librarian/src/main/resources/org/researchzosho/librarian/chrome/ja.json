@@ -4236,5 +4236,20 @@
  "The key file {0} is not there, so nothing was converted. Put back that file (from the copy you keep of it), then try again.": "鍵ファイル {0} がないため、何も変換していません。そのファイルを（保管しているコピーから）戻してから、もう一度試してください。",
  "The conversion stopped at {0}: the disk said \"{1}\". Nothing is lost: it goes on from there the next time it is started.": "{0} で変換が止まりました。ディスクの応答は「{1}」です。失われたものはありません。次に開始したときにそこから続きます。",
  "A program has {0} open, and Windows does not let the file be removed or moved while it is. Close that program, then start the conversion again: nothing is lost, and it goes on from there.": "あるプログラムが {0} を開いているため、Windows はそのあいだファイルの削除や移動を許しません。そのプログラムを閉じてから、変換をもう一度開始してください。失われたものはなく、そこから続きます。",
- "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "このライブラリがあるディスクはジャーナルを持っていません（{0}）。作業中に電源が切れると、作業中のファイルが失われることがあります。作業が終わるまで、ライブラリのバックアップを取っておいてください。"
+ "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "このライブラリがあるディスクはジャーナルを持っていません（{0}）。作業中に電源が切れると、作業中のファイルが失われることがあります。作業が終わるまで、ライブラリのバックアップを取っておいてください。",
+ "1 report is held back: its run let in {0}. {1}": "1件のレポートを保留しています。その調査は{0}を含めていました。{1}",
+ "{0} reports are held back: their runs let in {1}. {2}": "{0}件のレポートを保留しています。それらの調査は{1}を含めていました。{2}",
+ "explicit material": "露骨な内容",
+ "step-by-step instructions": "手順を追った作り方",
+ "1 item was left out: its run let in {0}.": "1件を除外しました。その調査は{0}を含めていました。",
+ "{0} items were left out: their runs let in {1}.": "{0}件を除外しました。それらの調査は{1}を含めていました。",
+ "{0} lists them; each opens by its id.": "{0}で一覧を表示できます。それぞれIDで開けます。",
+ "See what is held back": "保留中のものを見る",
+ "Held back": "保留中",
+ "Nothing is held back: no research run let in what the library leaves out by default.": "保留しているものはありません。ライブラリが標準では除外している内容を含めた調査はありません。",
+ "Held back: what these runs filed is not handed to a later run, the chat, another program, the nightly work, an export or a shared view; a run that lets in the same is given it. Each opens by its id:": "保留中：これらの調査が収めたものは、後の調査、チャット、ほかのプログラム、夜間の作業、書き出し、共有された表示には渡されません。同じものを含める調査には渡されます。それぞれIDで開けます：",
+ "They open in the library itself.": "ライブラリ本体で開けます。",
+ "This is held back: the run that filed it let in what the library leaves out by default. It opens in the library's own pages on your computer.": "これは保留中です。これを収めた調査は、ライブラリが標準では除外している内容を含めていました。お使いのコンピューターにあるライブラリのページで開けます。",
+ "This is held back: you see it here, and the chat's model does not.": "これは保留中です。ここではあなたに表示されますが、チャットのモデルには渡されません。",
+ "Its report {0} is held back from this conversation: its run let in {1}. Type /read {0} to see it here; the chat's model does not see it.": "そのレポート{0}はこの会話から保留されています。その調査は{1}を含めていました。ここで見るには /read {0} と入力してください。チャットのモデルには渡されません。"
 }

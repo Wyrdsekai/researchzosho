@@ -168,8 +168,9 @@ public final class LibraryProtocol {
             }
             case "changes" -> {
                 ArrayNode ch = r.putArray("changes");
+                HeldBack.Reader reader = HeldBack.ordinary(store);   // an answer names nothing held back (HeldBack)
                 for (var c : Changes.tail(store, 500)) {
-                    if (c.at().compareTo(route.arg()) < 0) continue;
+                    if (c.at().compareTo(route.arg()) < 0 || !reader.entry(c.id())) continue;
                     ObjectNode o = ch.addObject();
                     o.put("seq", c.seq()); o.put("at", c.at()); o.put("kind", c.kind()); o.put("id", c.id()); o.put("event", c.event()); o.put("detail", c.detail());
                     if ("finding".equals(c.kind()) && entries.size() < k) {
@@ -432,6 +433,8 @@ public final class LibraryProtocol {
         if (before != null) r.put("before", before.toString());
         if (!subject.isEmpty()) r.put("subject", subject);
         r.put("total", rows.size());
+        ReportList.Held held = ReportList.held(store);   // the reports the list leaves out because their runs let in what this call does not (HeldBack)
+        if (held.reports() > 0) { ObjectNode h = r.putObject("held_back"); h.put("reports", held.reports()); ArrayNode a = h.putArray("let_in"); for (String c : held.letIn()) a.add(c); }
         if (!words.isEmpty()) {   // of them, the reports about the words (their question) and those that mention them (a section, the text, a translation)
             int about = 0; for (ReportList.Row row : rows) if (row.inQuestion()) about++;
             r.put("about_total", about);
@@ -636,7 +639,43 @@ public final class LibraryProtocol {
     }
 
     /** library_get: one entry in full, or {@code not_found}. */
-    public ObjectNode get(JsonNode args) throws IOException {
+    /**
+     * What a reading call is told of an entry that is held back ({@link HeldBack}): that it is, what its run let in, and who is given it.
+     * Nothing of the entry, and its number in place of its question's words.
+     */
+    ProtocolError heldBack(String id) { return heldBack(id, false); }
+
+    /** The same; {@code again} for library_get and library_read, the calls that take allow: the message says how a program is given it. */
+    ProtocolError heldBack(String id, boolean again) {
+        Set<String> cats = HeldBack.categoriesOf(store, List.of(id));
+        String number = id.matches("I-\\d+-.*") ? id.replaceFirst("^(I-\\d+)-.*$", "$1") : id.matches("F-\\d+-.*") ? id.replaceFirst("^(F-\\d+)-.*$", "$1") : id;   // a saved page's name is its date and a hash
+        List<String> json = new ArrayList<>(); for (String c : cats) json.add("\"" + c + "\"");
+        return ProtocolError.notFound("The entry " + number + " is held back: the run that filed it let in what the library leaves out by default (" + String.join(", ", cats)
+                + "), and a call that does not let the same in is not given it. The person opens it in the library's own pages or at its command line."
+                + (!again ? "" : " A program is given it by sending this call again with allow: [" + String.join(", ", json) + "], which stands for the person's yes, as it does "
+                + "for a research run: send it only if the person said yes."));
+    }
+
+    public ObjectNode get(JsonNode args) throws IOException { return get(args, readerOf(args), true); }
+
+    /**
+     * Who a reading call is ({@link HeldBack}): one that lets in what its {@code allow} names, read as library_research reads it
+     * ({@link #allowOf}), and that stands for the person's yes as it does for a run; without it, one that lets nothing in. The chat's
+     * model never sets it: the chat takes allow out of every call its model makes.
+     */
+    HeldBack.Reader readerOf(JsonNode args) {
+        List<String> allow = allowOf(args);
+        return allow.isEmpty() ? HeldBack.ordinary(store) : HeldBack.letting(store, allow);
+    }
+
+    /**
+     * library_get for {@code reader}: a program, a model in the chat, any call over the wire is a reader that lets nothing in; the person at
+     * the library's own command line, or typing /read in the chat, opens an entry by its id as before ({@link HeldBack#person}).
+     */
+    public ObjectNode get(JsonNode args, HeldBack.Reader reader) throws IOException { return get(args, reader, false); }
+
+    /** {@code again}: a refusal says how a program is given the entry, by sending the call again with allow (the wire's calls). */
+    ObjectNode get(JsonNode args, HeldBack.Reader reader, boolean again) throws IOException {
         Patrons.Patron patron = Patrons.Patron.from(args);
         Patrons.check(store, patron, Patrons.Level.read);
         String id = reqStr(args, "id");
@@ -649,6 +688,7 @@ public final class LibraryProtocol {
         ObjectNode e = entry(id, kindOf(id), true);
         if (e == null) { String full = byCode(id); if (full != null) { id = full; e = entry(id, kindOf(id), true); } }   // the short code the program prints, F-0012 (0.8.1)
         if (e == null) throw ProtocolError.notFound("No entry has the id " + id + ".");
+        if (!reader.entry(id)) throw heldBack(id, again);   // a program, or a model in the chat, whose allow does not cover what the entry's run let in (HeldBack)
         // format=claims: a report's claims as records — each with its source, confidence, state and what the checks made of it — for a
         // caller that folds a run into a table without parsing prose (0.5.4)
         if ("claims".equalsIgnoreCase(args.path("format").asText(""))) {
@@ -657,7 +697,7 @@ public final class LibraryProtocol {
             ArrayNode claims = r.putArray("claims");
             for (JsonNode fid : e.path("findings")) {
                 Finding f = store.finding(fid.asText());
-                if (f == null) continue;
+                if (f == null || !reader.claim(f)) continue;
                 ObjectNode c = claims.addObject();
                 c.put("id", f.id()); c.put("title", f.title()); c.put("text", f.body().strip());
                 c.put("confidence", f.confidence().name()); c.put("state", f.state().name());
@@ -776,7 +816,12 @@ public final class LibraryProtocol {
     }
 
     /** library_read: the captured raw text behind a source locator — the verbatim path. */
-    public ObjectNode read(JsonNode args) throws IOException {
+    public ObjectNode read(JsonNode args) throws IOException { return read(args, readerOf(args), true); }
+
+    /** library_read for {@code reader}, as {@link #get(JsonNode, HeldBack.Reader)}. */
+    public ObjectNode read(JsonNode args, HeldBack.Reader reader) throws IOException { return read(args, reader, false); }
+
+    ObjectNode read(JsonNode args, HeldBack.Reader reader, boolean again) throws IOException {
         Patrons.Patron patron = Patrons.Patron.from(args);
         Patrons.check(store, patron, Patrons.Level.read);
         String locator = reqStr(args, "locator");
@@ -784,6 +829,7 @@ public final class LibraryProtocol {
         if (max <= 0) throw ProtocolError.invalidArgs("max_chars must be a positive number.");
         Path p = rawFor(locator);
         if (p == null) throw ProtocolError.notFound("No saved page matches " + locator + ".");
+        if (!reader.page(p)) throw heldBack(p.getFileName().toString(), again);
         String[] raw = RawCapture.read(p);
         ObjectNode r = envelope();
         r.put("locator", raw[0].isEmpty() ? locator : raw[0]);
@@ -1195,6 +1241,7 @@ public final class LibraryProtocol {
         } else if (!raw.isEmpty()) {
             Path capture = RawCapture.find(store, raw);
             if (capture == null) throw ProtocolError.notFound("No document on the shelves is " + raw + ".");
+            if (!HeldBack.ordinary(store).page(capture)) throw heldBack(capture.getFileName().toString());   // a call's translator is given no held page (HeldBack)
             String[] parts = RawCapture.read(capture);
             file = parts[0].startsWith("file://") && Files.isRegularFile(Path.of(parts[0].substring(7))) ? Path.of(parts[0].substring(7)) : null;
             if (file == null) {   // the file is not on this machine: the shelved text is translated, as Markdown
@@ -2803,6 +2850,7 @@ public final class LibraryProtocol {
         if (Export.format(format) == null) throw ProtocolError.invalidArgs("format is pdf, docx (a Word file) or md (Markdown).");
         String in = args.path("in").asText("").strip();
         if (in.isEmpty() && !id.isEmpty()) in = ReadIn.of(store, patron);   // a report comes in the reader's own language, as its page does
+        if (!id.isEmpty()) { String full = Export.reportId(store, id); if (full != null && !HeldBack.ordinary(store).report(full)) throw heldBack(full); }
         Export.Made m = id.isEmpty() ? Export.dossier(store, subject, format, in) : Export.report(store, id, format, in);
         Path p = Export.save(store, m.file());
         ObjectNode r = envelope();
@@ -3699,7 +3747,10 @@ public final class LibraryProtocol {
         ObjectNode r = envelope();
         ArrayNode out = r.putArray("changes");
         long last = since;
+        HeldBack.Reader reader = HeldBack.ordinary(store);   // the feed a subscriber or a program follows names nothing held back (HeldBack)
         for (var c : Changes.since(store, since, limit)) {
+            last = c.seq();
+            if (!reader.entry(c.id())) continue;
             ObjectNode o = out.addObject();
             o.put("seq", c.seq()); o.put("at", c.at()); o.put("kind", c.kind()); o.put("id", c.id());
             o.put("event", c.event()); o.put("detail", c.detail());
@@ -4457,13 +4508,19 @@ public final class LibraryProtocol {
         ObjectNode counts = r.putObject("counts");
         ObjectNode findings = counts.putObject("finding");
         Map<String, Integer> byState = new TreeMap<>();
-        var scanned = store.scanFindings().findings();
+        HeldBack.Reader counting = HeldBack.ordinary(store);   // counts leave out what is held back (HeldBack), and say how many reports that is
+        var scanned = counting.claims(store.scanFindings().findings());
         for (Finding f : scanned) byState.merge(f.state().name(), 1, Integer::sum);
         for (var e : byState.entrySet()) findings.put(e.getKey(), e.getValue());
         findings.put("total", scanned.size());
-        counts.put("investigation", countFiles(store.investigationsDir(), ".md"));
+        HeldBack.Ledger held = counting.ledger();
+        int heldReports = 0, heldPages = 0;
+        for (String id : held.reports()) { Path f = LibraryStore.under(store.investigationsDir(), id + ".md"); if (f != null && Files.exists(f)) heldReports++; }
+        for (String name : held.pageNames()) { Path f = LibraryStore.under(store.rawDir(), name); if (f != null && Files.exists(f)) heldPages++; }
+        counts.put("investigation", countFiles(store.investigationsDir(), ".md") - heldReports);
         counts.put("article", countFiles(store.articlesDir(), ".md"));
-        counts.put("raw", countFiles(store.rawDir(), ".md"));
+        counts.put("raw", countFiles(store.rawDir(), ".md") - heldPages);
+        if (heldReports > 0) counts.put("held_back", heldReports);
         r.put("version", Version.string());
         counts.put("subject", (int) Related.counts(store).size());
         r.put("last_updated", lastUpdated());
@@ -4524,7 +4581,8 @@ public final class LibraryProtocol {
             try { offset = Integer.parseInt(cursorText); } catch (NumberFormatException e) { throw ProtocolError.invalidArgs("This cursor is not valid for this library."); }
         }
         List<ObjectNode> all = new ArrayList<>();
-        for (Finding f : store.scanFindings().findings()) {
+        HeldBack.Reader reader = HeldBack.ordinary(store);   // a program's list of resources: what is held back is not among them
+        for (Finding f : reader.claims(store.scanFindings().findings())) {
             all.add(resource("finding://" + f.id(), f.title(), "text/markdown"));
         }
         for (Path p : sorted(store.articlesDir(), ".md")) {
@@ -4532,6 +4590,7 @@ public final class LibraryProtocol {
             all.add(resource("article://" + id, articleMeta(p).getOrDefault("title", id), "text/markdown"));
         }
         for (Path p : sorted(store.rawDir(), ".md")) {
+            if (!reader.page(p)) continue;
             String[] raw = RawCapture.read(p);
             String loc = raw[0].isEmpty() ? p.getFileName().toString() : raw[0];
             all.add(resource("raw://" + loc, raw[1].isEmpty() ? loc : raw[1], "text/plain"));
@@ -4573,6 +4632,7 @@ public final class LibraryProtocol {
         if (uri.startsWith("finding://")) {
             Path p = LibraryStore.under(store.findingsDir(), name + ".md");
             if (p == null || !Files.exists(p)) throw ProtocolError.notFound(uri);
+            if (!HeldBack.ordinary(store).claim(name)) throw heldBack(name);
             text = Files.readString(p, StandardCharsets.UTF_8); mime = "text/markdown";
         } else if (uri.startsWith("article://")) {
             Path p = LibraryStore.under(store.articlesDir(), name + ".md");
@@ -4581,6 +4641,7 @@ public final class LibraryProtocol {
         } else if (uri.startsWith("raw://")) {
             Path p = rawFor(name);
             if (p == null) throw ProtocolError.notFound(uri);
+            if (!HeldBack.ordinary(store).page(p)) throw heldBack(p.getFileName().toString());
             text = RawCapture.read(p)[2]; mime = "text/plain";
         } else {
             throw ProtocolError.notFound(uri + " (schemes: finding://, article://, raw://)");
@@ -5005,7 +5066,8 @@ public final class LibraryProtocol {
     List<ObjectNode> frontierList(boolean hints) throws IOException {
         List<ObjectNode> out = new ArrayList<>();
         List<Frontier.Line> open = new ArrayList<>();
-        for (Frontier.Line l : Frontier.read(store)) if (l.open()) open.add(l);
+        HeldBack.Reader reader = HeldBack.ordinary(store);   // a question a held report left open is not listed (HeldBack)
+        for (Frontier.Line l : Frontier.read(store)) if (l.open() && reader.line(l)) open.add(l);
         Set<String> tonight = new HashSet<>();
         var fieldRuns = Fields.runs(store);
         for (Crews.Bundle b : Crews.plan(open.stream().filter(Frontier.Line::researchable).toList(), Crews.explorerBudget(), l -> Fields.ofLine(l, fieldRuns))) for (Frontier.Line l : b.all()) tonight.add(l.text());
@@ -5126,9 +5188,10 @@ public final class LibraryProtocol {
             if (inv != null) for (String fid : inv.findings()) byFinding.putIfAbsent(fid, inv);
         }
         List<ObjectNode> out = new ArrayList<>();
+        HeldBack.Reader reader = HeldBack.ordinary(store);   // a claim of a held report waits in no list: its report opens by its id (HeldBack)
         for (Council.Row row : new Council(store).inbox()) {
             Finding f = store.finding(row.id());
-            if (f == null) continue;
+            if (f == null || !reader.claim(f)) continue;
             ObjectNode o = M.createObjectNode();
             o.put("id", f.id()); o.put("title", f.title()); o.put("state", f.state().name()); o.put("stale", row.stale());
             o.put("kind", f.claimType().name()); o.put("tier", row.tier().name()); o.put("confidence", f.confidence().name());

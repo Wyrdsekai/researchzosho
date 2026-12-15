@@ -68,8 +68,9 @@ public final class Suggestions {
                 out.add(new Candidate("stale-dossier", d.subject(), d.subject() + " has not been researched since " + d.lastRun(), "the current state on its dossier is that old", "research the latest question on " + d.subject() + " again (the Refresh link on the dossier)", "a run of an hour or two", d.lastRun()));
         }
         LibrarianIndex index = new LibrarianIndex(store); n = 0; int m = 0;
+        HeldBack.Reader reader = HeldBack.ordinary(store);   // a suggestion is made of nothing held back (HeldBack)
         for (Frontier.Line l : Frontier.read(store)) {
-            if (!l.open() || !l.type().equals("asked")) continue;
+            if (!l.open() || !l.type().equals("asked") || !reader.line(l)) continue;
             String q = Frontier.bare(l.text());
             if (Frontier.looksLikeATask(q)) continue;   // a task that reached the frontier is not something the person waits on
             LibrarianIndex.Hit hit = answered(store, index, q);
@@ -96,7 +97,7 @@ public final class Suggestions {
             List<Path> files; try (var s = Files.list(store.investigationsDir())) { files = s.filter(p -> p.getFileName().toString().endsWith(".md")).sorted().toList(); }
             for (Path p : files) {
                 Investigation inv; try { inv = store.investigation(p.getFileName().toString().replaceFirst("\\.md$", "")); } catch (IOException | RuntimeException e) { continue; }
-                if (inv == null || inv.title().startsWith("The story of ") || inv.recordedAt() == null || inv.recordedAt().length() < 10) continue;
+                if (inv == null || !reader.report(inv.id()) || inv.title().startsWith("The story of ") || inv.recordedAt() == null || inv.recordedAt().length() < 10) continue;
                 if (LocalDate.parse(inv.recordedAt().substring(0, 10)).isBefore(today.minusDays(2))) continue;
                 if (n++ < 10) out.add(new Candidate("new-report", TimelineClaims.subjectOf(inv.title()) == null ? "" : TimelineClaims.subjectOf(inv.title()), "A report landed: " + Acquisitions.compress(inv.title(), 90), "written " + inv.recordedAt().substring(0, 10) + "; its claims are on the shelves and its questions on the frontier", "read " + inv.id(), "ten minutes", inv.recordedAt().substring(0, 10)));
             }

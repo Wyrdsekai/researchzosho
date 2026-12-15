@@ -54,7 +54,42 @@ final class ChatCommands {
      * conversation for the fields ("terminal", or "web:" and the page's session id); {@code waiting}: the library waits for the person's
      * answer to its own question, so a plain line is that answer, never a field's.
      */
+    /**
+     * A held-back entry /read showed the person this turn ({@link HeldBack}): its number, what its run let in, and the line the conversation
+     * keeps in its place; null when the turn showed none. Taken once by whatever keeps the turn ({@link Pages#chatReplied}).
+     */
+    private static final ThreadLocal<ObjectNode> HELD = new ThreadLocal<>();
+    static ObjectNode takeHeld() { ObjectNode h = HELD.get(); HELD.remove(); return h; }
+
+    /**
+     * {@code a} read as /read reads it: a call that lets nothing in, as before; an entry it is not given is shown to the person when they are
+     * the one asking ({@link HeldBack#direct}), and noted for the conversation to keep one line in its place. Anyone else is refused as before.
+     */
+    private static ObjectNode readFor(LibraryStore store, LibraryProtocol p, Patrons.Patron patron, ObjectNode a, boolean page) throws IOException {
+        try { return page ? p.read(a) : p.get(a); }
+        catch (ProtocolError refused) {
+            if (store == null || !HeldBack.direct(patron)) throw refused;
+            ObjectNode r;
+            try { r = page ? p.read(a, HeldBack.person(store)) : p.get(a, HeldBack.person(store)); } catch (ProtocolError none) { throw refused; }
+            String id = page ? r.path("raw_id").asText(a.path("locator").asText("")) : (r.path("entry").isObject() ? r.path("entry") : r).path("id").asText(a.path("id").asText(""));
+            String number = HeldBack.numberOf(id);
+            ObjectNode held = M.createObjectNode().put("number", number);
+            var cats = held.putArray("let_in"); for (String c : HeldBack.categoriesOf(store, List.of(id))) cats.add(c);
+            List<String> said = new ArrayList<>(); for (var c : cats) said.add(c.asText());
+            held.put("line", HeldBack.chatNote(number, said));
+            HELD.set(held);
+            return r;
+        }
+    }
+
+    /** {@code shown} as /read gives it: a held-back entry under the line that says the chat's model does not see it; anything else as it is. */
+    private static String heldFirst(String shown) { return HELD.get() == null ? shown : t(HELD_SHOWN) + "\n\n" + shown; }
+
+    /** What the person reads above a held-back entry the chat shows them. */
+    static final String HELD_SHOWN = "This is held back: you see it here, and the chat's model does not.";
+
     static String reply(LibraryStore store, Patrons.Patron patron, String chat, String line, boolean waiting, Front front) throws IOException {
+        HELD.remove();   // what an earlier turn of this thread showed is not this one's
         String words = line == null ? "" : line.strip();
         if (words.isEmpty()) return null;
         String first = words.split("\\s+", 2)[0], rest = words.length() > first.length() ? words.substring(first.length()).strip() : "";
@@ -247,6 +282,8 @@ final class ChatCommands {
         ObjectNode r = p.reports(a);
         int total = r.path("total").asInt(), partly = r.path("partly_total").asInt(0);
         String note = r.path("note").asText("");   // went by words this time: search by meaning is starting
+        String held = heldLine(r);   // the reports the list left out because they are held back (HeldBack)
+        if (total == 0 && partly == 0 && !held.isEmpty() && w.isEmpty() && since == null && before == null) return (note.isEmpty() ? "" : note + "\n") + held;
         if (total == 0 && partly == 0) return (note.isEmpty() ? "" : note + "\n") + (w.isEmpty() && since == null && before == null ? t("No reports yet. Say “find out” and a question, and the research run writes one.") : t("No report holds these words or falls on those days."));
         StringBuilder b = new StringBuilder(total == 0 ? t("No report holds every one of these words.") : w.isEmpty() ? Chrome.now().n(total, "1 report, newest first.", "{0} reports, newest first.")
                 : ReportsPage.aboutAndMentions(r.path("about_total").asInt(total), r.path("mentions_total").asInt(0), w));
@@ -260,7 +297,16 @@ final class ChatCommands {
         }
         if (r.hasNonNull("next_cursor")) b.append("\n").append(t("More: {0}", "/reports" + (w.isEmpty() ? "" : " " + w) + (since == null ? "" : " --since " + since) + (before == null ? "" : " --before " + before) + " --more " + r.path("next_cursor").asText()));
         b.append("\n").append(t("/read and an id opens a report; /read, the id, --find and words shows the passages of it that hold them."));
+        if (!held.isEmpty()) b.append("\n").append(held);
         return b.toString();
+    }
+
+    /** The line /reports adds when reports are held back: how many, what their runs let in, and where the person opens them; "" when none. */
+    static String heldLine(JsonNode r) {
+        JsonNode h = r.path("held_back");
+        if (!h.isObject() || h.path("reports").asInt(0) <= 0) return "";
+        List<String> cats = new ArrayList<>(); for (JsonNode c : h.path("let_in")) cats.add(c.asText());
+        return HeldBack.line(h.path("reports").asInt(), cats, t("{0} lists them; each opens by its id.", "researchzosho reports --held"), Chrome.now());
     }
 
     /** One report as a line of /reports: its day, id, question, mode, state and claims; with words the passage under its section. */
@@ -320,7 +366,7 @@ final class ChatCommands {
                     if (findAt >= 0) words = new ArrayList<>(words.subList(0, findAt));
                     String in = flag(words, "--in"); String what = String.join(" ", words);
                     if (!find.isEmpty()) {
-                        ObjectNode got = p.get(args(patron).put("id", what).put("find", find));
+                        ObjectNode got = readFor(store, p, patron, args(patron).put("id", what).put("find", find), false);
                         JsonNode r = got.path("entry");
                         if (r.path("passages").isEmpty()) return "[" + r.path("id").asText(what) + "] " + t("Nothing in this report holds “{0}”.", find);
                         int found = r.path("passages").size();
@@ -332,18 +378,18 @@ final class ChatCommands {
                             b.append("\n- ").append(pa.path("text").asText());
                             last = sec;
                         }
-                        return b.toString();
+                        return heldFirst(b.toString());
                     }
-                    if (in != null || what.matches("[FIA]-\\d{4}-[a-z0-9-]+")) {
+                    if (in != null || what.matches("[FIA]-\\d{4}-[a-z0-9-]+") || what.matches("[FIA]-\\d{4,}")) {   // a full id, or its number alone as the chat says a held one's
                         ObjectNode a = args(patron).put("id", what); if (in != null) a.put("in", in);
-                        ObjectNode got = p.get(a);
+                        ObjectNode got = readFor(store, p, patron, a, false);
                         JsonNode r = got.path("entry").isObject() ? got.path("entry") : got;   // the entry rides under entry, as the command line's get reads it
                         String body = r.path("body").asText(r.path("text").asText("")); if (body.length() > 6000) body = body.substring(0, 6000) + " …";
                         String head = r.path("title").asText("") + "  [" + r.path("id").asText(what) + "]" + (r.path("read_in").asText("").isEmpty() ? "" : "  " + t("read in {0}", Chrome.now().languageName(r.path("read_in").asText())));
-                        return head + "\n\n" + body;
+                        return heldFirst(head + "\n\n" + body);
                     }
-                    ObjectNode r = p.read(args(patron).put("locator", what).put("max_chars", 6000));
-                    return r.path("title").asText("") + "  (" + r.path("locator").asText(what) + (r.path("truncated").asBoolean(false) ? ", " + t("the first {0} characters", 6000) : "") + ")\n\n" + r.path("text").asText("");
+                    ObjectNode r = readFor(store, p, patron, args(patron).put("locator", what).put("max_chars", 6000), true);
+                    return heldFirst(r.path("title").asText("") + "  (" + r.path("locator").asText(what) + (r.path("truncated").asBoolean(false) ? ", " + t("the first {0} characters", 6000) : "") + ")\n\n" + r.path("text").asText(""));
                 }
                 case "/remove" -> {
                     if (!Patrons.mayWrite(store, patron)) return t("Removing an entry is for those who may write to this library.");

@@ -164,7 +164,7 @@ public final class FamilyTranscript {
      */
     public static List<Recheck> recheck(LibraryStore store, Transcript t) throws IOException {
         List<Recheck> out = new ArrayList<>();
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (f.state() == Finding.State.retired || f.sources().stream().noneMatch(s -> s.locator().equals(t.locator()))) continue;
             String quote = quoteFrom(f, t.locator());
             if (quote.isBlank()) continue;

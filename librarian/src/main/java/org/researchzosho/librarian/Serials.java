@@ -279,7 +279,7 @@ public final class Serials {
     /** Accepted findings whose review-by date has passed — the audit sweep's queue. */
     public static List<Finding> overdue(LibraryStore store, LocalDate today) {
         List<Finding> out = new ArrayList<>();
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (f.state() != Finding.State.accepted || f.reviewBy().isEmpty()) continue;
             try { if (LocalDate.parse(f.reviewBy()).isBefore(today)) out.add(f); } catch (Exception ignored) { }
         }

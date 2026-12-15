@@ -174,8 +174,11 @@ public final class Models {
     /** This machine's GPU, as the kernel tells it, through the Searx runner seam so a test's fake machine decides. */
     public static Gpu gpu() { return Gpu.detect(cmd -> { Searx.Result r = Searx.runner.run(cmd); return new ModelServer.Result(r.code(), r.out()); }); }
 
-    /** This machine's GPU memory, in GB: an NVIDIA card's as nvidia-smi measures it, or what the kernel says is set aside for an AMD GPU; 0 when there is none. */
-    public static double cardGb() { return gpu().gb(); }
+    /**
+     * This machine's GPU memory, in GB: an NVIDIA card's as nvidia-smi measures it, or what the kernel says is set aside for an AMD GPU,
+     * or for AMD graphics built into the processor what a model may take on them ({@link ModelServer#integratedGb}); 0 when there is none.
+     */
+    public static double cardGb() { Gpu g = gpu(); return g.integrated() ? ModelServer.integratedGb(g, ModelServer.ramGb()) : g.gb(); }
 
     /** The recommendation for the machine this runs on: its GPU's memory, and the serve commands in the form its GPU takes. */
     public static String describeThisMachine() {
@@ -238,8 +241,9 @@ public final class Models {
         for (ModelServer.Row r : ModelServer.ROWS)
             rows.add(SEEN.get(r.name())[0].replace(", experts in RAM", " with its experts in RAM") + " from " + ModelServer.MIN_GB_BEFORE.get(r.name()) + " GB"
                     + (r.moe() != null ? " and " + r.moe().minRamGb() + " GB of RAM (not on a Mac)" : "") + ", for " + ModelServer.requests(r.parallel()));
-        return "On a Mac, on Windows without an NVIDIA card and on Linux with an Intel graphics chip, the model's memory is a share of the computer's RAM: seven tenths of a Mac's memory, "
-                + "half the RAM on the others (at most " + (int) ModelServer.INTEL_GB + " GB with an Intel chip). There `researchzosho model install` chooses by the size of that share: "
+        return "On a Mac, on Windows without an NVIDIA card and on Linux with graphics built into the processor (Intel's, or AMD's in a Ryzen), the model's memory is a share of the computer's RAM: "
+                + "seven tenths of a Mac's memory, half the RAM on the others (at most " + (int) ModelServer.INTEL_GB + " GB with an Intel chip or an AMD one, except a Ryzen AI MAX; "
+                + "an AMD chip also has what the BIOS set aside for it, and never borrows more than the system lets it). There `researchzosho model install` chooses by the size of that share: "
                 + String.join("; ", rows) + ".";
     }
 

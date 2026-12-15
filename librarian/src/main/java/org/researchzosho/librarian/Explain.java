@@ -218,7 +218,7 @@ public final class Explain {
             sb.append(sourcesOf(e)).append("\n");
             for (JsonNode s : e.path("sources")) {
                 Path raw = p.rawFor(s.path("locator").asText());
-                if (raw == null) continue;
+                if (raw == null || !HeldBack.ordinary(store).page(raw)) continue;   // a page only held runs read is not handed to the model (HeldBack)
                 String[] r = RawCapture.read(raw);
                 String rid = raw.getFileName().toString();   // a capture is cited by its file name, the same id /entry/ takes
                 String t = "[" + rid + "] captured from " + s.path("locator").asText() + (r[1].isEmpty() ? "" : " · " + r[1]) + "\n" + cap(r[2], 1_500);
@@ -276,7 +276,7 @@ public final class Explain {
             if ("raw".equals(h.kind())) {
                 // a captured page is long and its definition is somewhere inside: window the FULL text, not the 500-char preview
                 Path raw = LibraryStore.under(store.rawDir(), h.id());
-                if (raw != null && Files.exists(raw)) body = RawCapture.read(raw)[2];
+                if (raw != null && Files.exists(raw) && HeldBack.ordinary(store).page(raw)) body = RawCapture.read(raw)[2];
             }
             String around = around(body, term, "raw".equals(h.kind()) ? 1_800 : 600);
             String t = "[" + e.path("id").asText() + "] " + e.path("kind").asText() + " · " + e.path("state").asText() + " · " + e.path("title").asText() + "\n" + (around.isEmpty() ? cap(body, 500) : around);

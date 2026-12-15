@@ -52,7 +52,7 @@ public final class Preprints {
         Map<String, String> seen = readLedger(store);
         List<String> notes = new ArrayList<>();
         int checked = 0, revised = 0;
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (checked >= budget) break;
             if (f.state() == Finding.State.retired) continue;
             for (Finding.Source s : f.sources()) {

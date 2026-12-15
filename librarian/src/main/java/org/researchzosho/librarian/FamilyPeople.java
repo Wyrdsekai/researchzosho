@@ -35,7 +35,7 @@ public final class FamilyPeople {
     /** The claims a graph was read from: those genealogy's view kept when it was read, else a reading of the shelves now. */
     static List<Finding> findings(Graph g) {
         List<Finding> kept = READ.get(g);
-        return kept != null ? kept : g.store().scanFindings().findings();
+        return kept != null ? kept : HeldBack.ordinary(g.store()).claims(g.store().scanFindings().findings());
     }
 
     /** The graph as genealogy reads it: every enabled field's relations in every claim, and genealogy's own reading of who is a person. */

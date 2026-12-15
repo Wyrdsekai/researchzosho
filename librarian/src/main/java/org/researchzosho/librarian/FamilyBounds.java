@@ -42,7 +42,7 @@ public final class FamilyBounds {
 
     public static Map<String, Window> of(LibraryStore store) throws IOException {
         Map<String, Finding> findings = new LinkedHashMap<>();
-        for (Finding f : store.scanFindings().findings()) findings.put(f.id(), f);
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) findings.put(f.id(), f);
         return of(FamilyPeople.view(store), findings);
     }
 

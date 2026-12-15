@@ -522,8 +522,9 @@ public final class Images {
         List<Path> files;
         try (var s = Files.list(store.rawDir())) { files = s.filter(p -> p.getFileName().toString().endsWith(".md")).sorted((a, b) -> b.getFileName().toString().compareTo(a.getFileName().toString())).toList(); }
         catch (IOException e) { return out; }
+        HeldBack.Reader reader = HeldBack.ordinary(store);   // a picture a run that let something in kept is held back with what it filed (HeldBack)
         for (Path p : files) {
-            if (!KIND.equals(RawCapture.field(p, "kind"))) continue;
+            if (!KIND.equals(RawCapture.field(p, "kind")) || !reader.page(p)) continue;
             Shelved s = shelved(store, p);
             if (s != null) out.add(s);
         }

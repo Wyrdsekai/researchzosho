@@ -84,6 +84,13 @@ public final class RawCapture {
         return no;
     }
 
+    /** The name today's capture of {@code locator} has under raw/: whether it is there tells whether a capture of it saves anything. */
+    public static String nameFor(String locator) throws NoSuchAlgorithmException { return LocalDate.now() + "-" + hashOf(locator) + ".md"; }
+
+    private static String hashOf(String locator) throws NoSuchAlgorithmException {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(locator.getBytes(StandardCharsets.UTF_8)), 0, 6);
+    }
+
     /** Capture one fetched/added document. Returns the raw/ path, or null (absent library, dupe, error). */
     public static Path capture(String locator, String text, String title) {
         return capture(locator, text, title, "researchzosho-web-fetch");
@@ -125,10 +132,8 @@ public final class RawCapture {
             REFUSED.remove();
             if (locator == null || text == null || text.isBlank()) return null;
             if (whyNot(store, locator, text, title) != null) return null;   // a file of the programs' own folders, or a secret this library keeps
-            String hash = HexFormat.of().formatHex(
-                    MessageDigest.getInstance("SHA-256")
-                            .digest(locator.getBytes(StandardCharsets.UTF_8)), 0, 6);
-            Path p = store.rawDir().resolve(LocalDate.now() + "-" + hash + ".md");
+            String hash = hashOf(locator);
+            Path p = store.rawDir().resolve(nameFor(locator));
             // immutable tier: same locator captured today already = done. (A different day writes
             // a new dated file — a feature: the serials crew diffs captures, not memories.)
             // EXCEPT when what is there is garbage: immutability protects sources, not the bytes

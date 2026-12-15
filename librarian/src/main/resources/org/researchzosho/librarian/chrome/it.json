@@ -4236,5 +4236,20 @@
  "The key file {0} is not there, so nothing was converted. Put back that file (from the copy you keep of it), then try again.": "Il file di chiave {0} non c'è, quindi non è stato convertito nulla. Rimetti quel file (dalla copia che conservi), poi riprova.",
  "The conversion stopped at {0}: the disk said \"{1}\". Nothing is lost: it goes on from there the next time it is started.": "La conversione si è fermata su {0}: il disco ha risposto «{1}». Non si è perso nulla: riprende da lì la prossima volta che viene avviata.",
  "A program has {0} open, and Windows does not let the file be removed or moved while it is. Close that program, then start the conversion again: nothing is lost, and it goes on from there.": "Un programma ha {0} aperto, e Windows non lascia rimuovere né spostare il file finché lo è. Chiudi quel programma, poi avvia di nuovo la conversione: non si perde nulla, e riprende da lì.",
- "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "Il disco che contiene questa biblioteca non tiene un journal ({0}): se la corrente salta mentre il lavoro è in corso, il file su cui si sta lavorando può andare perso. Tieni una copia di riserva della biblioteca finché il lavoro non è finito."
+ "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "Il disco che contiene questa biblioteca non tiene un journal ({0}): se la corrente salta mentre il lavoro è in corso, il file su cui si sta lavorando può andare perso. Tieni una copia di riserva della biblioteca finché il lavoro non è finito.",
+ "1 report is held back: its run let in {0}. {1}": "1 rapporto è trattenuto: la sua ricerca ha lasciato entrare {0}. {1}",
+ "{0} reports are held back: their runs let in {1}. {2}": "{0} rapporti sono trattenuti: le loro ricerche hanno lasciato entrare {1}. {2}",
+ "explicit material": "materiale esplicito",
+ "step-by-step instructions": "istruzioni passo passo",
+ "1 item was left out: its run let in {0}.": "1 elemento è stato escluso: la sua ricerca ha lasciato entrare {0}.",
+ "{0} items were left out: their runs let in {1}.": "{0} elementi sono stati esclusi: le loro ricerche hanno lasciato entrare {1}.",
+ "{0} lists them; each opens by its id.": "{0} li elenca; ognuno si apre con il suo id.",
+ "See what is held back": "Vedi cosa è trattenuto",
+ "Held back": "Trattenuto",
+ "Nothing is held back: no research run let in what the library leaves out by default.": "Nulla è trattenuto: nessuna ricerca ha lasciato entrare ciò che la biblioteca esclude di norma.",
+ "Held back: what these runs filed is not handed to a later run, the chat, another program, the nightly work, an export or a shared view; a run that lets in the same is given it. Each opens by its id:": "Trattenuto: ciò che queste ricerche hanno archiviato non viene passato a una ricerca successiva, alla chat, a un altro programma, al lavoro notturno, a un'esportazione né a una vista condivisa; una ricerca che lascia entrare lo stesso lo riceve. Ognuno si apre con il suo id:",
+ "They open in the library itself.": "Si aprono nella biblioteca stessa.",
+ "This is held back: the run that filed it let in what the library leaves out by default. It opens in the library's own pages on your computer.": "Questo è trattenuto: la ricerca che lo ha archiviato ha lasciato entrare ciò che la biblioteca esclude di norma. Si apre nelle pagine della biblioteca sul tuo computer.",
+ "This is held back: you see it here, and the chat's model does not.": "Questo è trattenuto: lo vedi qui, e il modello della chat no.",
+ "Its report {0} is held back from this conversation: its run let in {1}. Type /read {0} to see it here; the chat's model does not see it.": "Il suo rapporto {0} è trattenuto da questa conversazione: la sua ricerca ha lasciato entrare {1}. Scrivi /read {0} per vederlo qui; il modello della chat non lo vede."
 }

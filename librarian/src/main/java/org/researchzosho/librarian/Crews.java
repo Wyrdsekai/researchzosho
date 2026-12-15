@@ -370,7 +370,8 @@ public final class Crews {
         try {
             if (perNight <= 0) return "off (RESEARCHZOSHO_EXPLORER_PER_NIGHT=0)";
             List<Frontier.Line> open = new ArrayList<>();
-            for (Frontier.Line l : Frontier.read(store)) if (l.researchable()) open.add(l);
+            HeldBack.Reader reader = HeldBack.ordinary(store);   // the nightly research lets nothing in: a question a held report left is not its to take (HeldBack)
+            for (Frontier.Line l : Frontier.read(store)) if (l.researchable() && reader.line(l)) open.add(l);
             if (open.isEmpty()) return "nothing open on the frontier";
             var runs = Fields.runs(store);
             List<Bundle> bundles = plan(open, perNight, l -> Fields.ofLine(l, runs));

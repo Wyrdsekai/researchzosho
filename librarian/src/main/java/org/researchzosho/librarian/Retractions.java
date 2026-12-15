@@ -95,7 +95,7 @@ public final class Retractions {
         int checked = 0, retracted = 0, concerns = 0;
         List<String> notes = new ArrayList<>();
         LibrarianIndex index = new LibrarianIndex(store);
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (f.state() == Finding.State.retired) continue;
             if (checked >= budget) break;
             for (Finding.Source s : f.sources()) {

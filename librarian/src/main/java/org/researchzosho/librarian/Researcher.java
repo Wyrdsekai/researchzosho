@@ -8,7 +8,9 @@ import org.researchzosho.librarian.profiles.YoutubeProfile;
 import org.researchzosho.tools.Outbound;
 import org.researchzosho.tools.Tool;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -801,6 +803,13 @@ public final class Researcher {
         if (out.length() < before) { ObjectNode o = J.createObjectNode(); o.put("step", step); o.put("pieces", pieces.size()); o.put("chars_before", before); o.put("chars_after", out.length()); o.put("context_tokens", drive.contextWindow()); event("compaction", o); }
         return out;
     }
+    /** The same, piece by piece ({@link #fitEach}), for evidence laid out around the pieces. */
+    private List<String> fittedEach(String step, List<String> pieces) {
+        List<String> out = fitEach(pieces, drive.contextWindow());
+        long before = 0, after = 0; for (String p : pieces) before += p.length(); for (String p : out) after += p.length();
+        if (after < before) { ObjectNode o = J.createObjectNode(); o.put("step", step); o.put("pieces", pieces.size()); o.put("chars_before", before); o.put("chars_after", after); o.put("context_tokens", drive.contextWindow()); event("compaction", o); }
+        return out;
+    }
     private volatile String phase = "";
     private volatile int round = 0, workersTotal = 0;
     private final AtomicInteger workersDone = new AtomicInteger();
@@ -1084,6 +1093,19 @@ public final class Researcher {
     List<ContentPolicy.LeftOut> leftOut() { return runPolicy.leftOut(); }
 
     /**
+     * Who this run is as a reader of the library ({@link HeldBack}): what it lets in, so that it is given what runs that let in no more
+     * filed, and what it was not given, said once in its log and its trace and counted for its report.
+     */
+    private volatile HeldBack.Reader heldBack;
+    HeldBack.Reader held() { HeldBack.Reader r = heldBack; return r != null ? r : HeldBack.ordinary(store); }
+    /** This run's reader for {@code ask}, made once: it says in the log and on the trace what it is not given. */
+    HeldBack.Reader held(Ask ask) {
+        HeldBack.Reader r = heldBack;
+        if (r == null || !r.allow().equals(HeldBack.categories(ask.allow()))) { r = HeldBack.letting(store, ask.allow()).saying(log, o -> event("held_back", o)); heldBack = r; }
+        return r;
+    }
+
+    /**
      * Run one ask. {@code known} is the library's context block for the question ("" when none). The run works under its stop: when a
      * person asks for it, whatever the run is waiting for ends, and the run ends as {@link Stopped} and returns nothing to file.
      */
@@ -1169,6 +1191,17 @@ public final class Researcher {
         budget.keptIn(cp);   // its decisions against the clock are kept, and given back on a resumed run
         currentBudget = budget;
         writeUpFactor = WriteUpTimes.correction(store);   // what this library's earlier runs say of the estimate (0.7.0)
+        partsFactor = WriteUpTimes.partsCorrection(store);   // and of a write-up in parts, from its own runs
+        reportsIn.clear(); reportsAwaited.set(0); generalIn = 0; partsSaid = 0; planned = new long[6]; partsRun = 0; partReportsRun = 0;
+        synchronized (roundCalls) { roundCalls.clear(); } synchronized (closingCalls) { closingCalls.clear(); } windDownSaid = false;
+        budget.windDownBy(this::windDownNow);   // the workers' wind-down joins the time the run keeps, live: none when no worker runs
+        // the earlier research of this library on the run's own question, known from the start: the write-up's plan counts its reports
+        earlierGiven = List.of(); earlierJoined = List.of(); earlierRead = List.of(); earlierShown = false;
+        { EarlierRuns.Found found = writeUpEarlier() ? EarlierRuns.find(store, ask) : EarlierRuns.Found.NONE;
+          earlier = found.runs(); earlierLeft = found.left();
+          List<List<Integer>> sizes = new ArrayList<>(); List<Long> chars = new ArrayList<>();
+          for (EarlierRuns.Run e : earlier) { List<Integer> t = new ArrayList<>(); long c = 0; for (String p : e.marked()) { t.add(estTokens(p)); c += p.length(); } sizes.add(List.copyOf(t)); chars.add(c); }
+          earlierTokens = List.copyOf(sizes); earlierChars = List.copyOf(chars); }
         pictures = new RunPictures(store, log, this::event);
         if (trace == null && store != null) pictures.holdIn(PictureStamps.hold(store));   // a run that is no job names its pictures in a hold, which a removal reads
         // what an initialism the picture steps search stands for in this question: one classify call of the judgment seat a run and an
@@ -1192,6 +1225,10 @@ public final class Researcher {
             try (var step = Declines.step("say what picture, if any, each part of a research report needs: " + Acquisitions.compress(ask.question(), 300))) { return decide(judge, msgs, RunPictures.SECTIONS_TOKENS, "picture-sections"); }
         });
         runPolicy = ContentPolicy.run(ask.allow(), contentJudge, store).log(line -> { log.accept(line); ObjectNode o = J.createObjectNode(); o.put("line", line); event("left_out", o); });
+        held(ask);
+        // a run that lets something in: its pages and pictures are recorded as it saves them, so what it filed is held back whole (HeldBack)
+        HeldBack.started(store, cp == null ? "" : cp.jobId(), ask.allow());
+        pictures.letIn(ask.allow(), startedMs);
         if (runPolicy.lets(ContentPolicy.EXPLICIT) || runPolicy.lets(ContentPolicy.HOWTO))
             log.accept("this run lets in what the library leaves out by default, because the person asked for it: " + String.join(", ", runPolicy.allow().stream().filter(a -> !a.equals(ContentPolicy.SELF_HARM)).toList()));
         synchronized (WebFetchTool.WALLS) { wallsSeenAtStart = new HashSet<>(WebFetchTool.WALLS); }
@@ -1215,7 +1252,7 @@ public final class Researcher {
         progress("planning");
         declines.clear(); declinedSubs.clear(); subsAsked.clear();
         heldFor.clear(); asideTexts.clear();
-        for (String k : List.of("topic", "topic_line", "writeup_set_aside", "writeup_retried", "held", "held_for", "writer_fetches", "writer_fetches_refused")) runStats.remove(k);
+        for (String k : List.of("topic", "topic_line", "writeup_set_aside", "writeup_retried", "held", "held_for", "writer_fetches", "writer_fetches_refused", "earlier_reports")) runStats.remove(k);
         List<String> open;
         try (var lane = then("plan"); var seat = RunTrace.stage(RunTrace.PLAN); var planning = Declines.step("plan research on a question: " + Acquisitions.compress(ask.question(), 300), true)) {   // a decline here ends the run: the higher bar
             // on the trace a lane of its own beside the plan's: only the writer reads the format, and the plan needs nothing of it
@@ -1265,7 +1302,9 @@ public final class Researcher {
             else budget.noRoundDeadline();
             this.round = round; workersTotal = open.size(); workersDone.set(0);
             progress("workers");
+            { long g = 0; for (String piece : evidence) if (!piece.startsWith("SUB-QUESTION: ")) g += estTokens(piece); generalIn = (int) Math.min(Integer.MAX_VALUE, g); }   // the run's own blocks, for the write-up's plan
             for (String piece : investigateAll(ask, open, budget)) evidence.add(withoutLeftOut(piece));   // a page left out is never cited
+            planParts(budget);   // the round's reports all in: the parts' plan as it stands now, before the round's end and the critic reckon with it
             open.clear();
             // the model declined every part that ran: nothing to review or write from, and no critic is asked to find other words for it
             if (evidence.isEmpty() && !declinedSubs.isEmpty()) return declinedRun(declines.get(0), budget, "", subCount, rounds, notes);
@@ -1287,11 +1326,15 @@ public final class Researcher {
                 log.accept("critic: " + missing.size() + " gap(s) but " + budget.left() + " turns left — recorded as open questions, not researched thinly");
                 break;
             }
-            int flight = inFlight(openReaders(missing.size(), serverSlots()));   // the gate's number, or fewer when fewer readers are open at once
-            double minutesEach = budget.minutesLeftForWorkers() / Math.max(1, (missing.size() + flight - 1) / flight);
+            int opens = openReaders(missing.size(), serverSlots()), flight = inFlight(opens);   // the gate's number, or fewer when fewer readers are open at once
+            // the round's own wind-down, its readers' last turns through the lanes, at this run's turns: a round that would end inside it is not started
+            long windDown = budget.windDownKept(windDownOf(closingTurns(throttle.slow() ? 1 : workersNow(), opens < missing.size() ? opens : 0, missing.size(), missing.size())));
+            double minutesEach = budget.minutesLeftForWorkers(windDown) / Math.max(1, (missing.size() + flight - 1) / flight);
             if (minutesEach < MIN_ROUND_TWO_MINUTES) {
+                if (budget.partsMs() > 0) sayKept(budget, windDown);   // the round gives way to the parts: said before the critic says it
                 unaffordable.addAll(missing);
-                log.accept("critic: " + missing.size() + " gap(s) but " + String.format("%.0f", budget.minutesLeftForWorkers()) + " minute(s) left for workers — recorded as open questions, not researched thinly");
+                log.accept("critic: " + missing.size() + " gap(s) but " + String.format("%.0f", budget.minutesLeftForWorkers(windDown)) + " minute(s) left for workers"
+                        + (windDown > 0 ? " once " + RunPictures.minutes(windDown) + " min are kept for them to finish their last turns and write their reports" : "") + " — recorded as open questions, not researched thinly");
                 break;
             }
             for (String q : missing) { List<String> seeds = seedsFor(q, String.join("\n", evidence)); if (!seeds.isEmpty()) { seedsOf.put(q, seeds); log.accept("round " + (round + 1) + ": \"" + Acquisitions.compress(q, 50) + "\" starts from " + seeds.size() + " page(s) named in round " + round); } }
@@ -1314,7 +1357,8 @@ public final class Researcher {
 
         // 4. Synthesis
         progress("synthesis");
-        long writeUpStarted = System.currentTimeMillis(), writeUpEstimated = budget.wrapUpMs(), writeUpEstimatedRaw = rawWrapUpMs;
+        long writeUpStarted = budget.runNow(), writeUpEstimated = budget.wrapUpMs(), writeUpEstimatedRaw = rawWrapUpMs, turnAtWriteUp = turnMs();
+        budget.writing();   // what was kept for the parts is theirs from here: no later check keeps it again
         String evidenceText = String.join("\n\n", evidence);
         // what the library can say about the sources' editions — a date read from a document's own text, two sources that look like
         // editions of one document — goes to the writer as computed fact; the writer decides (the local 27B wrote three times from
@@ -1323,7 +1367,7 @@ public final class Researcher {
         String editions = store == null ? "" : Editions.block(store, notedSources(evidenceText));
         if (!editions.isEmpty()) { pieces.add(editions); if (editions.contains("EDITIONS OF ONE DOCUMENT")) { notes.add("editions: two sources look like editions of one document; the writer was told which is newer"); log.accept(notes.get(notes.size() - 1)); } }
         Synthesis syn;
-        try { syn = synthesize(ask, knownBlock, pieces, budget); }
+        try { syn = synthesize(ask, knownBlock, pieces, budget, notes); }
         catch (Declined d) { return declinedRun(d.at("to write the report"), budget, evidenceText, subCount, rounds, notes); }
         notes.add(syn.setAside() ? "synthesis: the write-up did not answer the question and was set aside; the report is the workers' findings" + (syn.retried() ? ", after a second write-up that did not answer it either" : "")
                 : "synthesis: " + (syn.done ? "finished" : "cut off") + ", " + syn.sections.size() + " section(s)" + (syn.retried() ? ", the second write-up (the first did not answer the question)" : ""));
@@ -1331,7 +1375,12 @@ public final class Researcher {
         // 5. The harness's own sections: references numbered and clustered for independence, the evidence table,
         //    and the cite-check of the model's sentences against the captured sources.
         progress("cite-check");
-        String answer = assemble(ask, syn, evidenceText, budget, notes);
+        // from everything the writer was given, the earlier runs' reports among it: the SOURCES list numbered their sources, and a sentence cited
+        // to one is checked against the library's copy of its page like any other (the report's own "Worker findings" stays this run's alone)
+        List<String> given = earlierGiven;
+        String writtenFrom = given.isEmpty() ? evidenceText : evidenceText + "\n\n" + String.join("\n\n", given);
+        if (!earlierRead.isEmpty()) { ArrayNode ids = runStats.putArray("earlier_reports"); for (EarlierRuns.Run e : earlierRead) ids.add(e.id()); }
+        String answer = assemble(ask, syn, writtenFrom, budget, notes);
         String declinedPart = declinedSection();
         if (!declinedPart.isEmpty()) { answer = answer + "\n\n" + declinedPart; notes.add("declined: " + declines.size() + " part(s) of the work"); log.accept(notes.get(notes.size() - 1)); }
         String leftOutPart = leftOutSection();
@@ -1364,9 +1413,17 @@ public final class Researcher {
         runStats.put("held", !heldFor.isEmpty());
         ArrayNode why = runStats.putArray("held_for"); for (String reason : heldFor) why.add(reason);
         // what the write-up took against what it was reckoned at, for the log and for the next run's estimate (0.7.0)
-        { long took = System.currentTimeMillis() - writeUpStarted;
-          log.accept("write-up: took " + RunPictures.minutes(took) + " min against an estimate of " + RunPictures.minutes(writeUpEstimated) + " min" + (writeUpFactor == 1.0 ? "" : " (" + RunPictures.minutes(writeUpEstimatedRaw) + " min before the scaling by " + String.format(Locale.ROOT, "%.2f", writeUpFactor) + "× from earlier runs)"));
-          WriteUpTimes.record(store, "", writeUpEstimatedRaw, took); }
+        // a write-up in parts is reckoned and recorded as one: its parts' turns at the turn of the write-up's start, beside the closing and the
+        // checks, scaled by what this library's write-ups in parts took; so neither kind's record moves the other's estimate
+        { long took = budget.runNow() - writeUpStarted;
+          if (partsRun > 0) {
+              long raw = writeUpEstimatedRaw + partsTurns(partReportsRun, partsRun) * turnAtWriteUp;
+              log.accept("write-up: took " + RunPictures.minutes(took) + " min against an estimate of " + RunPictures.minutes(Math.round(raw * partsFactor)) + " min for a write-up in " + partsRun + " parts" + (partsFactor == 1.0 ? "" : " (" + RunPictures.minutes(raw) + " min before the scaling by " + String.format(Locale.ROOT, "%.2f", partsFactor) + "× from earlier write-ups in parts)"));
+              WriteUpTimes.record(store, "", raw, took, partsRun);
+          } else {
+              log.accept("write-up: took " + RunPictures.minutes(took) + " min against an estimate of " + RunPictures.minutes(writeUpEstimated) + " min" + (writeUpFactor == 1.0 ? "" : " (" + RunPictures.minutes(writeUpEstimatedRaw) + " min before the scaling by " + String.format(Locale.ROOT, "%.2f", writeUpFactor) + "× from earlier runs)"));
+              WriteUpTimes.record(store, "", writeUpEstimatedRaw, took);
+          } }
         return new Result(syn.done, answer, evidenceText, budget.used(), subCount, rounds, List.copyOf(notes), List.copyOf(openAll), runStats.deepCopy(), List.copyOf(declines), null);
     }
 
@@ -1377,11 +1434,20 @@ public final class Researcher {
     static String questionNote(String letIn, String by) { return questionNote(letIn, by, ""); }
 
     /** The lines under the question: what the run let in, who researched it, and the limits it ran under, each left out when it is nothing. */
-    static String questionNote(String letIn, String by, String limits) {
+    static String questionNote(String letIn, String by, String limits) { return questionNote(letIn, by, limits, ""); }
+
+    /** The same, and last the earlier research on the question the report was written from ({@link EarlierRuns#sentence}). */
+    static String questionNote(String letIn, String by, String limits, String earlier) { return questionNote(letIn, by, limits, earlier, ""); }
+
+    /** The same, and last what was held back from the run ({@link HeldBack.Reader#said}). */
+    static String questionNote(String letIn, String by, String limits, String earlier, String heldBack) {
         List<String> parts = new ArrayList<>();
-        for (String p : new String[]{letIn, by, limits}) if (p != null && !p.isBlank()) parts.add(p.strip());
+        for (String p : new String[]{letIn, by, limits, earlier, heldBack}) if (p != null && !p.isBlank()) parts.add(p.strip());
         return String.join("\n\n", parts);
     }
+
+    /** The sentence that names the earlier research this run's report was written from; "" when none was read. */
+    String earlierSaid() { return EarlierRuns.sentence(earlierRead); }
 
     public record Filed(String investigationId, String reason, Result result) {
         public boolean admitted() { return investigationId != null; }
@@ -1398,8 +1464,11 @@ public final class Researcher {
     static String known(LibraryStore store, String question) throws IOException { return known(store, question, List.of()); }
 
     /** The same for a run of these fields: the search log leaves out other fields' runs, and each field adds what it works out. */
-    static String known(LibraryStore store, String question, List<String> fields) throws IOException {
-        return LibraryPush.block(store, question, 6) + Looked.block(store, question, 12, fields) + SearchLog.block(store, question, 40, fields);
+    static String known(LibraryStore store, String question, List<String> fields) throws IOException { return known(store, question, fields, HeldBack.ordinary(store)); }
+
+    /** The same for {@code reader}: what runs that let in what it does not filed is left out of all three, and counted ({@link HeldBack}). */
+    static String known(LibraryStore store, String question, List<String> fields, HeldBack.Reader reader) throws IOException {
+        return LibraryPush.block(store, question, 6, reader) + Looked.block(store, question, 12, fields, reader) + SearchLog.block(store, question, 40, fields, reader);
     }
 
     public static Filed file(LibraryStore store, Researcher researcher, Ask ask, String writer) throws IOException { return file(store, researcher, ask, writer, "", "asked"); }
@@ -1466,7 +1535,7 @@ public final class Researcher {
 
     public static Filed file(LibraryStore store, Researcher researcher, Ask ask, String writer, String jobId, String how, String allowHow) throws IOException {
         var snap = Acquisitions.Snapshot.take();
-        Result r = researcher.run(ask, known(store, ask.question(), ask.fields()));
+        Result r = researcher.run(ask, known(store, ask.question(), ask.fields(), researcher.held(ask)));
         // a stop that came after the research and before anything of it is written down: nothing is filed, as the stop says
         if (researcher.stopAsked()) { researcher.log.accept("stopped: a person stopped this run after its research, before its report was filed; nothing of it is filed"); throw new Stopped(); }
         // the model declined the run: said as that, never as a refusal at the gate, and never put back on the open questions to run again
@@ -1493,7 +1562,7 @@ public final class Researcher {
                 id -> {
                     for (String f : asked) Fields.record(store, id, jobId, f, how);
                     if (!letIn.isEmpty()) ContentOffer.record(store, id, jobId, letIn, allowHow);   // before the report, as the fields ledger is
-                }, questionNote(ContentOffer.reportSentence(letIn), (researcher.researchedBy() + " " + researcher.recoverySaid()).strip(), RunLimits.reportSentence(ask, researcher.paid, r.stats() != null && r.stats().path("ceiling_cut").asBoolean(false))), researcher.title, languageDecided(researcher.askedFormat), researcher.written);
+                }, questionNote(ContentOffer.reportSentence(letIn), (researcher.researchedBy() + " " + researcher.recoverySaid()).strip(), RunLimits.reportSentence(ask, researcher.paid, r.stats() != null && r.stats().path("ceiling_cut").asBoolean(false)), researcher.earlierSaid(), researcher.held().said()), researcher.title, languageDecided(researcher.askedFormat), researcher.written);
         // a field's own reading of its report: the dossier fields file the Timeline's dated events as claims, so the shelves hold what the report found
         for (Profile p : Fields.forRun(store, ask)) { try { List<String> more = p.onReport(store, inv); if (!more.isEmpty()) researcher.log.accept(p.name() + ": " + more.size() + " claims filed from the report's timeline"); } catch (IOException | RuntimeException e) { researcher.log.accept(p.name() + ": the report's timeline was not read into claims (" + e.getMessage() + ")"); } }
         researcher.onFiled.accept(inv.id());   // on the shelves: a restart from here on does not file it again
@@ -1888,7 +1957,7 @@ public final class Researcher {
         marked = WriteupChecks.markInline(marked, titlesAt, "no catalogue record this run: ");
         // the writer revises what the checks flagged, against the evidence; each revision goes through the check again, and only one that
         // passes replaces its sentence — the rest stand as marked, and the section after the text says what changed (0.5.4)
-        Revision rev = aside ? new Revision(marked, List.of(), 0, 0, "") : revise(marked, evidence, refs, textByRef, unread, budget, notes);
+        Revision rev = aside ? new Revision(marked, List.of(), 0, 0, "") : revise(marked, evidence, refs, textByRef, unread, budget, notes, syn.conversations());
         runStats.put("revised", rev.changed()); runStats.put("revision_kept", rev.kept()); runStats.put("revision_unsent", rev.unsent());
         // the report's basis, mechanically: a cited line of the answer that names a thing and carries no link gets its source's address as
         // the link on the line; a line with no source is named; a checked-by line that does not say how is marked (the brain's design, 2026-11-04)
@@ -2017,7 +2086,12 @@ public final class Researcher {
     static final String UNSETTLED = "the check could not settle it against the notes and sources read this run, so the sentence is left as written";
 
     static final Pattern CHECK_MARK = Pattern.compile(" ?\\[(not supported by the cited source on check|cites a source that was not read this run|no catalogue record this run: [^\\]]*|number not in any note or source read this run: [^\\]]*)\\]");
-    /** How many flagged sentences one revision turn is given; the rest stand as marked. */
+    /**
+     * How many flagged sentences one revision turn is given. A report has one revision turn for each conversation that wrote it ({@link
+     * Synthesis#conversations}), so a report written in parts, with as many cited sentences as its conversations wrote, is not held for its
+     * length alone (2026-12-13: reports in parts carried over 200 cited sentences against about 70, and two of three were held with 14
+     * flagged); what no turn is given stands as marked.
+     */
     static final int REVISE_MOST = 12;
 
     /** A flagged sentence: its span in the marked text (marks included), what it says without them, why it was flagged. */
@@ -2135,6 +2209,16 @@ public final class Researcher {
      * citation says in its own words that the claim could not be verified. What does not pass stands as marked.
      */
     Revision revise(String marked, String evidence, List<CiteCheck.Ref> refs, Map<Integer, String> textByRef, Set<Integer> unread, Budget budget, List<String> notes) {
+        return revise(marked, evidence, refs, textByRef, unread, budget, notes, 1);
+    }
+
+    /**
+     * The same, for a report {@code turns} conversations wrote: the flagged sentences go to the writer {@link #REVISE_MOST} a turn, in up to
+     * {@code turns} turns, each with the sources its own sentences cite. A turn after the first is taken only while the ask's turns allow and
+     * its time ceiling has not passed ({@link Budget#pastCeiling}); a turn the model declines or that fails ends the turns, and its sentences
+     * stand as marked with no revision offered.
+     */
+    Revision revise(String marked, String evidence, List<CiteCheck.Ref> refs, Map<Integer, String> textByRef, Set<Integer> unread, Budget budget, List<String> notes, int turns) {
         List<Flag> flags = flagged(marked);
         if (flags.isEmpty()) return new Revision(marked, List.of(), 0, 0, "");
         if (!budget.take()) {
@@ -2142,7 +2226,28 @@ public final class Researcher {
             notes.add("revision: " + n); log.accept(notes.get(notes.size() - 1));
             return new Revision(marked, List.of(), 0, flags.size(), n, flags.size());   // none of them reached the writer
         }
-        List<Flag> sent = flags.size() > REVISE_MOST ? flags.subList(0, REVISE_MOST) : flags;
+        int most = REVISE_MOST * Math.max(1, turns);
+        List<Flag> sent = flags.size() > most ? flags.subList(0, most) : flags;
+        String[] revised = new String[sent.size()], why = new String[sent.size()];
+        for (int from = 0; from < sent.size(); from += REVISE_MOST) {
+            if (from > 0 && (budget.pastCeiling() || !budget.take())) { sent = sent.subList(0, from); break; }   // no turn or no time for the next: the rest stand as marked, not sent
+            TurnEnd end = reviseTurn(sent.subList(from, Math.min(sent.size(), from + REVISE_MOST)), from, evidence, refs, textByRef, revised, why);
+            if (end == null) continue;
+            if (from == 0) {   // as before: nothing revised, and a failed call is said in the run's notes (a decline is said by the Declined section)
+                if (!end.declined()) { notes.add("revision: " + end.said()); log.accept(notes.get(notes.size() - 1)); }
+                return new Revision(marked, List.of(), 0, flags.size(), end.said());
+            }
+            log.accept("revision: turn " + (from / REVISE_MOST + 1) + ": " + end.said()); break;   // a later turn: what earlier turns revised stands, the rest are kept with no revision offered
+        }
+        return revised(marked, flags, sent, revised, why, evidence, refs, textByRef, unread, budget, notes);
+    }
+
+    /**
+     * One revision turn over {@code batch}, the sentences numbered from {@code from} + 1 in the report's list of flags: their revisions go into
+     * {@code revised} and {@code why} at their places. Null when the turn was made; else what stopped it.
+     */
+    private TurnEnd reviseTurn(List<Flag> batch, int from, String evidence, List<CiteCheck.Ref> refs, Map<Integer, String> textByRef, String[] revised, String[] why) {
+        List<Flag> sent = batch;
         StringBuilder u = new StringBuilder();
         u.append("You wrote a research report; its checks flagged the sentences below, each with the reason. Revise each with revise(n, revised, why): "
                 + "a sentence that says only what the evidence below supports. Cite a source [n] only where that source says it. A claim that nothing read "
@@ -2166,24 +2271,21 @@ public final class Researcher {
         history.addObject().put("role", "user").put("content", u.toString());
         ReviseTool tool = new ReviseTool();
         ObjectNode assistant;
-        try (var lane = then("revise"); var seat = RunTrace.stage(RunTrace.REVISE); var step = Declines.writeUp("revise the sentences of a research report that its checks flagged, against the evidence")) {
+        try (var lane = then(from == 0 ? "revise" : "revise:" + (from / REVISE_MOST + 1)); var seat = RunTrace.stage(RunTrace.REVISE); var step = Declines.writeUp("revise the sentences of a research report that its checks flagged, against the evidence")) {
             assistant = chat(history, toolsArray(List.of(tool)), outBudget(history, drive.contextWindow()));
         } catch (Stopped e) {
             throw e;
         } catch (Declined d) {
             declined(d.at("to revise the sentences the checks flagged"));
-            return new Revision(marked, List.of(), 0, flags.size(), "The model declined to revise them (see Declined); they stand as marked.");
+            return new TurnEnd("The model declined to revise them (see Declined); they stand as marked.", true);
         } catch (Exception e) {
-            String n = "The revision call failed (" + e.getMessage() + "); the flagged sentences stand as marked.";
-            notes.add("revision: " + n); log.accept(notes.get(notes.size() - 1));
-            return new Revision(marked, List.of(), 0, flags.size(), n);
+            return new TurnEnd("The revision call failed (" + e.getMessage() + "); the flagged sentences stand as marked.", false);
         }
         if (assistant != null) for (JsonNode call : assistant.path("tool_calls")) {
             if (!tool.name().equals(call.path("function").path("name").asText())) continue;
             tool.execute(parseArgs(call.path("function").path("arguments")));
         }
         // each proposal to its sentence: by number, else by its words
-        String[] revised = new String[sent.size()], why = new String[sent.size()];
         for (JsonNode c : tool.calls) {
             int i = c.path("n").asInt(0) - 1;
             if (i < 0 || i >= sent.size()) {
@@ -2191,8 +2293,17 @@ public final class Researcher {
                 for (int j = 0; j < sent.size() && i < 0; j++) { String f = foldWords(sent.get(j).sentence()); if (!orig.isEmpty() && (f.equals(orig) || (orig.length() >= 20 && (f.contains(orig) || orig.contains(f))))) i = j; }
             }
             if (i < 0 || i >= sent.size()) continue;
-            revised[i] = c.path("revised").asText("").strip(); why[i] = c.path("why").asText("").strip();
+            revised[from + i] = c.path("revised").asText("").strip(); why[from + i] = c.path("why").asText("").strip();
         }
+        return null;
+    }
+
+    /** What stopped a revision turn: the words that say it, and whether the model declined it. */
+    private record TurnEnd(String said, boolean declined) { }
+
+    /** The revisions offered, each checked again and put in place when it passes; what was not sent or not revised stands as marked. */
+    private Revision revised(String marked, List<Flag> flags, List<Flag> sent, String[] revised, String[] why, String evidence, List<CiteCheck.Ref> refs, Map<Integer, String> textByRef,
+                             Set<Integer> unread, Budget budget, List<String> notes) {
         List<String> changes = new ArrayList<>();
         int changed = 0, kept = 0;
         String text = marked;
@@ -2200,7 +2311,7 @@ public final class Researcher {
         for (int i = flags.size() - 1; i >= 0; i--) {   // from the end, so the earlier spans keep their places
             Flag f = flags.get(i);
             String was = Acquisitions.compress(f.sentence(), 200);
-            if (i >= sent.size()) { kept++; changes.add(0, "kept as marked (more than " + REVISE_MOST + " were flagged; not sent for revision): \"" + was + "\""); continue; }
+            if (i >= sent.size()) { kept++; changes.add(0, "kept as marked (more than " + sent.size() + " were flagged; not sent for revision): \"" + was + "\""); continue; }
             if (revised[i] == null) { kept++; changes.add(0, "kept as marked (no revision was offered): \"" + was + "\""); continue; }
             String fails;
             try (var lane = RunTrace.beside("recheck:" + (i + 1))) { fails = revisionFails(f, revised[i], evidence, refs, textByRef, unread, budget, ahead); }
@@ -2390,6 +2501,7 @@ public final class Researcher {
         }
         budget.roundCap(budget.unbounded() ? WORKER_TURNS : Math.min(WORKER_TURNS, Math.max(MIN_WORKER_TURNS, (budget.left() - budget.kept()) / Math.max(1, open.size()) - BOUNCE_TURNS)));
         beginRound();   // the pools of patents its readers start from: as they stand now, whenever a reader opens
+        synchronized (roundCalls) { roundCalls.clear(); }   // the turn in flight is reckoned from this round's calls (turnInFlightMs)
         // every sub-question gets a reader; the THROTTLE decides how many turns run at once, live (research.workers, the drive's speed). How many
         // readers are OPEN at once is the run's own server's: on a llama.cpp server that says its slots, one fewer than its slots and never
         // fewer than the gate, so each open reader keeps its conversation in a slot of its own; else every reader at once, as before
@@ -2403,6 +2515,7 @@ public final class Researcher {
         List<String> out = new ArrayList<>();
         List<RunTrace.Lane> readers = Collections.synchronizedList(new ArrayList<>());   // a reader that opens in another's place sets its own
         budget.expectWorkers(open.size());
+        reportsAwaited.set(open.size());   // the write-up's plan counts this round's reports as to come until each is in
         Map<Thread, RunTrace.Lane> ranLast = new ConcurrentHashMap<>();   // on each of the round's threads, the reader that ran there last: the one whose place the next took
         long shareMs = 0;
         if (staggered) {
@@ -2442,8 +2555,11 @@ public final class Researcher {
                     try (var l = Checkpoint.lane(lane); var t = trace == null ? RunTrace.NOTHING : trace.enter(reader)) {
                         budget.readerOpens();
                         budget.readerFor(share);
-                        return investigate(ask, sub, budget);
+                        String found = investigate(ask, sub, budget);
+                        if (found != null) reportsIn.add(new int[]{found.length(), estTokens(found)});
+                        return found;
                     } finally {
+                        reportsAwaited.decrementAndGet();
                         budget.readerEnds();
                         budget.readerFor(0);
                         ranLast.put(me, reader);
@@ -2564,7 +2680,8 @@ public final class Researcher {
     }
 
     /**
-     * The readers' closing turns the write-up waits for, in turns one after another: two for each reader closing, through {@code lanes}.
+     * The readers' closing turns the write-up waits for, in turns one after another: two for each reader closing, the turn it is in and the
+     * one that writes its summary, through {@code lanes} (the workers' wind-down, {@link #windDownNow}).
      * With every reader open ({@code openAtOnce} 0), the readers running now ({@code active}); with {@code openAtOnce} open at a time, as many
      * as are open at once, or the readers left ({@code left}) when fewer, through no more lanes than they are.
      */
@@ -2701,7 +2818,7 @@ public final class Researcher {
                 "Finish this sub-investigation. Pass a short SUMMARY of what the sources established and what "
                 + "stayed unknown. Everything you noted is already kept — do not repeat it.");
         Map<String, Tool> byName = new LinkedHashMap<>();
-        if (store != null && ask.shelves()) { byName.put("shelf_search", new ShelfSearchTool(store, ask.collections())); if (Holdings.size(store) > 0) byName.put("holdings", new HoldingsTool(store)); }
+        if (store != null && ask.shelves()) { byName.put("shelf_search", new ShelfSearchTool(store, ask.collections(), held())); if (Holdings.size(store) > 0) byName.put("holdings", new HoldingsTool(store)); }
         // record_search joins a run whose field works from records (or every run, RESEARCHZOSHO_RECORDS=always): its description of a
         // dozen collections is a cost and a distraction on a question about a compiler or a protein
         boolean records = "always".equalsIgnoreCase(RECORDS_MODE) || fields.stream().anyMatch(Profile::wantsRecords);
@@ -2724,7 +2841,7 @@ public final class Researcher {
             byName.put(t.name(), t);
         }
         if (databases && Databases.any()) { byName.put("db_schema", new DbSchemaTool()); byName.put("db_query", new DbQueryTool(store)); }
-        if (store != null) { byName.put("read_pages", new PagesTool(store)); byName.put("product_safety", new ProductSafetyTool(store)); byName.put("my_shelf", new MyShelfTool(store)); }
+        if (store != null) { byName.put("read_pages", new PagesTool(store, held())); byName.put("product_safety", new ProductSafetyTool(store)); byName.put("my_shelf", new MyShelfTool(store)); }
         List<String> repos = store == null ? List.of() : codeSettles(ask, CodeTool.reposIn(store, ask.question()));
         if (!repos.isEmpty()) byName.put("read_code", new CodeTool(store, repos));
         boolean picturesOffered = pictures.offered(ask);
@@ -2793,6 +2910,8 @@ public final class Researcher {
             }
             trimHistory(history, nctx);
             ObjectNode assistant;
+            long[] called = CALLED.get();
+            called[0] = 0; called[1] = 0;   // this turn's model calls, measured on the run's clock (turnMeasured)
             try {
                 turnsRun++;
                 try (var step = Declines.step("research this sub-question with the tools, note what the sources show, and finish with a summary: " + Acquisitions.compress(sub, 300), true)) {
@@ -2811,10 +2930,12 @@ public final class Researcher {
                 break;
             }
             if (assistant == null) break;
+            long[] measured = called.clone();
             history.add(assistant);
             JsonNode toolCalls = assistant.path("tool_calls");
             if (!toolCalls.isArray() || toolCalls.isEmpty()) {
                 history.addObject().put("role", "user").put("content", "Act by calling a tool.");
+                turnMeasured(measured, deadline);
                 continue;
             }
             // the trace (when on): a line per action, and what each needs of the actions before it in this turn (actionNeeds)
@@ -2939,6 +3060,7 @@ public final class Researcher {
                 if (step != null) acted.add(actionTraced(step, acted, turnCall, name, args, how, ran, wasServed, wasKept, place, observation, false));
             }
             if (acted != null && acted.size() > 1) trace.next(idsBefore(acted));   // the next turn reads every answer of this one, not only the last
+            turnMeasured(measured, deadline || finished);   // the turn that wrote the summary is a closing turn: offered only done, or done taken
         }
         log.accept("worker \"" + Acquisitions.compress(sub, 50) + "\": " + turnsRun + " turn(s), calls " + calls
                 + ", " + notebook.size() + " note(s), summary " + done.summary().length() + " chars, "
@@ -3347,10 +3469,12 @@ public final class Researcher {
     /**
      * What the synthesis left. {@code topic}: what the check of the answer against the question said; null when nobody asked (a write-up
      * assembled by hand). {@code setAside}: the write-up did not answer the question, so none of it is in {@code sections}, which hold
-     * the workers' findings under the library's own heading instead. {@code retried}: a second write-up was written.
+     * the workers' findings under the library's own heading instead. {@code retried}: a second write-up was written. {@code conversations}:
+     * how many conversations of the writer wrote the report, 1 for a write-up in one conversation; a write-up in parts counts each part
+     * that wrote a section and its closing ({@link #inParts}), and its revision has a turn for each ({@link #revise}).
      */
-    record Synthesis(boolean done, List<String> sections, TopicCheck.Verdict topic, boolean setAside, boolean retried) {
-        Synthesis(boolean done, List<String> sections) { this(done, sections, null, false, false); }
+    record Synthesis(boolean done, List<String> sections, TopicCheck.Verdict topic, boolean setAside, boolean retried, int conversations) {
+        Synthesis(boolean done, List<String> sections) { this(done, sections, null, false, false, 1); }
         String text() { return String.join("\n\n", sections); }
     }
 
@@ -3358,7 +3482,9 @@ public final class Researcher {
      * One writing of the report: its sections, whether the writer finished by its own hand, its closing caveats, whether it is the one
      * prose answer written when no section was, and the pages the writer fetched that no reader of this run had read.
      */
-    private record Draft(List<String> sections, boolean finished, String caveats, boolean fallback, List<String> fetched) { }
+    private record Draft(List<String> sections, boolean finished, String caveats, boolean fallback, List<String> fetched, int conversations) {
+        Draft(List<String> sections, boolean finished, String caveats, boolean fallback, List<String> fetched) { this(sections, finished, caveats, fallback, fetched, 1); }
+    }
 
     /**
      * How many pages the write-up of a run may fetch that no reader of the run has read (RESEARCHZOSHO_WRITEUP_FETCHES, 6 unless set, 0 for
@@ -3380,15 +3506,32 @@ public final class Researcher {
     static final String SET_ASIDE_HEADING = "What the workers found";
     static final String SET_ASIDE_SENTENCE = "The write-up did not answer the question, so this report is the workers' findings as they stand.";
 
-    private Synthesis synthesize(Ask ask, String known, List<String> pieces, Budget budget) {
+    /**
+     * The write-up of the run, checked against the question, and written once more when it did not answer it and the ceilings have room.
+     * The workers' reports that fit the writer's room whole are written from in one conversation; reports that do not fit are written
+     * from in parts ({@link Parts}), each part from a group of them read whole, and closed in one conversation ({@link #inParts}). Beside this
+     * run's reports ({@code ownPieces}) stand those of the earlier runs on its question, where they are read whole ({@link #withEarlier}). The
+     * run's notes ({@code runNotes}) say how a write-up in parts went, and what of the earlier research was read.
+     */
+    private Synthesis synthesize(Ask ask, String known, List<String> ownPieces, Budget budget, List<String> runNotes) {
         ReportOptions asked = options().under(askedFormat);   // the question's own format words win over an option of their kind
         written = asked;
         if (!asked.isEmpty()) log.accept("report options: " + asked.described());
-        String notes = coverage(pieces) + "\n" + fitted("synthesis", pieces);
+        List<String> pieces = withEarlier(ownPieces, asked, budget, runNotes);   // the earlier runs' reports on this question beside this run's, where they are read whole
+        Parts parts = writeUpInParts() ? Parts.of(pieces, drive.contextWindow()) : null;
+        if (parts != null && !parts.needed()) parts = null;   // the reports fit the room whole, or make one group: the one conversation, as before
+        if (parts != null && shapedWhole(asked, askedFormat)) {
+            // a length or a shape asked of the whole report (a short report, a reading list, an outline) is the shape of its body, which the parts
+            // would write at the evidence's own length: the report is written in the one conversation, as asked
+            log.accept("write-up: the workers' reports do not fit the writer's room whole, but the report was asked for a length or a shape of its own, so it is written in one conversation from the reports cut to fit, as before");
+            parts = null;
+        }
+        String notes = parts != null ? "" : coverage(pieces) + "\n" + fitted("synthesis", pieces);
         String joined = String.join("\n\n", pieces);
         String sourceList = sourcesForWriter(joined);
         long t0 = System.currentTimeMillis();
-        Draft draft = writeUp(ask, known, notes, sourceList, asked, budget, joined, "writer");
+        Draft draft = parts != null ? inParts(ask, known, pieces, parts, sourceList, asked, budget, joined, "writer", runNotes)
+                : writeUp(ask, known, notes, sourceList, asked, budget, joined, "writer");
         // the write-up against the question, before anything is built on it: the analysis layer, the checks, the filing and the claims read
         // out of it all take the question and carry on with what the write-up says
         TopicCheck.Verdict topic = onTopic(ask, draft, budget, 1);
@@ -3398,7 +3541,8 @@ public final class Researcher {
             if (budget.roomForAnotherWriteUp(System.currentTimeMillis() - t0)) {
                 log.accept("write-up: it did not answer the question; the run's time has room for one more, so the report is written once more from the evidence, and nothing of the first write-up is shown to the second");
                 retried = true;
-                draft = writeUp(ask, known, notes, sourceList, asked, budget, joined, "writer:2");
+                draft = parts != null ? inParts(ask, known, pieces, parts, sourceList, asked, budget, joined, "writer:2", runNotes)
+                        : writeUp(ask, known, notes, sourceList, asked, budget, joined, "writer:2");
                 topic = onTopic(ask, draft, budget, 2);
                 if (topic.no()) { setAside(draft, topic, 2); draft = null; }
             } else {
@@ -3408,7 +3552,8 @@ public final class Researcher {
         }
         if (draft == null) {
             log.accept("write-up: set aside; the report is the workers' findings as they stand, and no analysis is written on the write-up");
-            return new Synthesis(true, List.of(workersReport(pieces, topic, retried)), topic, true, retried);
+            earlierGiven = List.of(); earlierRead = List.of();   // the report is this run's workers' findings: nothing of the earlier runs' stands in it
+            return new Synthesis(true, List.of(workersReport(ownPieces, topic, retried)), topic, true, retried, 1);
         }
         List<String> sections = new ArrayList<>(draft.sections());
         // the analysis layer, when the writer stopped before it: one more pass with the facts in hand (a writer gave up on a tool error at "Judgments" and wrote the facts alone, 2026-10-25)
@@ -3420,7 +3565,7 @@ public final class Researcher {
             catch (Exception e) { log.accept("analysis pass: drive failed (" + e.getMessage() + ")"); }
         }
         if (draft.finished() && !draft.caveats().isBlank()) sections.add("## Caveats\n\n" + draft.caveats());
-        return new Synthesis(draft.finished(), sections, topic, false, retried);
+        return new Synthesis(draft.finished(), sections, topic, false, retried, draft.conversations());
     }
 
     /**
@@ -3492,34 +3637,59 @@ public final class Researcher {
     }
 
     /**
-     * One writing of the report from the evidence, in sections through a tool. Each call starts a history of its own, so a second writing
-     * sees nothing of the first.
-     */
-    /**
-     * The write-up: the writer's turns over its tools. {@code sourcesText} is the evidence the SOURCES list was numbered from, so a picture
+     * One writing of the report from the evidence, in sections through a tool, in one conversation. Each call starts a history of its own,
+     * so a second writing sees nothing of the first. {@code sourcesText} is the evidence the SOURCES list was numbered from, so a picture
      * the writer asks for ({@link RunPictures#FOR}) is numbered after them, as a page it fetches is.
      */
     private Draft writeUp(Ask ask, String known, String notes, String sourceList, ReportOptions asked, Budget budget, String sourcesText, String laneName) {
-        SectionTool sections = new SectionTool(asked.sectionChars());
-        DoneTool done = new DoneTool("done",
-                "Finish the investigation. Pass CAVEATS: what stayed uncertain or conflicting, in a sentence or two. "
-                + "The sections you wrote are the answer; do not repeat them here.");
+        Desk desk = desk(ask, budget, sourcesText);
+        return converse(desk, writerSystem(ask, asked, desk), writerUser(ask, known, sourceList) + "EVIDENCE:\n" + notes + ANSWER_FIRST, asked, budget,
+                laneName, null, Integer.MAX_VALUE, notes, true, "write the sections of a research report from the research notes, answering: " + Acquisitions.compress(ask.question(), 300), ask);
+    }
+
+    /** The last words of a writer's first message, where the report is written whole or closed. */
+    static final String ANSWER_FIRST = "\n\nWrite the 'Answer' section first.";
+
+    /**
+     * What one write-up shares among its conversations (the parts of a write-up in parts and its closing): the writer's tools but its
+     * sections and its close, in the order they are offered; the picture tool, with its bounds for the report; the allowance of pages it
+     * may fetch, and what is spent of it.
+     */
+    private static final class Desk {
+        final Map<String, Tool> tools;
+        final RunPictures.PictureForTool pictureFor;
+        final int allowance;
+        int fetches = 0, refused = 0;
+        Desk(Map<String, Tool> tools, RunPictures.PictureForTool pictureFor, int allowance) { this.tools = tools; this.pictureFor = pictureFor; this.allowance = allowance; }
+    }
+
+    private Desk desk(Ask ask, Budget budget, String sourcesText) {
         Map<String, Tool> byName = new LinkedHashMap<>();
         if (ask.web()) for (Tool t : tools.web(ask.question(), runPolicy)) if ("web_fetch".equals(t.name())) byName.put(t.name(), t);
-        if (store != null) { byName.put("read_pages", new PagesTool(store)); byName.put("product_safety", new ProductSafetyTool(store)); byName.put("my_shelf", new MyShelfTool(store)); if (ask.shelves()) { byName.put("shelf_search", new ShelfSearchTool(store, ask.collections())); if (Holdings.size(store) > 0) byName.put("holdings", new HoldingsTool(store)); } }
+        if (store != null) { byName.put("read_pages", new PagesTool(store, held())); byName.put("product_safety", new ProductSafetyTool(store)); byName.put("my_shelf", new MyShelfTool(store)); if (ask.shelves()) { byName.put("shelf_search", new ShelfSearchTool(store, ask.collections(), held())); if (Holdings.size(store) > 0) byName.put("holdings", new HoldingsTool(store)); } }
         // the writer may ask for a picture a section needs (0.7.0): one a section, a few a report, each on a turn of the write-up's reserve
         RunPictures.PictureForTool pictureFor = pictures.offered(ask) && pictures.eyes() != null ? pictures.pictureFor(pictures.subject(ask), budget, p -> writerPictureCited(p, sourcesText)) : null;
         if (pictureFor != null) byName.put(pictureFor.name(), pictureFor);
-        byName.put(sections.name(), sections);
-        byName.put(done.name(), done);
+        return new Desk(byName, pictureFor, writerFetches());
+    }
 
-        ArrayNode history = J.createArrayNode();
-        history.addObject().put("role", "system").put("content",
-                (askedFormat.isEmpty() ? "" : "THE FORMAT THE PERSON ASKED FOR — the answer takes this shape: " + askedFormat + "\n\n")
+    /** The opening of every writer's brief: the format and the language asked for, how an arXiv paper is dated, the question alone, today. */
+    private String writerOpening() {
+        return (askedFormat.isEmpty() ? "" : "THE FORMAT THE PERSON ASKED FOR — the answer takes this shape: " + askedFormat + "\n\n")
                 + languageLine(askedFormat)
                 + "Date an arXiv paper by its id: YYMM.NNNNN was posted in 20YY, month MM (2606.09498 is June 2026). "
                 + "Write to the question and nothing beside it: no section on hosting, cost, or advice the question did not ask for. "
-                + today() + "You are writing an investigation for a library's shelves, from evidence gathered by parallel "
+                + today();
+    }
+
+    /** The rules every writer's brief ends with: the report's basis, the report options, the fields', the goals', the patent records', the conventions'. */
+    private String writerRules(Ask ask, ReportOptions asked) {
+        return ReportBasis.RULES + asked.rules() + fieldRules(Profile::writerRules) + goalShapes(ask) + patentsForTheWriter() + conventionRules(ask);
+    }
+
+    /** The brief of a write-up written whole, and of the closing of one written in parts. */
+    private String writerSystem(Ask ask, ReportOptions asked, Desk desk) {
+        return writerOpening() + "You are writing an investigation for a library's shelves, from evidence gathered by parallel "
                 + "sub-investigations. Treat the evidence as your own notes; web_fetch only to verify something "
                 + "doubtful. Write with write_section, ONE section per call, in this order: 'Answer' (the direct "
                 + "answer to the ask, first), then one section per sub-question or theme with the supporting "
@@ -3527,26 +3697,54 @@ public final class Researcher {
                 + "the clause it supports (several as [3][7]; a source not on the list: its URL in parentheses), then 'Conflicts and uncertainty' "
                 + "when sources disagree, then 'Sources' — every URL or citation you relied on, one per line, with "
                 + "edition or translation where it was noted. Keep each section under " + asked.sectionChars() + " characters; use more "
-                + "sections rather than longer ones. Then call done." + (pictureFor == null ? "" : RunPictures.writerRegister()) + ReportBasis.RULES + asked.rules() + fieldRules(Profile::writerRules) + goalShapes(ask) + patentsForTheWriter() + conventionRules(ask));
-        history.addObject().put("role", "user").put("content",
-                "THE ASK:\n" + ask.question() + "\n\n" + known + (sourceList.isEmpty() ? "" : "SOURCES (cite by number, [n]):\n" + sourceList + "Every source you cite is one of these, by its number. A page you know of that is not among them is not a source of this report: name it in words as one you did not read, and write no source list of your own; the library writes the references. " + OneSource.WRITE
+                + "sections rather than longer ones. Then call done." + (desk.pictureFor == null ? "" : RunPictures.writerRegister()) + writerRules(ask, asked) + earlierRule();
+    }
+
+    /** The rule for reports of more than one run ({@link EarlierRuns#RULE}), where the conversation is shown an earlier run's reports; "" otherwise. */
+    private String earlierRule() { return earlierShown ? EarlierRuns.RULE : ""; }
+
+    /** A writer's first message up to its evidence: the ask, what the library already holds, the numbered sources, the sub-questions not researched. */
+    private String writerUser(Ask ask, String known, String sourceList) {
+        return "THE ASK:\n" + ask.question() + "\n\n" + known + (sourceList.isEmpty() ? "" : "SOURCES (cite by number, [n]):\n" + sourceList + "Every source you cite is one of these, by its number. A page you know of that is not among them is not a source of this report: name it in words as one you did not read, and write no source list of your own; the library writes the references. " + OneSource.WRITE
                 + (sourceList.contains("— a picture") ? " A source marked as a picture may be shown: copy its ![…](/images/…) line, as given, onto a line of its own under the paragraph that cites it, at most " + RunPictures.SHOW_AT_MOST + " pictures in the report." + (sourceList.contains("it belongs to the section on") ? " A picture marked as belonging to a section goes under that section's paragraph, cited there by its number." : "") : "") + "\n")
-                + declinedForThePrompt("SUB-QUESTIONS NOT RESEARCHED (the model declined them, and the library says so in its own section of the report; write from the rest)")
-                + "EVIDENCE:\n" + notes
-                + "\n\nWrite the 'Answer' section first.");
+                + declinedForThePrompt("SUB-QUESTIONS NOT RESEARCHED (the model declined them, and the library says so in its own section of the report; write from the rest)");
+    }
+
+    /**
+     * One conversation of the writer: its turns over the desk's tools, its sections and its close, from {@code system} and {@code user}.
+     * {@code ownLane}: the lane its calls are kept under on the run's record, null for the run's own; {@code turnsAtMost}: its turns, below
+     * what a write-up takes; {@code fallbackNotes}: the evidence of the one prose answer written when no section was, null for none;
+     * {@code closes}: the conversation that ends the write-up, which says what the desk's fetches and pictures came to.
+     */
+    private Draft converse(Desk desk, String system, String user, ReportOptions asked, Budget budget, String laneName, String ownLane, int turnsAtMost,
+                           String fallbackNotes, boolean closes, String doing, Ask ask) {
+        boolean part = !closes;
+        SectionTool sections = new SectionTool(asked.sectionChars());
+        DoneTool done = new DoneTool("done", part
+                ? "Finish this part of the report. The sections you wrote stand in the report as written; do not repeat them here."
+                : "Finish the investigation. Pass CAVEATS: what stayed uncertain or conflicting, in a sentence or two. "
+                + "The sections you wrote are the answer; do not repeat them here.");
+        Map<String, Tool> byName = new LinkedHashMap<>(desk.tools);
+        byName.put(sections.name(), sections);
+        byName.put(done.name(), done);
+        RunPictures.PictureForTool pictureFor = desk.pictureFor;
+
+        ArrayNode history = J.createArrayNode();
+        history.addObject().put("role", "system").put("content", system);
+        history.addObject().put("role", "user").put("content", user);
         ArrayNode all = toolsArray(byName.values());
         ArrayNode onlyDone = toolsArray(List.of(done));
-        int cap = budget.unbounded() ? SYNTH_TURNS * 3 : Math.min(SYNTH_TURNS + 4, Math.max(2, budget.left()));
+        int cap = Math.min(turnsAtMost, budget.unbounded() ? SYNTH_TURNS * 3 : Math.min(SYNTH_TURNS + 4, Math.max(2, budget.left())));
         boolean finished = false, fallback = false;
-        int allowance = writerFetches(), fetches = 0, refused = 0;
+        int allowance = desk.allowance;
         List<String> fetched = new ArrayList<>();
         boolean traced = trace != null && trace.on();
-        try (var lane = then(laneName); var seat = RunTrace.stage(RunTrace.WRITE_UP)) {
+        try (Checkpoint.Scope own = ownLane == null ? () -> { } : Checkpoint.lane(ownLane); var lane = then(laneName); var seat = RunTrace.stage(RunTrace.WRITE_UP)) {
             for (int turn = 1; turn <= cap && !finished; turn++) {
                 boolean took = budget.takeSynthesis();
                 boolean deadline = turn == cap || !took;
                 if (deadline && turn > 1 && !sections.sections.isEmpty()) {
-                    history.addObject().put("role", "user").put("content", "Last turn: call done with the caveats.");
+                    history.addObject().put("role", "user").put("content", part ? "Last turn: call done." : "Last turn: call done with the caveats.");
                 } else if (deadline) {
                     // Nothing written and no budget: one prose completion is better than an empty shelf.
                     break;
@@ -3555,7 +3753,7 @@ public final class Researcher {
                 int nctx = drive.contextWindow();
                 trimHistory(history, nctx, CLEAR_AT);   // as before: its answers are short, the evidence is in its first message, and nothing of it is cleared in practice
                 try {
-                    try (var step = Declines.writeUp("write the sections of a research report from the research notes, answering: " + Acquisitions.compress(ask.question(), 300))) {
+                    try (var step = Declines.writeUp(doing)) {
                         assistant = chat(history, deadline ? onlyDone : all, outBudget(history, nctx));
                     }
                 } catch (Stopped e) {
@@ -3604,9 +3802,9 @@ public final class Researcher {
                         String served = servedFromRun(args);
                         if (served != null) { observation = served; servedFromRun.incrementAndGet(); wasServed = true; }
                         else if (unopened != null) { observation = unopened; how = "not-given"; }   // the writer opens only what was given, as the readers do: no allowance spent on it
-                        else if (fetches >= allowance) { refused++; observation = allowanceUsed(allowance); how = "allowance"; }
+                        else if (desk.fetches >= allowance) { desk.refused++; observation = allowanceUsed(allowance); how = "allowance"; }   // the allowance is the write-up's, shared by its parts and its closing
                         else {
-                            fetches++;
+                            desk.fetches++;
                             String key = cp.toolKey(name, args);
                             Checkpoint.Kept kept = cp.kept(key);
                             wasKept = kept != null;
@@ -3637,22 +3835,25 @@ public final class Researcher {
                 }
                 if (acted != null && acted.size() > 1) trace.next(idsBefore(acted));   // the next turn reads every answer of this one
             }
-            if (fetches > 0 || refused > 0) log.accept("write-up: " + fetches + " page(s) fetched to verify, of an allowance of " + allowance + (refused == 0 ? "" : "; " + refused + " more asked for after it was used, and not fetched"));
-            if (pictureFor != null && pictureFor.calls + pictureFor.refused > 0) {
-                log.accept("write-up: " + pictureFor.calls + " picture(s) asked for by the writer, " + pictureFor.found + " found and kept" + (pictureFor.refused == 0 ? "" : "; " + pictureFor.refused + " more asked for past the bounds or the time, and not looked for"));
-                runStats.put("writer_pictures", runStats.path("writer_pictures").asInt(0) + pictureFor.calls); runStats.put("writer_pictures_kept", runStats.path("writer_pictures_kept").asInt(0) + pictureFor.found);
+            if (closes) {   // what the write-up's fetches and pictures came to, said once by the conversation that ends it
+                int fetches = desk.fetches, refused = desk.refused;
+                if (fetches > 0 || refused > 0) log.accept("write-up: " + fetches + " page(s) fetched to verify, of an allowance of " + allowance + (refused == 0 ? "" : "; " + refused + " more asked for after it was used, and not fetched"));
+                if (pictureFor != null && pictureFor.calls + pictureFor.refused > 0) {
+                    log.accept("write-up: " + pictureFor.calls + " picture(s) asked for by the writer, " + pictureFor.found + " found and kept" + (pictureFor.refused == 0 ? "" : "; " + pictureFor.refused + " more asked for past the bounds or the time, and not looked for"));
+                    runStats.put("writer_pictures", runStats.path("writer_pictures").asInt(0) + pictureFor.calls); runStats.put("writer_pictures_kept", runStats.path("writer_pictures_kept").asInt(0) + pictureFor.found);
+                }
+                runStats.put("writer_fetches", runStats.path("writer_fetches").asInt(0) + fetches);
+                runStats.put("writer_fetches_refused", runStats.path("writer_fetches_refused").asInt(0) + refused);
             }
-            runStats.put("writer_fetches", runStats.path("writer_fetches").asInt(0) + fetches);
-            runStats.put("writer_fetches_refused", runStats.path("writer_fetches_refused").asInt(0) + refused);
-            // a writer that closed with its caveats and no section leaves those; one that wrote nothing at all gets one prose answer
+            // a writer that closed with its caveats and no section leaves those; one that wrote nothing at all gets one prose answer (a part gets none: its reports go to the closing)
             boolean caveatsOnly = finished && !done.summary().isBlank();
-            if (sections.sections.isEmpty() && !caveatsOnly) {
+            if (fallbackNotes != null && sections.sections.isEmpty() && !caveatsOnly) {
                 // Fallback: a single prose answer, no tools. Cut-off synthesis must never mean no answer.
                 try {
                     ArrayNode msgs = J.createArrayNode();
                     msgs.addObject().put("role", "user").put("content",
                             "Answer the ask from the evidence, directly, then the supporting detail with sources in "
-                            + "parentheses, then a SOURCES list.\n\nTHE ASK:\n" + ask.question() + "\n\nEVIDENCE:\n" + notes);
+                            + "parentheses, then a SOURCES list.\n\nTHE ASK:\n" + ask.question() + "\n\nEVIDENCE:\n" + fallbackNotes);
                     String prose;
                     try (var step = Declines.step("write the answer to a research question from the research notes: " + Acquisitions.compress(ask.question(), 300), true)) { prose = judge.prose(msgs, 2500); }
                     if (!prose.isBlank()) { sections.sections.add(prose.strip()); fallback = true; }
@@ -3664,6 +3865,362 @@ public final class Researcher {
             }
         }
         return new Draft(new ArrayList<>(sections.sections), finished, finished ? done.summary() : "", fallback, fetched);
+    }
+
+    // ---- the write-up in parts ----
+
+    /**
+     * Whether a write-up whose reports do not fit the writer's room whole is written in parts (RESEARCHZOSHO_WRITEUP_PARTS): on unless set to
+     * off. Off, the write-up is one conversation, the reports cut to the room as before, which is what a measurement of one against the other
+     * sets. Measured on five real runs (2026-12-12/13): one conversation showed the writer 95 %, 49 %, 47 %, 35 % and 21 % of the notes, and
+     * a writer given a deeper run's reports stated fewer of a fact key's facts than one given an ordinary run's.
+     */
+    static final String PARTS_SETTING = "RESEARCHZOSHO_WRITEUP_PARTS";
+    static boolean writeUpInParts() { return !"off".equalsIgnoreCase(Config.get(PARTS_SETTING, "on").strip()); }
+
+    /**
+     * Whether a run whose question this library researched before writes its report from the earlier runs' workers' reports beside its own
+     * (RESEARCHZOSHO_WRITEUP_EARLIER, {@link EarlierRuns}): on unless set to off. Off, the report is written from this run's reports alone,
+     * as before. Measured on one question with a 50-fact key (2026-12-14): a run states 20 to 29 of the facts, a different set each time, and
+     * two runs' reports written up together, in parts, stated 29 (two runs of one model) and 36 (two models).
+     */
+    static final String EARLIER_SETTING = "RESEARCHZOSHO_WRITEUP_EARLIER";
+    static boolean writeUpEarlier() { return !"off".equalsIgnoreCase(Config.get(EARLIER_SETTING, "on").strip()); }
+
+    /**
+     * The evidence of a write-up in parts. {@code general}: the pieces that are no worker's report (the run's own blocks: the kinds of
+     * doing, a gauge table, the pictures, the editions), short and for every part and the closing. {@code groups}: the workers' reports,
+     * those of one sub-question together in the order the sub-questions first appear, packed in turn into groups that each fit the writer's
+     * room whole beside the general pieces ({@link #noteRoom}); a report larger than that alone is a group of its own, cut as the one
+     * conversation cuts it ({@link #fitPiece}). {@code whole}: every piece fits the room as it is, and the write-up is one conversation.
+     */
+    record Parts(List<String> general, List<List<String>> groups, boolean whole) {
+        static Parts of(List<String> pieces, int ctxTokens) {
+            List<String> general = new ArrayList<>();
+            Map<String, List<String>> bySub = new LinkedHashMap<>();
+            for (String p : pieces) {
+                if (!p.startsWith("SUB-QUESTION: ")) { general.add(p); continue; }
+                int nl = p.indexOf('\n');
+                bySub.computeIfAbsent(nl < 0 ? p : p.substring(0, nl), k -> new ArrayList<>()).add(p);
+            }
+            int room = noteRoom(ctxTokens);
+            for (String g : general) room -= estTokens(g);   // the general pieces' size comes off every part's room
+            List<List<String>> groups = new ArrayList<>();
+            List<String> group = new ArrayList<>();
+            int used = 0;
+            for (List<String> same : bySub.values()) for (String report : same) {
+                int t = estTokens(report);
+                if (!group.isEmpty() && used + t > room) { groups.add(group); group = new ArrayList<>(); used = 0; }
+                group.add(report); used += t;
+                if (used > room) { groups.add(group); group = new ArrayList<>(); used = 0; }   // larger than the room alone: a group of its own
+            }
+            if (!group.isEmpty()) groups.add(group);
+            boolean whole = pieces.isEmpty() || fitEach(pieces, ctxTokens).equals(pieces);
+            return new Parts(List.copyOf(general), List.copyOf(groups), whole);
+        }
+        /** Written in parts: the reports do not fit the room whole, and they make more than one group. */
+        boolean needed() { return !whole && groups.size() > 1; }
+        int reports() { int n = 0; for (List<String> g : groups) n += g.size(); return n; }
+    }
+
+    /**
+     * What a part of a write-up in parts is told it writes, with the most characters a section takes: the detail of the report, cited, a
+     * link on its own line for each thing named. Nothing of the report's other sections is in a part's prompt: a small model writes what it
+     * is shown (measured 2026-12-13: parts shown the whole report's rules wrote "How each point was checked", "Open questions and sub-goals"
+     * and "What could not be verified" among the detail).
+     */
+    static String partBrief(int sectionChars) {
+        return "You are writing one part of the detail of an investigation for a library's shelves. The reports of its parallel sub-investigations "
+                + "are more than one reading holds, so the detail is written in parts, each from a few reports read whole. Treat the evidence as your own "
+                + "notes; web_fetch only to verify something doubtful. Write with write_section, ONE section per call: one section per sub-question or "
+                + "theme these reports support, with the supporting detail and every claim followed by its source NUMBER in square brackets from the "
+                + "SOURCES list, like [3], right after the clause it supports (several as [3][7]; a source not on the list: its URL in parentheses). "
+                + "Each thing a section names that has a page of its own (a home, a video, a product, a filing, an opening, a person's public page) "
+                + "carries that page's link on its own line, written as [name](url) with the address from the SOURCES list, for example: "
+                + "- [108 Example St, Cambridge](https://example.org/listing/108) — 4 bedrooms, $1,670,000 [50]. Your sections stand in the report as "
+                + "you write them. Keep each section under " + sectionChars + " characters; use more sections rather than longer ones. Beside the "
+                + "sections the earlier parts wrote, write what these reports add; when they add nothing, call done at once. Then call done.";
+    }
+
+    /**
+     * What the closing of a write-up in parts is told it writes, in order, with the most characters a section takes: the Answer from the
+     * sections written, the sections of the report as a whole, the sources, then done with the caveats. The detail is in its evidence and in
+     * the report's contents; nothing in what it is shown asks for a section per sub-question (measured 2026-12-13: a closing given the one
+     * conversation's brief and a sentence asking it to leave the detail wrote the detail again, six sections of it, or a whole second body).
+     */
+    static String closingBrief(int sectionChars) {
+        return "You are writing the opening and the closing of an investigation for a library's shelves. Its detail is written: the sections listed "
+                + "under THE REPORT'S CONTENTS stand in the report as they are, after your first section, and they are your evidence, with the sources "
+                + "they cite. Treat them as your own notes; web_fetch only to verify something doubtful. Write with write_section, ONE section per call, "
+                + "in this order: 'Answer' first, the direct answer to the ask drawn from the sections written, every claim followed by the source "
+                + "NUMBER in square brackets the sections give it, like [3]; then the sections that weigh the report as a whole: '" + ReportBasis.CHECKED_HEADING
+                + "', 'Conflicts and uncertainty' where sources disagree, '" + ReportBasis.OPEN_HEADING + "', and each section the rules below ask across "
+                + "the whole answer, such as one table over everything; then 'Sources' — every URL or citation the report relies on, one per line, with "
+                + "edition or translation where it was noted. Keep each section under " + sectionChars + " characters. Then call done with the caveats: "
+                + "what stayed uncertain or conflicting, in a sentence or two.";
+    }
+
+    /** The line before the whole report's rules in the closing's brief. */
+    static final String CLOSING_RULES = " THE RULES OF THE REPORT AS A WHOLE follow; from them you write what they ask across the whole answer.";
+
+    /** The heading of the closing's evidence that holds the sections written, as they stand in the report. */
+    static final String SECTIONS_WRITTEN = "THE SECTIONS WRITTEN, as they stand in the report:";
+
+    /** The heading of the reports no part was written from, when the run's turns or time ended among the parts. */
+    static final String UNWRITTEN_SENTENCE = "THE WORKERS' REPORTS NO PART WAS WRITTEN FROM, the run's turns or time having ended first, cut to fit: "
+            + "your 'Answer' and the sections after it draw on them too.";
+
+    /**
+     * The brief of a part: the language of the report, how an arXiv paper is dated, the question alone, today; what a part writes; the
+     * pictures when offered; the conventions, which say how a claim of their kind is written; where the part is shown an earlier run's
+     * reports, the rule for reports that differ ({@link EarlierRuns#RULE}). Not the format the question asked of the whole answer, the
+     * report's basis, the report options, the fields' writer rules, the goals' shapes or the patent records' account: each of those describes
+     * the report as a whole, and the closing has them.
+     */
+    private String partSystem(Ask ask, ReportOptions asked, Desk desk) {
+        return partLanguageLine() + "Date an arXiv paper by its id: YYMM.NNNNN was posted in 20YY, month MM (2606.09498 is June 2026). "
+                + "Write to the question and nothing beside it: no section on hosting, cost, or advice the question did not ask for. " + today()
+                + partBrief(asked.sectionChars()) + (desk.pictureFor == null ? "" : RunPictures.writerRegister()) + conventionRules(ask) + earlierRule();
+    }
+
+    /** The language a part writes in: the one the question asked for in its format words, else the library's; "" when neither says one. */
+    private String partLanguageLine() {
+        Matcher m = LANGUAGE_ASKED.matcher(askedFormat == null ? "" : askedFormat);
+        if (!m.find()) return languageLine(askedFormat);
+        return "THE LANGUAGE OF THE REPORT: write every section, heading and sentence in " + m.group(1) + ", whatever language the question and the evidence are in; a source's own words, quoted, stay as they stand.\n\n";
+    }
+
+    /**
+     * The brief of the closing: the writer's opening, what the closing writes, the pictures when offered, and the rules of the report as a
+     * whole: the report's basis, the citations asked for, the fields' writer rules, the goals' shapes, the patent records' account, the
+     * conventions, and where an earlier run's reports were read, the rule for reports that differ ({@link EarlierRuns#RULE}). Of the report
+     * options only the citations: a length or a shape keeps the write-up in one conversation ({@link #shapedWhole}), and a long report's length
+     * is in the parts' sections already.
+     */
+    private String closingSystem(Ask ask, ReportOptions asked, Desk desk) {
+        return writerOpening() + closingBrief(asked.sectionChars()) + (desk.pictureFor == null ? "" : RunPictures.writerRegister()) + CLOSING_RULES
+                + ReportBasis.RULES + new ReportOptions("", asked.citations(), "").rules() + fieldRules(Profile::writerRules) + goalShapes(ask) + patentsForTheWriter() + conventionRules(ask) + earlierRule();
+    }
+
+    /**
+     * Whether the report was asked for a length or a shape of the whole of it, by the report options or by the question's own format words:
+     * a short or medium report, a number of words up to 2,000, a reading list, an outline. Such a report is written in one conversation, its
+     * length or shape as asked; written in parts, its body would be the evidence's length and in sections per sub-question whatever was
+     * asked. A long report, a table or a list over everything are written in parts: the closing writes the one table or list.
+     */
+    static boolean shapedWhole(ReportOptions asked, String format) {
+        String f = format == null ? "" : format.toLowerCase(Locale.ROOT), fl = ReportOptions.lengthIn(f), fs = ReportOptions.shapeIn(f);
+        int words = asked.words() > 0 ? asked.words() : fl.matches("short|medium|\\d+") ? new ReportOptions(fl, "", "").words() : 0;
+        return (words > 0 && words <= 2000) || !asked.shape().isEmpty() || fs.equals("reading-list") || fs.equals("outline");   // a long report, a table or a list: in parts
+    }
+
+    /**
+     * The pieces the write-up is written from: this run's ({@code own}: its blocks, its workers' reports, the editions block last), and beside
+     * its reports those of the earlier runs on its question ({@link #earlier}), each marked with its report and its date ({@link
+     * EarlierRuns.Run#marked}), where they are read whole: everything fits the writer's room in one conversation, or the report is written in
+     * parts. A report written in one conversation from reports cut to fit (the parts switched off, or a length or a shape asked of the report)
+     * is written from this run's reports alone; so is one whose time left does not hold the parts with them: an earlier run is left out
+     * before any report of this run, the oldest run first and whole. With them, the editions block is the library's reading of every source
+     * the writer is given. Said in the log, in the run's notes and on the trace ({@code write_up_earlier}), and so is each earlier run on the
+     * question that is not read, with why. The planner, the workers and the critic are not changed: a run sees what the library holds on its
+     * question already.
+     */
+    private List<String> withEarlier(List<String> own, ReportOptions asked, Budget budget, List<String> runNotes) {
+        earlierGiven = List.of(); earlierJoined = List.of(); earlierRead = List.of(); earlierShown = false;
+        List<EarlierRuns.Run> runs = new ArrayList<>(earlier);
+        List<EarlierRuns.Left> left = new ArrayList<>(earlierLeft);
+        if (runs.isEmpty() && left.isEmpty()) return own;
+        int ctx = drive.contextWindow();
+        boolean inParts = writeUpInParts() && !shapedWhole(asked, askedFormat);
+        int holds = -1;   // the parts the time left holds: reckoned once, and only where the time decides
+        List<String> pieces = own;
+        String how = "";
+        while (!runs.isEmpty()) {
+            pieces = withEditions(joined(own, runs));
+            Parts p = Parts.of(pieces, ctx);
+            if (p.whole()) { how = "in one conversation"; break; }
+            if (!inParts || !p.needed()) {
+                left.add(new EarlierRuns.Left(runs.remove(runs.size() - 1), "this run's reports and theirs together do not fit the writer's room in one conversation"
+                        + (!writeUpInParts() ? ", and the write-up in parts is off (writeup_parts)" : inParts ? "" : ", and the report was asked for a length or a shape of its own, which is written in one conversation")));
+                continue;
+            }
+            if (holds < 0) { boolean plan = budget.partMs() > 0; holds = budget.partsTimeHolds(plan ? budget.partMs() : budget.wrapUpMs(), plan ? closingMs() : budget.wrapUpMs()); }
+            if (p.groups().size() <= holds) { how = "in parts"; break; }
+            left.add(new EarlierRuns.Left(runs.remove(runs.size() - 1), "the run's time left holds " + (holds == 0 ? "no part" : holds + (holds == 1 ? " part" : " parts")) + " of the write-up, and with them it would take "
+                    + p.groups().size() + "; an earlier run's reports are left out before any of this run's own"));
+        }
+        if (runs.isEmpty()) pieces = own;
+        List<String> given = new ArrayList<>(); List<Integer> counts = new ArrayList<>();
+        for (EarlierRuns.Run r : runs) { List<String> m = r.marked(); given.addAll(m); counts.add(m.size()); }
+        earlierGiven = List.copyOf(given); earlierJoined = List.copyOf(runs); earlierRead = List.copyOf(runs); earlierShown = !given.isEmpty();
+        int mine = 0; for (String x : own) if (x.startsWith("SUB-QUESTION: ")) mine++;
+        ObjectNode o = J.createObjectNode(); o.put("reports_this_run", mine); o.put("how", how);
+        ArrayNode read = o.putArray("read"), out = o.putArray("left_out");
+        for (int i = 0; i < runs.size(); i++) read.addObject().put("report", runs.get(i).id()).put("filed", runs.get(i).date()).put("reports", counts.get(i));
+        List<String> said = new ArrayList<>();
+        if (!runs.isEmpty()) said.add("write-up: this question was researched before in this library: " + EarlierRuns.counted(runs, counts) + (counts.size() == 1 && counts.get(0) == 1 ? " is" : " are")
+                + " read with this run's " + mine + ", each whole, " + how);
+        for (EarlierRuns.Left l : left) {
+            out.addObject().put("report", l.run().id()).put("filed", l.run().date()).put("reports", l.run().reports().size()).put("why", l.why());
+            said.add("write-up: " + l.run().named() + " researched this question before; its " + l.run().reports().size() + " workers' report" + (l.run().reports().size() == 1 ? " is" : "s are")
+                    + " not read with this run's: " + l.why());
+        }
+        for (String line : said) { runNotes.add(line); log.accept(line); }
+        event("write_up_earlier", o);
+        if (!runs.isEmpty() && store != null) {
+            String before = own.isEmpty() ? "" : own.get(own.size() - 1), after = pieces.get(pieces.size() - 1);
+            if (after.contains("EDITIONS OF ONE DOCUMENT") && !(before.startsWith(Editions.BLOCK_HEAD) && before.contains("EDITIONS OF ONE DOCUMENT"))) {
+                runNotes.add("editions: two sources look like editions of one document, one of them read by earlier research on this question; the writer was told which is newer");
+                log.accept(runNotes.get(runNotes.size() - 1));
+            }
+        }
+        return pieces;
+    }
+
+    /** This run's pieces with the earlier runs' reports after its own, before the editions block when there is one. */
+    static List<String> joined(List<String> own, List<EarlierRuns.Run> runs) {
+        List<String> out = new ArrayList<>(own);
+        int at = out.size();
+        if (at > 0 && out.get(at - 1).startsWith(Editions.BLOCK_HEAD)) at--;
+        List<String> add = new ArrayList<>();
+        for (EarlierRuns.Run r : runs) add.addAll(r.marked());
+        out.addAll(at, add);
+        return out;
+    }
+
+    /** The pieces with the editions block made again over every source they note ({@link Editions#block}), last; as they are with no library. */
+    private List<String> withEditions(List<String> pieces) {
+        if (store == null) return pieces;
+        List<String> body = new ArrayList<>(pieces);
+        if (!body.isEmpty() && body.get(body.size() - 1).startsWith(Editions.BLOCK_HEAD)) body.remove(body.size() - 1);
+        String editions = Editions.block(store, notedSources(String.join("\n\n", body)));
+        if (!editions.isEmpty()) body.add(editions);
+        return body;
+    }
+
+    /** The sections the earlier parts wrote, for the next part: each heading with its first sentence; "" before the first part. */
+    static String earlierParts(List<String> sections) {
+        if (sections.isEmpty()) return "";
+        StringBuilder b = new StringBuilder("SECTIONS THE EARLIER PARTS WROTE (each heading with its first sentence):\n");
+        for (String s : sections) {
+            String text = s.strip(), head = "";
+            if (text.startsWith("## ")) { int nl = text.indexOf('\n'); head = (nl < 0 ? text.substring(3) : text.substring(3, nl)).strip(); text = nl < 0 ? "" : text.substring(nl).strip(); }
+            b.append("- ").append(head.isEmpty() ? "(no heading)" : head).append(": ").append(firstSentence(text)).append('\n');
+        }
+        return b.append('\n').toString();
+    }
+
+    private static final Pattern FIRST_SENTENCE = Pattern.compile("^(.+?[.!?。！？])(?:\\s|$)");
+
+    /** The first sentence of a text, on one line and at most 240 characters. */
+    static String firstSentence(String text) {
+        String t = text == null ? "" : text.strip().replaceAll("\\s+", " ");
+        Matcher m = FIRST_SENTENCE.matcher(t);
+        return Acquisitions.compress(m.find() ? m.group(1) : t, 240);
+    }
+
+    /**
+     * The write-up in parts: each group of reports written into the report's detail in a part of its own, the parts in order, each told the
+     * headings the earlier ones wrote; then the closing, on a brief of its own ({@link #closingBrief}), shown the parts' headings as the
+     * report's contents and their sections as its evidence, which writes the answer and the sections that weigh the whole. A part is a conversation of the writer's, on the write-up's turns and its one allowance of
+     * fetches, kept on the run's record under a lane of its own. The parts stop where the turns or the time would no longer leave the
+     * closing its own ({@link Budget#turnsForPart}, {@link Budget#timeForPart}): the reports no part was written from then go to the closing,
+     * cut to fit as the one conversation cuts them. When no part wrote a section, the closing is the one conversation, as before. The draft:
+     * the closing's first section, every part's sections in order, the closing's others; finished, its caveats and the fallback as the
+     * closing left them; the pages every conversation fetched.
+     */
+    private Draft inParts(Ask ask, String known, List<String> pieces, Parts parts, String sourceList, ReportOptions asked, Budget budget, String sourcesText, String laneName, List<String> runNotes) {
+        int ctx = drive.contextWindow(), n = parts.groups().size(), reports = parts.reports();
+        long before = 0; for (String p : pieces) before += p.length();
+        int oneConversation = fitNotes(pieces, ctx).length();
+        ObjectNode o = J.createObjectNode(); o.put("step", "synthesis"); o.put("writer", laneName); o.put("parts", n); o.put("reports", reports); o.put("chars_before", before); o.put("chars_one_conversation", oneConversation); o.put("context_tokens", ctx);
+        event("write_up_parts", o);
+        log.accept("write-up: the workers' " + reports + " reports, " + Checkpoint.count(before) + " characters, do not fit the writer's room whole, and one conversation would have shown it "
+                + Checkpoint.count(oneConversation) + " characters of them; the report is written in " + n + " parts instead, each from reports read whole, and closed in one more");
+        Desk desk = desk(ask, budget, sourcesText);
+        // the earlier runs' reports among the pieces ({@link #withEarlier}): read whole in a part or not at all
+        Set<String> early = new HashSet<>(earlierGiven), readEarly = new HashSet<>();
+        earlierShown = !early.isEmpty();
+        String opening = writerUser(ask, known, sourceList), system = partSystem(ask, asked, desk);
+        String doing = "write a part of the sections of a research report from some of the research notes, answering: " + Acquisitions.compress(ask.question(), 300);
+        List<String> written = new ArrayList<>(), unwritten = new ArrayList<>(), fetched = new ArrayList<>();
+        int partsWritten = 0, failed = 0, wrote = 0;
+        String stopped = "";   // what ended the parts before the last: "turns" or "time"
+        long longest = 0;
+        for (int k = 0; k < n; k++) {
+            List<String> group = parts.groups().get(k);
+            // a part is reckoned as the plan reckoned it, when the run made one: the first at the part's time, beside the closing scaled as the
+            // write-ups in parts were (the closing writes the answer and the report's own sections, not the one conversation's whole report)
+            boolean plan = budget.partMs() > 0;
+            if (stopped.isEmpty()) stopped = !budget.turnsForPart() ? "turns" : !budget.timeForPart(longest > 0 ? longest : plan ? budget.partMs() : budget.wrapUpMs(), plan ? closingMs() : budget.wrapUpMs()) ? "time" : "";
+            if (!stopped.isEmpty()) { unwritten.addAll(group); continue; }
+            List<String> own = new ArrayList<>(parts.general()); own.addAll(group);
+            String evidence = coverage(own) + "\n" + fitted("write-up part " + (k + 1), own);
+            String user = opening + earlierParts(written) + "EVIDENCE (part " + (k + 1) + " of " + n + "):\n" + evidence + "\n\nWrite this part's first section.";
+            long t0 = budget.runNow();
+            Draft part = converse(desk, system, user, asked, budget, laneName + ":part:" + (k + 1), Checkpoint.laneFor("w/" + laneName + "/" + (k + 1) + "/", String.join("\n\n", group)),
+                    budget.partTurns(), null, false, doing, ask);
+            longest = Math.max(longest, budget.runNow() - t0);
+            partsRun++; partReportsRun += group.size();
+            fetched.addAll(part.fetched());
+            if (part.sections().isEmpty() && !part.finished()) { failed++; unwritten.addAll(group); continue; }   // it neither wrote nor closed: its reports go to the closing
+            partsWritten++;
+            if (!part.sections().isEmpty()) wrote++;
+            written.addAll(part.sections());
+            for (String r : group) if (early.contains(r)) readEarly.add(r);
+        }
+        // a report no part was written from goes to the closing cut to fit, as before; an earlier run's is left out: it is read whole or not at all
+        List<String> unwrittenOwn = early.isEmpty() ? unwritten : unwritten.stream().filter(r -> !early.contains(r)).toList();
+        int leftEarly = unwritten.size() - unwrittenOwn.size();
+        Draft closing;
+        if (written.isEmpty()) {   // no part wrote a section: the one conversation, this run's reports cut to the room as before
+            List<String> mine = early.isEmpty() ? pieces : pieces.stream().filter(r -> !early.contains(r)).toList();
+            earlierShown = false; readEarly.clear();
+            String notes = coverage(mine) + "\n" + fitted("synthesis", mine);
+            closing = converse(desk, writerSystem(ask, asked, desk), opening + "EVIDENCE:\n" + notes + ANSWER_FIRST, asked, budget, laneName, null, Integer.MAX_VALUE, notes, true,
+                    "write the sections of a research report from the research notes, answering: " + Acquisitions.compress(ask.question(), 300), ask);
+        } else {
+            List<String> all = new ArrayList<>(parts.general()); all.addAll(written); all.addAll(unwrittenOwn);
+            List<String> fit = fittedEach("closing", all);   // whole, unless even the sections and the reports left over exceed the room
+            int g = parts.general().size(), w = written.size();
+            List<String> blocks = new ArrayList<>(fit.subList(0, g));
+            blocks.add(SECTIONS_WRITTEN);
+            blocks.addAll(fit.subList(g, g + w));
+            if (!unwrittenOwn.isEmpty()) { blocks.add(UNWRITTEN_SENTENCE); blocks.addAll(fit.subList(g + w, fit.size())); }
+            List<String> covered = leftEarly == 0 ? pieces : pieces.stream().filter(r -> !early.contains(r) || readEarly.contains(r)).toList();
+            String notes = coverage(covered) + "\n" + String.join("\n\n", blocks);
+            closing = converse(desk, closingSystem(ask, asked, desk), opening + contents(written) + "EVIDENCE:\n" + notes + ANSWER_FIRST, asked, budget, laneName, null, Integer.MAX_VALUE, notes, true,
+                    "write the answer and the closing sections of a research report from its sections written in parts, answering: " + Acquisitions.compress(ask.question(), 300), ask);
+        }
+        List<String> sections = new ArrayList<>(), own = closing.sections();
+        if (!own.isEmpty()) sections.add(own.get(0));
+        sections.addAll(written);
+        if (own.size() > 1) sections.addAll(own.subList(1, own.size()));
+        fetched.addAll(closing.fetched());
+        List<String> whys = new ArrayList<>();
+        if (!stopped.isEmpty()) whys.add("the run's " + stopped + " ran out" + (partsWritten + failed == 0 ? " before the first part" : ""));
+        if (failed > 0) whys.add(failed + (failed == 1 ? " part" : " parts") + " ended without writing a section or closing");
+        String why = String.join(", and ", whys);
+        String said = written.isEmpty() ? "write-up: no part wrote a section" + (why.isEmpty() ? "" : " (" + why + ")") + ", so the report was written in one conversation from " + (early.isEmpty() ? "the" : "this run's") + " reports cut to fit, as before"
+                + (early.isEmpty() ? "" : "; the earlier research's reports are not read with it: an earlier run's report is read whole or not at all")
+                : unwritten.isEmpty() ? "write-up: written in " + n + " parts from the workers' " + reports + " reports, each read whole, and closed in one more"
+                : "write-up: " + partsWritten + " of " + n + " parts written (" + why + ")" + (unwrittenOwn.isEmpty() ? "" : "; " + unwrittenOwn.size() + " of the " + reports + " reports were not written from in a part, and went to the closing cut to fit, as before")
+                + (leftEarly == 0 ? "" : "; " + leftEarly + " of the earlier research's reports " + (leftEarly == 1 ? "was" : "were") + " not written from in a part, and " + (leftEarly == 1 ? "is" : "are") + " left out: an earlier run's report is read whole or not at all");
+        runNotes.add(said);
+        log.accept(said);
+        if (!early.isEmpty()) earlierRead = earlierJoined.stream().filter(e -> e.marked().stream().anyMatch(readEarly::contains)).toList();   // the report names the runs a writer read
+        return new Draft(sections, closing.finished(), closing.caveats(), closing.fallback(), fetched, written.isEmpty() ? 1 : wrote + 1);
+    }
+
+    /** The headings of the sections the parts wrote, in order, as the closing is shown them: the report's contents after its Answer. */
+    static String contents(List<String> sections) {
+        StringBuilder b = new StringBuilder("THE REPORT'S CONTENTS, the sections that stand after your 'Answer', in order:\n");
+        for (String s : sections) {
+            String text = s.strip();
+            int nl = text.indexOf('\n');
+            b.append("- ").append(text.startsWith("## ") ? (nl < 0 ? text.substring(3) : text.substring(3, nl)).strip() : firstSentence(text)).append('\n');
+        }
+        return b.append('\n').toString();
     }
 
     /**
@@ -3820,7 +4377,10 @@ public final class Researcher {
     /** Read a captured document page by page — the whole text, in order, without fetching it again. */
     static final class PagesTool implements Tool {
         private final LibraryStore store;
-        PagesTool(LibraryStore store) { this.store = store; }
+        private final HeldBack.Reader reader;
+        PagesTool(LibraryStore store) { this(store, HeldBack.ordinary(store)); }
+        /** For {@code reader}: a claim, a report or a saved page of a run that let in what it does not is not read to it ({@link HeldBack}). */
+        PagesTool(LibraryStore store, HeldBack.Reader reader) { this.store = store; this.reader = reader; }
         @Override public String name() { return "read_pages"; }
         @Override public String description() {
             return "Read a source you already fetched, page by page (about " + PAGE_CHARS + " characters a page), from its captured text — for "
@@ -3841,14 +4401,14 @@ public final class Researcher {
             int page = Math.max(1, args.path("page").asInt(1));
             if (url.matches("F-\\d+(?:-[a-z0-9-]+)?")) {   // a claim of the shelves, by its id or by its code ("F-1338")
                 Finding f = url.matches("F-\\d+") ? store.findingByCode(url) : store.finding(url);
-                if (f == null) return "ERROR: no claim " + url + " on the shelves.";
+                if (f == null || !reader.claim(f)) return "ERROR: no claim " + url + " on the shelves.";
                 StringBuilder b = new StringBuilder(f.title()).append(" [").append(f.state()).append(", ").append(f.claimType()).append(", confidence ").append(f.confidence()).append(", ").append(f.validAsOf()).append(", by ").append(f.writer()).append("]\n").append(f.body().strip()).append("\nSources:");
                 for (Finding.Source s : f.sources()) { b.append("\n- ").append(s.locator()); GivenAddresses.fromTheLibrary(s.locator()); }   // a shelved file among them may be read next
                 return "claim " + url + "\n" + Fence.wrap("SOURCE TEXT", b.toString()) + "\n" + Fence.rule("SOURCE TEXT");
             }
             if (url.matches("I-\\d+-[a-z0-9-]+")) {   // a report of the shelves, by its id, page by page
                 Investigation inv = store.investigation(url);
-                if (inv == null) return "ERROR: no report " + url + " on the shelves.";
+                if (inv == null || !reader.report(inv.id())) return "ERROR: no report " + url + " on the shelves.";
                 String text = inv.body();
                 int pages = Math.max(1, (text.length() + PAGE_CHARS - 1) / PAGE_CHARS);
                 if (page > pages) return "ERROR: " + url + " has " + pages + " page(s).";
@@ -3856,7 +4416,7 @@ public final class Researcher {
                         + (page < pages ? "\n(read_pages with page " + (page + 1) + " continues.)" : "");
             }
             Path p = RawCapture.find(store, url);
-            if (p == null) return "ERROR: nothing captured for " + url + " — web_fetch it first.";
+            if (p == null || !reader.page(p)) return "ERROR: nothing captured for " + url + " — web_fetch it first.";
             String text = RawCapture.read(p)[2];
             if (RawCapture.looksBinary(text)) return "ERROR: the saved copy of " + url + " is not readable text (it was saved from a binary file). It cannot be read page by page. If it is a list the person owns, such as a book database, use the holdings tool instead.";
             int pages = Math.max(1, (text.length() + PAGE_CHARS - 1) / PAGE_CHARS);
@@ -3872,7 +4432,10 @@ public final class Researcher {
     static final class ShelfSearchTool implements Tool {
         private final LibraryStore store;
         private final List<String> collections;
-        ShelfSearchTool(LibraryStore store, List<String> collections) { this.store = store; this.collections = collections; }
+        private final HeldBack.Reader reader;
+        ShelfSearchTool(LibraryStore store, List<String> collections) { this(store, collections, HeldBack.ordinary(store)); }
+        /** For {@code reader}: what runs that let in what it does not filed is not among the results ({@link HeldBack}). */
+        ShelfSearchTool(LibraryStore store, List<String> collections, HeldBack.Reader reader) { this.store = store; this.collections = collections; this.reader = reader; }
         @Override public String name() { return "shelf_search"; }
         @Override public String description() {
             return "Search the library's shelves: the person's own documents" + (collections.isEmpty() ? "" : " in " + String.join(", ", collections))
@@ -3888,7 +4451,7 @@ public final class Researcher {
         @Override public String execute(JsonNode args) throws Exception {
             String q = args.path("query").asText("").strip();
             if (q.isEmpty()) return "ERROR: empty query";
-            LibrarianIndex idx = new LibrarianIndex(store);
+            LibrarianIndex idx = new LibrarianIndex(store).reader(reader);
             List<LibrarianIndex.Hit> hits = new ArrayList<>();
             if (collections.isEmpty()) hits.addAll(idx.searchIn(q, 8, null, null));
             else for (String c : collections) hits.addAll(idx.searchIn(q, 8, null, c));
@@ -4086,8 +4649,13 @@ public final class Researcher {
         long roundDeadlineMs() { return roundAtMs < 0 ? 0 : NOW.getAsLong() + (roundAtMs - runNow()); }
         /** When the person's ceiling is reached, epoch milliseconds as the clock stands now; 0 without a ceiling. */
         long deadlineMs() { return ceilingMs == 0 ? 0 : NOW.getAsLong() + (ceilingMs - runNow()); }
-        /** Minutes the workers still have before the picture step and the write-up must start; a large number when there is no deadline. */
-        double minutesLeftForWorkers() { return ceilingMs == 0 ? 1e9 : cp.decidedNumber("minutes-left", () -> (ceilingMs - wrapUpMs - heldMs() - runNow()) / 60_000.0); }
+        /**
+         * Minutes the workers still have before they must stop: the picture step, the write-up and their own wind-down after them; a large
+         * number when there is no deadline.
+         */
+        double minutesLeftForWorkers() { return minutesLeftForWorkers(windDownMs()); }
+        /** The same, for a round whose workers' wind-down is reckoned at {@code windDownMs} (a round not yet started: {@link #windDownKept}). */
+        double minutesLeftForWorkers(long windDownMs) { return ceilingMs == 0 ? 1e9 : cp.decidedNumber("minutes-left", () -> (ceilingMs - wrapUpMs - partsBeside(windDownMs) - heldMs() - windDownMs - runNow()) / 60_000.0); }
         Budget(int total, int maxMinutes) { this(total, maxMinutes, 0); }
         /** {@code workedMs}: the time the run worked before this process, a resumed run's, which its time ceiling counts. */
         Budget(int total, int maxMinutes, long workedMs) {
@@ -4096,11 +4664,90 @@ public final class Researcher {
             this.workedMs = Math.max(0, workedMs);
         }
         boolean unbounded() { return total == 0; }
-        /** The workers' time is up when the picture step's held time and the write-up would no longer fit before the person's deadline. */
-        boolean workersTimeUp() { return ceilingMs > 0 && cp.decided("workers-time-up", () -> runNow() + wrapUpMs + heldMs() >= ceilingMs); }
-        /** The write-up's own margin: when it would no longer fit, the picture step does not start either. */
-        boolean writeUpTimeUp() { return ceilingMs > 0 && cp.decided("write-up-time-up", () -> runNow() + wrapUpMs >= ceilingMs); }
+        /**
+         * The workers' time is up when their wind-down, the picture step's held time and the write-up would no longer fit before the person's
+         * deadline: a worker stopped then still ends the turn it is in and writes its report, and that is done by the time the write-up was
+         * planned to begin.
+         */
+        boolean workersTimeUp() { return ceilingMs > 0 && cp.decided("workers-time-up", () -> { long w = windDownMs(); return runNow() + wrapUpMs + partsBeside(w) + heldMs() + w >= ceilingMs; }); }
+        /** The write-up's own margin, the wind-down of any worker still running before it: when it would no longer fit, the picture step does not start either. */
+        boolean writeUpTimeUp() { return ceilingMs > 0 && cp.decided("write-up-time-up", () -> { long w = windDownMs(); return runNow() + wrapUpMs + partsBeside(w) + w >= ceilingMs; }); }
         void wrapUp(long ms) { wrapUpMs = Math.max(0, ms); }
+
+        /**
+         * The workers' wind-down, ms, as the run reckons it from its own turns: {@code reckoned}, the turns the workers running now still take
+         * once they are stopped, each at what this run measured of such a turn; {@code typical}, the same turns at the run's typical turn,
+         * which the write-up's estimate held for them before (2026-12-14).
+         */
+        record WindDown(long reckoned, long typical) { static final WindDown NONE = new WindDown(0, 0); }
+        private volatile Supplier<WindDown> windDown = () -> WindDown.NONE;
+        /** Where the workers' wind-down is read from, live: the run's own reckoning of the workers running now. */
+        void windDownBy(Supplier<WindDown> w) { windDown = w == null ? () -> WindDown.NONE : w; }
+        /** The workers' wind-down kept now ({@link #windDownKept}); 0 without a time ceiling or a worker running. */
+        long windDownMs() { return ceilingMs == 0 ? 0 : windDownKept(windDown.get()); }
+        /** The workers' wind-down as reckoned now, before the bound. */
+        WindDown windDownReckoned() { return ceilingMs == 0 ? WindDown.NONE : windDown.get(); }
+        /**
+         * The wind-down kept for {@code w}: as reckoned, but beyond its turns at the run's typical turn only as far as the write-up's share of
+         * the run's time ({@link #WRITE_UP_SHARE}) leaves beside the one conversation's write-up. So the run's measured turns, however slow
+         * or few, never take the first round's three fifths, as the parts' time never does; a run whose write-up alone takes the share keeps
+         * the closing turns at the typical turn, as before. 0 without a time ceiling.
+         */
+        long windDownKept(WindDown w) {
+            if (ceilingMs == 0 || w == null) return 0;
+            return Math.max(0, Math.min(w.reckoned(), Math.max(w.typical(), writeUpShareMs() - wrapUpMs)));
+        }
+
+        /**
+         * The most of a run's time its write-up may keep, the one conversation's and the parts' together: the two fifths that the run's plan
+         * leaves after its first round ({@link #roundDeadlineAtThreeFifths}), so that keeping time for parts never cuts the first round, and a
+         * second round is what gives way to them.
+         */
+        static final double WRITE_UP_SHARE = 2.0 / 5;
+        /** The write-up's largest share of this run's time, ms; 0 without a time ceiling. */
+        long writeUpShareMs() { return Math.round(ceilingMs * WRITE_UP_SHARE); }
+        /** The time kept for the parts beyond the one conversation's write-up, ms; one part's time, ms; how many parts it holds; the closing it was kept beside, ms. */
+        private volatile long partsMs = 0, partMs = 0, partsClosingMs = 0;
+        private volatile int partsKept = 0;
+        /** Whether the run still plans its write-up's time: until the write-up starts ({@link #writing}). */
+        private volatile boolean planning = true;
+        /**
+         * Keep time for the write-up in parts, reckoned whole at {@code wholeMs}: its closing and checks ({@code closingMs}) and {@code parts}
+         * parts of {@code perPartMs} each. The write-up keeps up to its share of the run's time ({@link #WRITE_UP_SHARE}), less the workers'
+         * wind-down kept in it ({@link #windDownMs}), which comes before the write-up whatever is kept for it; the workers stop by what that
+         * exceeds the one conversation's write-up ({@link #wrapUpMs}). Nothing without a time ceiling, with fewer than two parts, or when the
+         * share holds not even the closing and one part: the run is then timed as before. The workers' time is up that much sooner
+         * ({@link #workersTimeUp}), and the second round, the readers' shares and the picture step reckon with it.
+         */
+        void keepForParts(long wholeMs, long closingMs, long perPartMs, int parts) {
+            if (!planning) return;
+            long total = ceilingMs == 0 || parts < 2 ? 0 : Math.min(wholeMs, writeUpShareMs() - windDownMs());
+            if (total <= 0 || total < closingMs + perPartMs) { partsMs = 0; partMs = 0; partsKept = 0; partsClosingMs = 0; return; }
+            partsMs = Math.max(0, total - wrapUpMs); partMs = Math.max(1, perPartMs); partsClosingMs = closingMs;
+            partsKept = (int) Math.min(parts, (total - closingMs) / partMs);
+        }
+        long partsMs() { return partsMs; }
+        /**
+         * The time kept for the parts beside a wind-down of {@code windDownMs}: what the parts' plan kept, given way to that wind-down where
+         * the two would pass the write-up's share ({@link #keepForParts}). The plan was made beside the wind-down of the workers running when
+         * it was made: none between the rounds, the round's own while it runs; the critic reckons a round not yet started beside its own.
+         */
+        long partsBeside(long windDownMs) { return partsMs <= 0 ? 0 : Math.max(0, Math.min(partsMs, writeUpShareMs() - windDownMs - wrapUpMs)); }
+        /** How many parts the time kept for them holds beside a wind-down of {@code windDownMs}. */
+        int partsKeptBeside(long windDownMs) {
+            long beside = partsBeside(windDownMs);
+            if (partsMs <= 0 || beside >= partsMs) return partsKept;
+            return (int) Math.max(0, Math.min(partsKept, (wrapUpMs + beside - partsClosingMs) / Math.max(1, partMs)));
+        }
+        /** Whether the time kept for the parts is what ends the workers' time now (read, not decided: for the line that says so). */
+        boolean keptBinds() { long w = windDownMs(); return partsMs > 0 && ceilingMs > 0 && runNow() + wrapUpMs + partsBeside(w) + heldMs() + w >= ceilingMs; }
+        /** Whether the workers' wind-down, with no time kept for parts, is part of what ends the workers' time now (read, not decided: for the line that says so). */
+        boolean windDownBinds() { long w = windDownMs(); return partsMs == 0 && w > 0 && planning && runNow() + wrapUpMs + heldMs() + w >= ceilingMs; }
+        long partMs() { return partMs; }
+        int partsKept() { return partsKept; }
+        boolean planning() { return planning; }
+        /** The write-up starts: the time kept for the parts is spent from here, and no check after it keeps that time again. */
+        void writing() { planning = false; partsMs = 0; }
         /** What the write-up is reckoned to need now, ms. */
         long wrapUpMs() { return wrapUpMs; }
         /** What one held turn costs in time, from the run's own turns. */
@@ -4170,14 +4817,14 @@ public final class Researcher {
 
         /**
          * Each reader's share of the round's time when {@code k} of its {@code n} readers are open at once: the time to the round's deadline
-         * (else to the workers' time-up) over the waves the readers go in, ⌈n/k⌉, so that the last wave has the same share as the first
-         * (with k/n of it, the readers left for a last wave smaller than k opened into what was left of the round and were cut to a few
-         * turns); decided once and kept; 0 without a time ceiling or with every reader open.
+         * (else to the workers' time-up, their wind-down counted) over the waves the readers go in, ⌈n/k⌉, so that the last wave has the same
+         * share as the first (with k/n of it, the readers left for a last wave smaller than k opened into what was left of the round and were
+         * cut to a few turns); decided once and kept; 0 without a time ceiling or with every reader open.
          */
         long readerShareMs(int k, int n) {
             if (ceilingMs == 0 || k >= n || n <= 0) return 0;
             int waves = (n + k - 1) / k;
-            return (long) cp.decidedNumber("reader-share", () -> Math.max(0, (roundAtMs >= 0 ? roundAtMs : ceilingMs - wrapUpMs - heldMs()) - runNow()) / (double) waves);
+            return (long) cp.decidedNumber("reader-share", () -> { long w = windDownMs(); return Math.max(0, (roundAtMs >= 0 ? roundAtMs : ceilingMs - wrapUpMs - partsBeside(w) - heldMs() - w) - runNow()) / (double) waves; });
         }
 
         /** This thread's reader has {@code shareMs} of its own from now (kept with its decisions): its time is up then; 0 for none. */
@@ -4212,6 +4859,31 @@ public final class Researcher {
         }
         /** The fewest turns a second write-up is started with: an answer, a section, the sources, the close. */
         static final int ANOTHER_WRITE_UP_TURNS = 4;
+        /**
+         * The turns a part of a write-up in parts may take: what is left beyond the cite-check's turns and the fewest a closing write-up is
+         * started with ({@link #ANOTHER_WRITE_UP_TURNS}), so that the closing always has its own; without a turn ceiling, as many as it likes.
+         */
+        int partTurns() { return unbounded() ? Integer.MAX_VALUE / 2 : left() - checkReserve() - ANOTHER_WRITE_UP_TURNS; }
+        /** Whether the turns have room for one more part: a section and its close, the closing's turns kept. */
+        boolean turnsForPart() { return partTurns() >= 2; }
+        /**
+         * Whether the time has room for one more part, reckoned at {@code partMs} (the longest part so far; before the first, the write-up's
+         * own estimate), and after it the write-up's estimate for the closing and the checks: decided once and kept. Without a time ceiling,
+         * always. A run that used its time before the write-up has no room for the first, and is written in one conversation as before.
+         */
+        boolean timeForPart(long partMs) { return timeForPart(partMs, wrapUpMs); }
+        /** The same, with the closing and the checks after the part reckoned at {@code closingMs}. */
+        boolean timeForPart(long partMs, long closingMs) { return ceilingMs == 0 || cp.decided("room-for-part", () -> runNow() + Math.max(1, partMs) + closingMs <= ceilingMs); }
+        /**
+         * How many parts of {@code partMs} the time left holds before the closing and the checks of {@code closingMs}, as {@link #timeForPart}
+         * reckons each: decided once and kept. Without a time ceiling, as many as there are.
+         */
+        int partsTimeHolds(long partMs, long closingMs) {
+            if (ceilingMs == 0) return Integer.MAX_VALUE;
+            return (int) cp.decidedNumber("parts-time-holds", () -> Math.floor(Math.max(0, ceilingMs - runNow() - closingMs) / (double) Math.max(1, partMs)));
+        }
+        /** Whether the run's time ceiling has passed: decided once and kept; never without a ceiling. A revision turn after the first is not started then ({@link Researcher#revise}). */
+        boolean pastCeiling() { return ceilingMs > 0 && cp.decided("past-ceiling", () -> runNow() >= ceilingMs); }
         int used() { return used.get() + graces.get(); }
         /** The turn ceiling, 0 when there is none. */
         int ceiling() { return total; }
@@ -4242,6 +4914,8 @@ public final class Researcher {
         try { throttle.enter(workersNow()); } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException("interrupted"); }
         DriveClient.inTurn(true);   // the turn's sends hold the workers' gate, not the run's own (DriveClient.RunGate)
         long t0 = System.currentTimeMillis();
+        Budget clocked = currentBudget;
+        long onRunClock = clocked.runNow();   // the call's own time on the run's clock, for the workers' wind-down (turnMeasured)
         WAITED.get()[0] = 0;
         int in = 0;
         for (JsonNode m : history) in += estTokens(m.path("content").asText("")) + estTokens(m.path("tool_calls").toString()) + 8;
@@ -4250,6 +4924,9 @@ public final class Researcher {
             reply = chatOnce(history, tools, maxTokens);
             return reply;
         } finally {
+            long[] called = CALLED.get();
+            called[0] += Math.max(0, clocked.runNow() - onRunClock);
+            if (WAITED.get()[0] > 0) called[1] = 1;
             t0 += WAITED.get()[0];   // a wait for an absent server is not the turn's own time
             DriveClient.inTurn(false);
             throttle.leave();
@@ -4262,17 +4939,241 @@ public final class Researcher {
     }
 
     /**
-     * The write-up's estimate, from the turns so far: every running worker's two closing turns through the lanes, then the synthesis and the
-     * cite-check, each at what its calls cost. When a round's readers open by turns, the workers closing at the end are the ones open then:
-     * as many as are open at once, or the readers left when fewer, through as many lanes as their turns go in.
+     * The write-up's estimate, from the turns so far: the synthesis and the cite-check, each at what its calls cost. The running workers'
+     * closing turns are not in it (they were until 2026-12-14): they come before the write-up, and are the workers' wind-down, reckoned on
+     * its own from the workers' measured turns ({@link #windDownNow}) and never scaled by what this library's write-ups took.
      */
     private void reckonWrapUp(Budget b) {
-        long closing = closingTurns(throttle.slow() ? 1 : workersNow(), openAtOnce, readersLeft.get(), workersActive.get());
         long longMs = throttle.longTurnMs();
-        rawWrapUpMs = wrapUpEstimate(throttle.typicalTurnMs(), shortCallMs(throttle), closing);
+        rawWrapUpMs = wrapUpEstimate(turnMs(), TURN_MS != null ? 0 : shortCallMs(throttle), 0);   // a test's short calls take none of its clock's time
         b.wrapUp(Math.round(rawWrapUpMs * writeUpFactor));
         b.stepTime(longMs);   // a held picture turn is reckoned at one long turn
+        planParts(b);
+        if (b.windDownBinds()) sayWindDown(b);   // no time kept for parts: the line that says when the workers stop, and how much of it is for their wind-down
     }
+
+    /**
+     * The workers' wind-down now ({@link Budget#windDownBy}): what a worker still does once it is stopped (no new turn is started, {@link
+     * Budget#takeWorker}) is end the turn it is in, its model call and the tools it called, and then take one more turn that writes its
+     * summary, offered only done ({@link #investigateOnSlot}); its report is then put together with no call. Two turns for each reader
+     * running, through the lanes ({@link #closingTurns}): half of them at the turn in flight ({@link #turnInFlightMs}), half at the closing
+     * turn ({@link #closingCallMs}); and the same turns at the run's typical turn, the floor its bound keeps ({@link Budget#windDownKept}).
+     */
+    Budget.WindDown windDownNow() {
+        return windDownOf(closingTurns(throttle.slow() ? 1 : workersNow(), openAtOnce, readersLeft.get(), workersActive.get()));
+    }
+
+    /** The wind-down of {@code turns} closing turns one after another, reckoned from this run's turns and at its typical turn. */
+    Budget.WindDown windDownOf(long turns) {
+        if (turns <= 0) return Budget.WindDown.NONE;
+        return new Budget.WindDown(Math.round(turns * (turnInFlightMs() + closingCallMs()) / 2.0), turns * turnMs());
+    }
+
+    /**
+     * The turn a worker's turn in flight is reckoned at: the median of the model calls of the round's workers so far, on the run's clock,
+     * once there are {@link #CALLS_MEASURED}; before, the run's typical turn ({@link #turnMs}). The round's own: a second round's readers
+     * may take turns of another length than the first's (a script's four-minute turns in its second round overshot the stop, 2026-12-14).
+     */
+    long turnInFlightMs() {
+        synchronized (roundCalls) { if (roundCalls.size() >= CALLS_MEASURED) return median(roundCalls); }
+        return turnMs();
+    }
+
+    /**
+     * The turn a worker writes its summary in: the 80th percentile of this run's workers' closing calls on the run's clock (closing summaries
+     * run several times the median, J-0011; on a 27B with 25 s turns the summaries took 34 s to 134 s, 2026-12-14); before the first, the turn
+     * in flight.
+     */
+    long closingCallMs() {
+        synchronized (closingCalls) {
+            if (!closingCalls.isEmpty()) { List<Long> c = new ArrayList<>(closingCalls); Collections.sort(c); return c.get(Math.min(c.size() - 1, (int) Math.floor(c.size() * 0.8))); }
+        }
+        return turnInFlightMs();
+    }
+
+    private static long median(Deque<Long> xs) { List<Long> c = new ArrayList<>(xs); Collections.sort(c); return c.get(c.size() / 2); }
+
+    /**
+     * One worker's turn measured: the time of its model calls on the run's clock (inside the workers' gate: the lanes are counted apart,
+     * {@link #closingTurns}), kept among the closing calls when it was the turn that wrote the summary, else among the round's calls. Not
+     * kept when the run waited for an absent model server during it, nor when it took none of the run's clock (given back from the run's
+     * record, or a stand-in's that moves no clock): neither says how long a turn takes.
+     */
+    void turnMeasured(long[] called, boolean closing) {
+        if (called[1] > 0 || called[0] <= 0) return;
+        Deque<Long> into = closing ? closingCalls : roundCalls;
+        synchronized (into) { into.addLast(called[0]); if (into.size() > 40) into.removeFirst(); }
+    }
+
+    /** The model calls of the round under way and this run's closing calls, their times on the run's clock, the last forty of each. */
+    private final Deque<Long> roundCalls = new ArrayDeque<>(), closingCalls = new ArrayDeque<>();
+    /** The fewest calls of a round whose median is taken for its turn: with fewer, one slow call would decide it. */
+    static final int CALLS_MEASURED = 3;
+    /** This thread's turn: its model calls' time on the run's clock, and whether the run waited for an absent server during them. */
+    private static final ThreadLocal<long[]> CALLED = ThreadLocal.withInitial(() -> new long[2]);
+
+    /**
+     * The time a time-limited run keeps for writing its report in parts, beside the one conversation's write-up ({@link Budget#keepForParts}):
+     * when the reports are forecast not to fit the writer's room ({@link #partsForecast}), the write-up in parts reckoned whole: the one
+     * conversation's estimate for the closing and the checks, and the parts' turns ({@link #partsTurns}) at the run's turn, scaled by what
+     * this library's write-ups in parts took ({@link WriteUpTimes#partsCorrection}). The reports of the earlier runs on the run's question
+     * ({@link EarlierRuns}) are counted beside its own, the newest run first, while the write-up's share of the time holds them. Nothing for a
+     * run with no time limit, the parts switched off, a report asked for a length or a shape of its own, reports that fit, or none in yet.
+     * Said once, when it first costs the research: while workers run, or after a round that another may follow; never after the last
+     * round, when the workers have stopped already and the plan's time is the write-up's (with no worker left, no wind-down is kept beside
+     * it, and a plan first made then said "the workers stop" of workers that had).
+     */
+    private void planParts(Budget b) {
+        if (!b.timed()) return;
+        int awaited = Math.max(0, reportsAwaited.get());
+        List<int[]> in = List.copyOf(reportsIn);
+        // the earlier runs' reports, known from the start, counted from the first report of this run on: the newest first, and the oldest left
+        // out of the plan, a whole run at a time, while the write-up's share of the time does not hold them, as the write-up leaves them out
+        // ({@link #withEarlier}): no minute of this run's research is kept for an earlier run's parts that the time would not hold
+        List<List<Integer>> runs = earlierTokens;
+        int counted = runs.size(), parts, reports;
+        long turn = turnMs(), whole;
+        boolean inParts = writeUpInParts() && !shapedWhole(options().under(askedFormat), askedFormat);
+        List<Integer> sizes = in.stream().map(x -> x[1]).toList();
+        while (true) {
+            List<Integer> early = new ArrayList<>(); for (int i = 0; i < counted; i++) early.addAll(runs.get(i));
+            parts = inParts ? partsForecast(sizes, awaited, generalIn, drive.contextWindow(), early) : 0;
+            reports = in.size() + awaited + early.size();
+            whole = parts == 0 ? 0 : Math.round((rawWrapUpMs + partsTurns(reports, parts) * turn) * partsFactor);
+            if (counted == 0 || whole <= b.writeUpShareMs() - b.windDownMs()) break;   // the share holds the workers' wind-down first (Budget#keepForParts)
+            counted--;
+        }
+        long perPart = parts == 0 ? 0 : Math.round(((double) reports / parts + 1) * turn * partsFactor);
+        b.keepForParts(whole, closingMs(), perPart, parts);
+        if (b.partsKept() == 0) return;
+        long chars = 0; for (int[] x : in) chars += x[0];
+        long earlyChars = 0; int earlyReports = 0; for (int i = 0; i < counted; i++) { earlyChars += earlierChars.get(i); earlyReports += runs.get(i).size(); }
+        planned = new long[]{parts, reports, awaited, chars + (in.isEmpty() ? 0 : awaited * (chars / in.size())) + earlyChars, earlyReports, counted};
+        if (b.keptBinds() && (workersActive.get() > 0 || round < ROUNDS)) sayKept(b, b.windDownMs());   // the workers stop for it now
+    }
+
+    /** The plan last made for the parts: how many, of how many reports, how many still to come, the characters forecast, how many of the reports are earlier runs', of how many runs. */
+    private volatile long[] planned = new long[6];
+
+    /**
+     * The line, once a run, the first time the time kept for the parts costs the research anything: the workers stop for it, or the critic's
+     * round has no room for it ({@link #planParts}); with how much of it is for the workers' wind-down ({@code windDown}: theirs now, or the
+     * round's the critic reckoned). On the trace as well.
+     */
+    private void sayKept(Budget b, long windDown) {
+        long[] p = planned;
+        int kept = b.partsKeptBeside(windDown);
+        long parts = b.partsBeside(windDown);
+        synchronized (reportsIn) {   // workers' threads reckon at once: one line
+            if (partsSaid > 0 || kept == 0 || !b.planning()) return;
+            partsSaid = kept;
+        }
+        log.accept("write-up: time is kept for writing the report in parts: the " + p[1] + " reports" + (p[2] == 0 ? "" : ", " + p[2] + " of them still to come,")
+                + (p[4] == 0 ? "" : (p[2] == 0 ? "," : "") + " " + p[4] + " of them from earlier research on this question (" + String.join(" and ", earlier.subList(0, (int) Math.min(p[5], earlier.size())).stream().map(EarlierRuns.Run::named).toList()) + "),")
+                + " come to about " + Checkpoint.count(p[3]) + " characters, more than the writer reads at once, so the report is forecast in " + p[0] + " parts; "
+                + "the workers stop " + RunPictures.minutes(b.wrapUpMs() + parts + windDown) + " min before the limit instead of " + RunPictures.minutes(b.wrapUpMs() + windDown) + ", keeping "
+                + RunPictures.minutes(parts) + " min for " + (kept < p[0] ? kept + " of the parts (the write-up " + (windDown > 0 ? "and the workers' last turns keep" : "keeps") + " at most two fifths of the run's time; "
+                + (p[4] == 0 ? "" : "the earlier research's reports are the first left out, the oldest run first, and then ") + "the parts it does not fit go to the closing)" : "the parts")
+                + (windDown > 0 ? "; both times hold " + RunPictures.minutes(windDown) + " min for the workers to finish the turn they are in and write their reports" : "")
+                + (p[5] >= earlier.size() ? "" : "; the earlier research on this question in " + String.join(" and ", earlier.subList((int) p[5], earlier.size()).stream().map(EarlierRuns.Run::named).toList())
+                + " is left out of the plan, as the write-up's share of the run's time does not hold its parts as well"));
+        ObjectNode o = J.createObjectNode(); o.put("parts", p[0]); o.put("parts_kept", kept); o.put("reports", p[1]); o.put("reports_to_come", p[2]);
+        if (!earlier.isEmpty()) { o.put("reports_earlier", p[4]); o.put("runs_earlier", p[5]); o.put("runs_earlier_found", earlier.size()); }
+        o.put("chars_forecast", p[3]); o.put("kept_ms", parts); o.put("write_up_ms", b.wrapUpMs()); o.put("part_ms", b.partMs()); o.put("share_ms", b.writeUpShareMs());
+        o.put("wind_down_ms", windDown);
+        event("write_up_time_kept", o);
+    }
+
+    /**
+     * The line, once a run, when the workers' time is up with no time kept for parts and their wind-down is part of what ends it: when they
+     * stop, and how much of it is for them to finish the turn they are in and write their reports ({@link Budget#windDownBinds}). On the
+     * trace as well, with the two turns it was reckoned at.
+     */
+    private void sayWindDown(Budget b) {
+        long w = b.windDownMs(), up = b.wrapUpMs(), held = b.heldMs();
+        Budget.WindDown r = b.windDownReckoned();
+        synchronized (reportsIn) {   // workers' threads reckon at once: one line
+            if (windDownSaid || partsSaid > 0) return;
+            windDownSaid = true;
+        }
+        log.accept("workers: they stop " + RunPictures.minutes(w + up + held) + " min before the limit: " + RunPictures.minutes(w) + " min for them to finish the turn they are in and write their reports"
+                + (w < r.reckoned() ? " (reckoned at " + RunPictures.minutes(r.reckoned()) + " min from this run's turns, but the write-up and the workers' last turns keep at most two fifths of the run's time)" : "")
+                + ", " + RunPictures.minutes(up) + " min for the write-up" + (held > 0 ? " and " + RunPictures.minutes(held) + " min for the pictures" : ""));
+        ObjectNode o = J.createObjectNode(); o.put("wind_down_ms", w); o.put("wind_down_reckoned_ms", r.reckoned()); o.put("write_up_ms", up); o.put("held_ms", held);
+        o.put("turn_ms", turnInFlightMs()); o.put("closing_turn_ms", closingCallMs());
+        event("workers_wind_down", o);
+    }
+
+    /** The closing and the checks of a write-up in parts: the one conversation's estimate, scaled as the write-ups in parts were. */
+    long closingMs() { return Math.round(rawWrapUpMs * partsFactor); }
+
+    /** The turns the parts of a write-up in parts take: a section a report and the close of each part. */
+    static long partsTurns(int reports, int parts) { return (long) reports + parts; }
+
+    /**
+     * How many parts the write-up will be written in, forecast while the workers run: the reports in so far at their sizes, in tokens, the
+     * reports still to come at the mean of those, and the run's own blocks, packed as {@link Parts#of} packs them into the writer's room.
+     * 0 when nothing is in yet (no size to go by), when they fit the room whole, or make one group.
+     */
+    static int partsForecast(List<Integer> inTokens, int awaited, int generalTokens, int ctxTokens) { return partsForecast(inTokens, awaited, generalTokens, ctxTokens, List.of()); }
+
+    /** The same, with the reports of the earlier runs on the question ({@link EarlierRuns}) at their sizes, after this run's. */
+    static int partsForecast(List<Integer> inTokens, int awaited, int generalTokens, int ctxTokens, List<Integer> earlierTokens) {
+        if (inTokens.isEmpty()) return 0;
+        long sum = 0; for (int t : inTokens) sum += t;
+        int mean = (int) Math.ceil(sum / (double) inTokens.size());
+        long early = 0; for (int t : earlierTokens) early += t;
+        int room = noteRoom(ctxTokens);
+        if (generalTokens + sum + (long) awaited * mean + early <= room) return 0;
+        List<Integer> sizes = new ArrayList<>(inTokens);
+        for (int i = 0; i < awaited; i++) sizes.add(mean);
+        sizes.addAll(earlierTokens);
+        int left = room - generalTokens, groups = 0, used = 0;
+        boolean open = false;
+        for (int t : sizes) {
+            if (open && used + t > left) { groups++; used = 0; open = false; }
+            used += t; open = true;
+        }
+        if (open) groups++;
+        return groups >= 2 ? groups : 0;
+    }
+
+    /** What this library's write-ups in parts took against their estimates ({@link WriteUpTimes#partsCorrection}). */
+    private volatile double partsFactor = 1.0;
+    /** The run's workers' reports in so far, each its characters and its tokens; this round's still to come; the run's own blocks, in tokens. */
+    private final List<int[]> reportsIn = new CopyOnWriteArrayList<>();
+    private final AtomicInteger reportsAwaited = new AtomicInteger();
+    private volatile int generalIn = 0;
+    /** The parts the line on the kept time named (0 before it is said); the parts the write-up ran this run, and the reports they were written from. */
+    private int partsSaid = 0;
+    /** Whether the line on the workers' wind-down was said this run ({@link #sayWindDown}). */
+    private boolean windDownSaid = false;
+    private volatile int partsRun = 0, partReportsRun = 0;
+    /**
+     * The earlier runs on this run's question ({@link EarlierRuns#find}), found at its start, the newest first, and their reports' sizes in
+     * tokens as the writer is shown them, for the write-up's plan; the runs on its question it may not read, with why.
+     */
+    private volatile List<EarlierRuns.Run> earlier = List.of();
+    private volatile List<List<Integer>> earlierTokens = List.of();
+    private volatile List<Long> earlierChars = List.of();
+    private volatile List<EarlierRuns.Left> earlierLeft = List.of();
+    /**
+     * At the write-up ({@link #withEarlier}): the earlier runs' reports put beside this run's, whose sources the SOURCES list numbers and the
+     * report's references, checks and evidence table work from; the runs whose reports a writer read whole, which the report names; and
+     * whether the conversation under way is shown them, and so the rule for reports that differ ({@link EarlierRuns#RULE}).
+     */
+    private volatile List<String> earlierGiven = List.of();
+    private volatile List<EarlierRuns.Run> earlierJoined = List.of(), earlierRead = List.of();
+    private volatile boolean earlierShown = false;
+
+    /** The turn the write-up is reckoned at: the run's typical turn ({@link ResearchSettings.Throttle#typicalTurnMs}), or the test's ({@link #TURN_MS}). */
+    long turnMs() { LongSupplier t = TURN_MS; return t != null ? t.getAsLong() : throttle.typicalTurnMs(); }
+    /**
+     * A test's own typical turn, ms, for a run on the test's clock ({@link Budget#NOW}), whose turns take no real time; null: the run's. With
+     * it set, the write-up's short calls are reckoned at nothing, as they take none of the test's clock: their real milliseconds on a cold
+     * machine moved the estimate by seconds.
+     */
+    static volatile LongSupplier TURN_MS = null;
 
     private volatile Budget currentBudget = new Budget(0);
     /** The write-up's estimate before this library's scaling, and the scaling: the median actual-over-estimate of the last runs ({@link WriteUpTimes}). */
@@ -4289,9 +5190,10 @@ public final class Researcher {
     volatile DriveClient.RunGate runGate;
 
     /**
-     * What the write-up needs, in time, from what its calls cost: the synthesis turns and the workers' closing turns at the run's typical
-     * turn, the write-up's own closing call and the cite-check's turns at a short call (each one classify call: a passage copied or a yes/no,
-     * with the thinking off). Every one of the fifteen turns at the long turn said 22 minutes of a 25-minute ceiling on a 27B whose worker
+     * What the write-up needs, in time, from what its calls cost: the synthesis turns and {@code closing} more at the run's typical turn,
+     * the write-up's own closing call and the cite-check's turns at a short call (each one classify call: a passage copied or a yes/no,
+     * with the thinking off). The run reckons its write-up with no {@code closing} turns since 2026-12-14: the workers' closing turns come
+     * before the write-up and are their wind-down, reckoned apart ({@link #windDownNow}). Every one of the fifteen turns at the long turn said 22 minutes of a 25-minute ceiling on a 27B whose worker
      * turns ran 55 s on average and 131 s at most, and stopped the workers at minute 6; the write-up then took 4 minutes (J-0003). At the
      * 80th-percentile turn the estimate stood at four to six times the write-up on eight live runs (22.5 min against 4, 31.8 against 5) and
      * refused every section picture on J-0013; so the typical turn, and the library's own scaling on top ({@link WriteUpTimes}).
@@ -4642,7 +5544,20 @@ public final class Researcher {
      * reports held 17 sources (a test box, I-0002, 2026-09-11).
      */
     static String fitNotes(List<String> pieces, int ctxTokens) {
-        int total = Math.max(2000, (int) (Math.max(ctxTokens, 8000) * 0.28));
+        StringBuilder sb = new StringBuilder();
+        for (String t : fitEach(pieces, ctxTokens)) {
+            if (sb.length() > 0) sb.append("\n\n");
+            sb.append(t);
+        }
+        return sb.toString();
+    }
+
+    /** The writer's room for the evidence, in tokens: 28 % of the window, at least 2,000. */
+    static int noteRoom(int ctxTokens) { return Math.max(2000, (int) (Math.max(ctxTokens, 8000) * 0.28)); }
+
+    /** Each piece as {@link #fitNotes} fits it, in the order given: the pieces share the room fairly. */
+    static List<String> fitEach(List<String> pieces, int ctxTokens) {
+        int total = noteRoom(ctxTokens);
         int n = Math.max(1, pieces.size());
         int[] size = new int[n], give = new int[n];
         for (int i = 0; i < n; i++) size[i] = estTokens(pieces.get(i));
@@ -4652,13 +5567,9 @@ public final class Researcher {
         Arrays.sort(order, (a, b) -> Integer.compare(size[a], size[b]));
         int left = total, remaining = n;
         for (int k : order) { int share = left / remaining; give[k] = Math.min(size[k], share); left -= give[k]; remaining--; }
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < n; i++) {
-            String t = fitPiece(pieces.get(i), Math.max(150, give[i]));
-            if (sb.length() > 0) sb.append("\n\n");
-            sb.append(t);
-        }
-        return sb.toString();
+        List<String> out = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) out.add(fitPiece(pieces.get(i), Math.max(150, give[i])));
+        return out;
     }
 
     /**
@@ -4737,7 +5648,8 @@ public final class Researcher {
             for (int i = 0; i < pieces.size(); i++) {
                 String p = pieces.get(i);
                 int shared = 0; for (String w : st) if (heads.get(i).contains(w)) shared++;
-                if (shared >= 3 && sourcesNoted(p) >= 3) hits.add("#" + (i + 1) + " (" + sourcesNoted(p) + " sources)");
+                String in = EarlierRuns.reportOf(p);   // an earlier run's report: its notes are in that report, not under this one's Worker findings
+                if (shared >= 3 && sourcesNoted(p) >= 3) hits.add("#" + (i + 1) + " (" + sourcesNoted(p) + " sources" + (in.isEmpty() ? "" : ", in " + in) + ")");
             }
             if (!hits.isEmpty()) out.add("the answer says \"" + Acquisitions.compress(sentence, 160) + "\" while sub-investigation " + String.join(" and ", hits) + " noted sources on it (see Worker findings)");
         }

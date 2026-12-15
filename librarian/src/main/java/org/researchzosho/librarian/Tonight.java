@@ -43,7 +43,8 @@ public final class Tonight {
         List<Serials.Shelf> due = new ArrayList<>(), later = new ArrayList<>();
         for (Serials.Shelf s : Serials.shelves(store)) (s.due(date) ? due : later).add(s);
         List<Frontier.Line> open = new ArrayList<>(); int parked = 0;
-        for (Frontier.Line l : Frontier.read(store)) { if (l.researchable()) open.add(l); else if (l.open() && l.parked()) parked++; }
+        HeldBack.Reader reader = HeldBack.ordinary(store);   // as the explorer takes them: a question a held report left is not among them (HeldBack)
+        for (Frontier.Line l : Frontier.read(store)) { if (!reader.line(l)) continue; if (l.researchable()) open.add(l); else if (l.open() && l.parked()) parked++; }
         int budget = Crews.explorerBudget();
         Crews.Cadence c = Crews.Cadence.tonight(date);
         var runs = Fields.runs(store);   // a run holds the questions of one field, as the explorer bundles them

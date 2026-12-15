@@ -123,6 +123,33 @@ public final class LibrarianClient {
 
     public JsonNode read(String locator, int maxChars) { return post("read", obj().put("locator", locator).put("max_chars", maxChars)); }
 
+    /**
+     * One entry, with {@code allow}: what a research run let in that the library leaves out by default ({@code "explicit"}, {@code "howto"}).
+     * What such a run filed is given only to a call whose {@code allow} names every category it let in; without it the library answers
+     * not_found, its message saying what the run let in. {@code allow} stands for the person's yes, as it does for a run: send it only if
+     * the person said yes. {@code find} may be null.
+     */
+    public JsonNode get(String id, String find, List<String> allow) {
+        ObjectNode body = obj().put("id", id);
+        if (find != null && !find.isBlank()) body.put("find", find);
+        allow(body, allow);
+        return post("get", body).get("entry");
+    }
+
+    /** A saved page's text, with {@code allow} as {@link #get(String, String, List)} takes it. */
+    public JsonNode read(String locator, int maxChars, List<String> allow) {
+        ObjectNode body = obj().put("locator", locator).put("max_chars", maxChars);
+        allow(body, allow);
+        return post("read", body);
+    }
+
+    /** {@code allow} on a call's body, as the library takes it: an array of names; nothing when there are none. */
+    private static void allow(ObjectNode body, List<String> allow) {
+        if (allow == null || allow.isEmpty()) return;
+        ArrayNode a = body.putArray("allow");
+        for (String s : allow) if (s != null && !s.isBlank()) a.add(s.strip());
+    }
+
     public JsonNode established(String claim) { return post("established", obj().put("claim", claim)); }
 
     /** {@code sources}: locators (strings) or {@code {locator, edition, why}} objects. */
@@ -193,7 +220,17 @@ public final class LibrarianClient {
      * key.
      */
     public JsonNode research(String question, String mode, int maxTurns, int maxMinutes, List<String> subQuestions, String sources, List<String> collections, String field, String idempotencyKey) {
+        return research(question, mode, maxTurns, maxMinutes, subQuestions, sources, collections, field, idempotencyKey, null);
+    }
+
+    /**
+     * The same, with {@code allow}: what this run lets in that the library leaves out by default, for this run only ({@code "explicit"},
+     * {@code "howto"}; {@code "self-harm"} is the person's yes to a question that reads as them asking about harming themselves). Send it
+     * only if the person said yes; null for none.
+     */
+    public JsonNode research(String question, String mode, int maxTurns, int maxMinutes, List<String> subQuestions, String sources, List<String> collections, String field, String idempotencyKey, List<String> allow) {
         ObjectNode body = obj().put("question", question).put("mode", mode).put("sources", sources == null ? "both" : sources);
+        allow(body, allow);
         if (field != null && !field.isBlank()) body.put("field", field.strip());
         if (maxTurns > 0) body.put("max_turns", maxTurns);
         if (maxMinutes > 0) body.put("max_minutes", maxMinutes);

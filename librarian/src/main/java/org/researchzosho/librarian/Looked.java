@@ -95,10 +95,13 @@ public final class Looked {
      * The same for a run of these fields: what a run of a field that joins only when asked looked for is left out of a run that is not of
      * that field, as the search log leaves out its searches ({@link Fields#shownTo}).
      */
-    public static String block(LibraryStore store, String question, int k, List<String> fields) {
+    public static String block(LibraryStore store, String question, int k, List<String> fields) { return block(store, question, k, fields, HeldBack.ordinary(store)); }
+
+    /** The same for {@code reader}: what a run that let in what it does not looked for is left out, and counted ({@link HeldBack}). */
+    public static String block(LibraryStore store, String question, int k, List<String> fields, HeldBack.Reader reader) {
         try {
             var shown = Fields.shownTo(store, fields);
-            List<Entry> lines = about(store, question, Integer.MAX_VALUE).stream().filter(e -> shown.test(e.report())).limit(k).toList();
+            List<Entry> lines = reader.keep(about(store, question, Integer.MAX_VALUE).stream().filter(e -> shown.test(e.report())).toList(), Entry::report).stream().limit(k).toList();
             if (lines.isEmpty()) return "";
             StringBuilder b = new StringBuilder("LOOKED FOR BEFORE, AND NOT FOUND THEN (each line is one earlier search: its date, what it looked for, and where. "
                     + "It tells you where somebody has looked; it does not tell you what exists. Collections, spellings and access change: look in other places and under other written forms first, "

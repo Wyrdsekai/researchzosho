@@ -163,7 +163,7 @@ public final class TimelineClaims {
         Set<String> have = new HashSet<>();
         Map<String, List<Set<String>>> byYear = new HashMap<>();   // the words of every claim already filed on this subject for a year: three reports phrase one event three ways
         String lead = (subject + ", ").toLowerCase(Locale.ROOT);
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             have.add(key(f.title()));
             String t = f.title().toLowerCase(Locale.ROOT);
             if (t.startsWith(lead)) { int colon = t.indexOf(':'); if (colon > lead.length()) byYear.computeIfAbsent(sameKind(yearKey(t.substring(lead.length(), colon)), t.substring(colon + 1)), k -> new ArrayList<>()).add(words(t.substring(colon + 1))); }

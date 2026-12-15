@@ -119,7 +119,7 @@ public enum Evidence {
         Graph g = Graph.build(store, lens);
         Map<String, Set<String>> runs = Fields.runs(store);
         Map<String, Finding> byId = new LinkedHashMap<>();
-        for (Finding f : store.scanFindings().findings()) byId.put(f.id(), f);
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) byId.put(f.id(), f);
         // every source of every live claim of a fact, so that a fact another claim also backs is not called alone
         Map<String, Set<String>> factSources = new LinkedHashMap<>();
         Map<String, String> keyOf = new LinkedHashMap<>();

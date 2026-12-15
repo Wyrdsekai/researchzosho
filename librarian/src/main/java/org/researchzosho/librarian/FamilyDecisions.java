@@ -39,7 +39,7 @@ public final class FamilyDecisions {
     public static List<Pair> pairs(LibraryStore store) throws IOException {
         Graph g = FamilyPeople.view(store);
         Map<String, Finding> findings = new LinkedHashMap<>();
-        for (Finding f : store.scanFindings().findings()) findings.put(f.id(), f);
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) findings.put(f.id(), f);
         List<Pair> out = new ArrayList<>();
         for (FamilyChecks.Problem p : FamilyChecks.open(store, FamilyChecks.check(store))) {
             if (!p.kind().equals("same-person?") || p.people().size() != 2) continue;
@@ -97,7 +97,7 @@ public final class FamilyDecisions {
     public static List<Clash> clashes(LibraryStore store) throws IOException {
         Graph g = FamilyPeople.view(store);
         Map<String, List<Finding>> byPerson = new LinkedHashMap<>();
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (f.triple() == null || !ONE_VALUE.contains(f.triple().predicate()) || !(f.state() == Finding.State.draft || f.state() == Finding.State.accepted)) continue;
             String id = g.nodeOf(f, true);
             Graph.Node n = g.node(id);

@@ -206,7 +206,7 @@ public final class FamilyIdentity {
         // a page the library read this person's facts from is a page about this person: the library knows that by itself and does not ask
         Set<String> readFrom = new HashSet<>();
         Map<String, Finding> findings = new LinkedHashMap<>();
-        for (Finding f : store.scanFindings().findings()) findings.put(f.id(), f);
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) findings.put(f.id(), f);
         for (Graph.Edge e : g.edges()) { Finding f = e.from().equals(node.id()) ? findings.get(e.findingId()) : null; if (f != null) for (Finding.Source src : f.sources()) readFrom.add(samePage(src.locator())); }
         Set<PersonIds.Id> held = PersonIds.all(store, g).getOrDefault(node.id(), Set.of());
         List<Candidate> out = new ArrayList<>();

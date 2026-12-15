@@ -103,14 +103,14 @@ public final class CrossLinks {
         List<Path> files; try (var s = Files.list(store.investigationsDir())) { files = s.filter(p -> p.getFileName().toString().endsWith(".md")).sorted().toList(); }
         for (Path p : files) {
             Investigation inv; try { inv = store.investigation(p.getFileName().toString().replaceFirst("\\.md$", "")); } catch (RuntimeException | IOException e) { continue; }
-            if (inv == null || inv.title().startsWith("The story of ")) continue;
+            if (inv == null || inv.title().startsWith("The story of ") || !HeldBack.ordinary(store).report(inv.id())) continue;   // no link made of a held report (HeldBack)
             String s = TimelineClaims.subjectOf(inv.title());
             if (s != null && !s.isBlank()) byName.computeIfAbsent(s, k -> new ArrayList<>()).add(inv);
         }
         if (byName.isEmpty()) return out;
         for (var e : byName.entrySet()) out.put(e.getKey(), new Shelf(new ArrayList<>(), e.getValue()));
         Map<String, String> core = new LinkedHashMap<>(); for (String k : out.keySet()) core.put(k, coreName(k));
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (f.state() == Finding.State.retired || f.state() == Finding.State.superseded) continue;
             String t = (f.title() + "\n" + f.body()).toLowerCase(Locale.ROOT);
             for (var e : out.entrySet()) if (t.contains(core.get(e.getKey()))) e.getValue().claims().add(f);
@@ -276,7 +276,7 @@ public final class CrossLinks {
         List<Finding> mine;
         if (mineShelf == null) {   // a subject with claims but no report yet: its claims by name
             mine = new ArrayList<>(); String low = subject.strip().toLowerCase(Locale.ROOT);
-            for (Finding f : store.scanFindings().findings()) if ((f.title() + "\n" + f.body()).toLowerCase(Locale.ROOT).contains(low)) mine.add(f);
+            for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) if ((f.title() + "\n" + f.body()).toLowerCase(Locale.ROOT).contains(low)) mine.add(f);
             key = subject.strip(); mineShelf = new Shelf(mine, List.of());
         } else mine = mineShelf.claims();
         Map<String, List<String>> myNames = namesOf(mineShelf, key, List.of());

@@ -785,6 +785,9 @@ public final class LibrarianDaemon {
         // once per library, before any run: the runs of fields that act only when asked, from before runs were recorded, go into the ledger
         try { Fields.Migrated m = Fields.migrate(store); if (m != null) Crews.log(store, "upgrade", "fields ledger: " + m.fromLog() + " run(s) from the research log, " + m.byCommand() + " filed by a field's own command, " + m.fromQuestions() + " that researched a question a field's own command filed" + (m.notes().isEmpty() ? "" : ". " + String.join(" ", m.notes())), 0); }
         catch (IOException e) { Crews.log(store, "upgrade", "the fields ledger could not be written: " + e.getMessage() + ". researchzosho profile runs upgrade tries again", 0); }
+        // once per library: what was made from runs that let something in before their filings were held back is made as if they always had been
+        try { String said = HeldBack.repair(store); if (said != null) Crews.log(store, "upgrade", said, 0); }
+        catch (IOException e) { Crews.log(store, "upgrade", "held back: the one-time repair did not finish (" + e.getMessage() + "); it runs again at the next start", 0); }
         d.jobs.start();   // re-queues what a previous daemon left behind
         d.indexUpkeep = IndexUpkeep.start(store, crewHour >= 0 || vouching != null && Scheduler.nightsOn());   // the search index brought to this version's shape behind the library's work: the words at once, the vectors as the search model allows
         IndexRewrites.resume(store);   // removed pictures' words an earlier process owed the index's files, written out of them in the background (2026-12-06)
@@ -970,6 +973,13 @@ public final class LibrarianDaemon {
 
     /** One POST /v1 route: the protocol's method for the tool of that name, on the request's body (the patron already set). */
     private interface Route { ObjectNode apply(LibraryProtocol p, ObjectNode body) throws IOException; }
+
+    /** A POST /v1/{name} call's answer, as the route serves it, without the socket (a test's). */
+    static ObjectNode v1(LibraryProtocol p, String name, ObjectNode body) throws IOException {
+        Route r = V1.get(name);
+        if (r == null) throw ProtocolError.notFound("route /v1/" + name);
+        return r.apply(p, body);
+    }
 
     /** A tool that stands for a protocol operation: the route puts the op in, as the MCP tool does. */
     private static Route op(String op, Route under) { return (p, b) -> { ObjectNode a = b.deepCopy(); a.put("op", op); return under.apply(p, a); }; }

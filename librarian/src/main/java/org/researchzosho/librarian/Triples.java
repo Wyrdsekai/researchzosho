@@ -58,7 +58,7 @@ public final class Triples {
     public static Outcome fill(LibraryStore store, Extractor extractor, int budget) throws IOException {
         int asked = 0, filled = 0;
         Map<String, Set<String>> runs = Fields.runs(store);
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (asked >= budget) break;
             if (f.triple() != null || f.state() == Finding.State.retired) continue;
             if (f.notes().stream().anyMatch(n -> "triples".equals(n.kind()))) continue;

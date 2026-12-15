@@ -54,19 +54,33 @@ final class ReportList {
         boolean byWords() { return !words.isEmpty(); }
     }
 
-    /** Every report of the library, newest first (by the time it was written, then by its number). */
+    /**
+     * Every report of the library a list shows, newest first (by the time it was written, then by its number): the reports a run that let
+     * in what the library leaves out by default filed are not among them ({@link HeldBack}); {@link #held} counts them, for the line that
+     * says so, and each opens by its id as before.
+     */
     static List<Investigation> all(LibraryStore store) throws IOException {
         List<Investigation> out = new ArrayList<>();
         Path dir = store.investigationsDir();
         if (!Files.isDirectory(dir)) return out;
         List<Path> files;
-        try (var l = Files.list(dir)) { files = l.filter(p -> p.getFileName().toString().matches("I-\\d+-.+\\.md")).toList(); }
+        HeldBack.Ledger held = HeldBack.ledger(store);
+        try (var l = Files.list(dir)) { files = l.filter(p -> p.getFileName().toString().matches("I-\\d+-.+\\.md") && held.report(p.getFileName().toString().replaceFirst("\\.md$", "")).isEmpty()).toList(); }
         for (Path p : files) {
             try { out.add(Investigation.parse(Files.readString(p, StandardCharsets.UTF_8))); }
             catch (IOException | RuntimeException unreadable) { /* the scan's problem list says so; not a report to list */ }
         }
         out.sort(Comparator.comparing(Investigation::recordedAt, Comparator.reverseOrder()).thenComparing(Investigation::id, Comparator.reverseOrder()));
         return out;
+    }
+
+    /** The reports a list leaves out because they are held back, whose files are there: how many, and what their runs let in. */
+    record Held(int reports, Set<String> letIn) { }
+    static Held held(LibraryStore store) {
+        HeldBack.Ledger l = HeldBack.ledger(store);
+        int n = 0; Set<String> cats = new TreeSet<>();
+        for (String id : l.reports()) { Path f = LibraryStore.under(store.investigationsDir(), id + ".md"); if (f != null && Files.exists(f)) { n++; cats.addAll(l.report(id)); } }
+        return new Held(n, cats);
     }
 
     /** The day a report was written, where the library is. */

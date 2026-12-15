@@ -12,6 +12,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Locale;
 import org.researchzosho.Stopping;
@@ -39,6 +41,7 @@ import org.researchzosho.librarian.Acquisitions;
 import org.researchzosho.librarian.Fence;
 import org.researchzosho.librarian.GivenAddresses;
 import org.researchzosho.librarian.Untrusted;
+import org.researchzosho.librarian.HeldBack;
 import org.researchzosho.librarian.LibraryStore;
 import org.researchzosho.librarian.RawCapture;
 import org.researchzosho.librarian.Requests;
@@ -272,8 +275,13 @@ public final class WebFetchTool implements Tool {
         String published = publishedDate(new String(bytes, 0, Math.min(bytes.length, 200_000), StandardCharsets.UTF_8));
         LibraryStore into = policy.store();
         // a picture's writing, or a PDF's pages read by eye, are the seeing model's words: the copy says so (RawCapture.eyeHead)
-        if (into != null) RawCapture.capture(into, url, text, doc.title(), "researchzosho-web-fetch", "", published, RawCapture.eyeHead(doc));
-        else if (Acquisitions.libraryExists()) RawCapture.capture(LibraryStore.open(), url, text, doc.title(), "researchzosho-web-fetch", "", published, RawCapture.eyeHead(doc));
+        LibraryStore lib = into != null ? into : Acquisitions.libraryExists() ? LibraryStore.open() : null;
+        if (lib != null) {
+            boolean had = Files.exists(lib.rawDir().resolve(RawCapture.nameFor(url)));
+            Path kept = RawCapture.capture(lib, url, text, doc.title(), "researchzosho-web-fetch", "", published, RawCapture.eyeHead(doc));
+            // a page a run that let something in saved, and every later reading of it, on the record that holds it back with what that run filed
+            if (kept != null && !policy.person()) HeldBack.read(lib, kept, policy.allow(), !had);
+        }
         // The document's own title rides on the source line: the person watching the turn sees
         // WHAT was read, not just that a read happened, and the model cites by name, not URL.
         String title = Untrusted.line(doc.title(), 120);   // a document's own title stands outside the fence: one short line, its markers and instructions set aside (round F, S18)

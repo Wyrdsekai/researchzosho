@@ -139,7 +139,7 @@ public final class FamilyLinks {
     }
 
     /** The links as they stand for the library's claims now: kept, or worked out again when anything they rest on changed. */
-    public static Result current(LibraryStore store) throws IOException { return current(store, store.scanFindings().findings()); }
+    public static Result current(LibraryStore store) throws IOException { return current(store, HeldBack.ordinary(store).claims(store.scanFindings().findings())); }
 
     static Result current(LibraryStore store, List<Finding> claims) throws IOException {
         String stamp = stamp(store, claims);

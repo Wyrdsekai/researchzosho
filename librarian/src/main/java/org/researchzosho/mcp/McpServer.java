@@ -492,6 +492,7 @@ public final class McpServer {
                         prop("max_chars", "integer", "Optional: at most this many characters of the body; chars and truncated say what was left."),
                         prop("in", "string", "Optional: a language (ja, English…); a report comes translated into it by the library's model, kept until the report changes, with written_in and read_in."),
                         prop("find", "string", "Optional: words to find inside the entry; returns passages[] {section, text} in the order of the text, found (how many), and the body as those passages under their headings."),
+                        readAllowProp(),
                         patronProp())));
         tools.add(tool("library_read",
                 "The captured raw text behind a source locator — the verbatim path: read the evidence, not only "
@@ -499,6 +500,7 @@ public final class McpServer {
                 schema(new String[]{"locator"},
                         prop("locator", "string", "The source URL as cited, or raw/<file>."),
                         prop("max_chars", "integer", "Optional cap on the text (default 20000)."),
+                        readAllowProp(),
                         patronProp())));
         tools.add(tool("library_established",
                 "What the shelves hold on a claim: accepted entries bearing on it, open disputes touching it, and a "
@@ -1623,6 +1625,13 @@ public final class McpServer {
                 + "question reads as a person asking about harming themselves, where to find help comes in that language (English, Spanish or "
                 + "Japanese; English otherwise) with that country's services first, in the message and as data (error.data.helplines, or "
                 + "help.helplines beside a run).");
+    }
+
+    /** {@code allow} on library_get and library_read: the same names as a run's, for reading what such a run filed. */
+    private static ObjectNode readAllowProp() {
+        return arrayProp("allow", "Optional: \"explicit\" and \"howto\", as library_research takes them. What a run that let such material in "
+                + "filed is held back: a call without the same allow is answered with the error not_found, whose message says what the run let in. "
+                + "Send allow only if the person said yes to it; it stands for their yes, as it does for a run.");
     }
 
     private static ObjectNode allowProp() {

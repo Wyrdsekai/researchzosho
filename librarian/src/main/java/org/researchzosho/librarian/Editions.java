@@ -176,6 +176,9 @@ public final class Editions {
         return out;
     }
 
+    /** The first line of {@link #block}, by which the writer's evidence tells the block from the reports. */
+    static final String BLOCK_HEAD = "DATED SOURCES (read by the library from each document's own text; the page gave no date):";
+
     /**
      * What the writer is told: each dated source with its date, and each pair that looks like editions of one document, the newer named.
      * Empty when no source carries a date in its head.
@@ -183,7 +186,7 @@ public final class Editions {
     public static String block(LibraryStore store, List<String> locators) {
         Map<String, Doc> docs = describe(store, locators);
         if (docs.isEmpty()) return "";
-        StringBuilder b = new StringBuilder("DATED SOURCES (read by the library from each document's own text; the page gave no date):\n");
+        StringBuilder b = new StringBuilder(BLOCK_HEAD).append('\n');
         for (Doc d : docs.values()) b.append("- ").append(d.locator()).append(" — ").append(d.dated().text()).append('\n');
         List<Doc> list = new ArrayList<>(docs.values());
         List<String> pairs = new ArrayList<>();

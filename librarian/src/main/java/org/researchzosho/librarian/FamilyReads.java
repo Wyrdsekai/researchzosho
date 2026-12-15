@@ -769,7 +769,7 @@ public final class FamilyReads {
         Index idx = Index.of(store);
         List<String> said = new ArrayList<>();
         // the library as it is: facts about the name that it leaves out of the family because you retired them
-        List<Finding> current = store.scanFindings().findings();
+        List<Finding> current = HeldBack.ordinary(store).claims(store.scanFindings().findings());
         List<Finding> retired = current.stream().filter(f -> f.state() == Finding.State.retired).toList();
         String setAside = label(retired, typed, Map.of());
         if (setAside != null) {
@@ -848,7 +848,7 @@ public final class FamilyReads {
         // the words about the name as the files write them now: a person written only by that family name, and whom the library has for them
         Graph g = FamilyPeople.view(store);
         Set<String> now = new LinkedHashSet<>();
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (f.triple() == null || f.sources().stream().noneMatch(src -> keys.contains(addressKey(src.locator())))) continue;
             for (boolean subject : new boolean[]{true, false}) {
                 String side = subject ? f.triple().subject() : f.triple().object();

@@ -88,7 +88,7 @@ public final class Remote {
             @Override public JsonNode post(String route, ObjectNode body) throws IOException {
                 try {
                     return switch (route) {
-                        case "ask" -> p.ask(as(body)); case "search" -> p.search(as(body)); case "reports" -> p.reports(as(body)); case "get" -> p.get(as(body)); case "read" -> p.read(as(body));
+                        case "ask" -> p.ask(as(body)); case "search" -> p.search(as(body)); case "reports" -> p.reports(as(body)); case "get" -> p.get(as(body), HeldBack.person(store)); case "read" -> p.read(as(body), HeldBack.person(store));   // the person at this computer opens an entry by its id (HeldBack)
                         case "established" -> p.established(as(body)); case "changes" -> p.changes(as(body)); case "submit" -> p.submit(as(body)); case "help" -> p.help(as(body));
                         case "research" -> p.research(as(body)); case "quick" -> Interruptible.run(() -> p.quick(as(body))); case "verify" -> Interruptible.run(() -> p.verify(as(body)));
                         case "subjects" -> p.subjects(as(body)); case "frontier" -> p.frontier(as(body)); case "map" -> p.map(as(body));
@@ -274,12 +274,13 @@ public final class Remote {
                 case "reports" -> { return reports(args, out, err, c); }
                 case "get" -> {
                     List<String> idWords = new ArrayList<>(), findWords = new ArrayList<>();
-                    boolean finding = false;
-                    for (int i = 2; i < args.length; i++) { if (args[i].equals("--find")) finding = true; else (finding ? findWords : idWords).add(args[i]); }
+                    boolean finding = false; String allow = "";
+                    for (int i = 2; i < args.length; i++) { if (args[i].equals("--allow") && i + 1 < args.length) allow = args[++i]; else if (args[i].equals("--find")) finding = true; else (finding ? findWords : idWords).add(args[i]); }
                     String id = String.join(" ", idWords).strip(), find = String.join(" ", findWords).strip();
-                    if (id.isEmpty() || finding && find.isEmpty()) { err.println("usage: researchzosho get <id> [--find <words…>]   (--find: the passages of the entry that hold the words, each under its section)"); return 2; }
+                    if (id.isEmpty() || finding && find.isEmpty()) { err.println(GET_USAGE); return 2; }
                     ObjectNode ask = M.createObjectNode().put("id", id);
                     if (!find.isEmpty()) ask.put("find", find);
+                    allow(ask, allow);
                     JsonNode r = c.post("get", ask);
                     JsonNode e = r.path("entry").isObject() ? r.path("entry") : r;
                     out.println(e.path("title").asText("") + "  [" + e.path("id").asText(id) + "]" + (e.path("state").asText("").isEmpty() ? "" : "  " + e.path("state").asText() + (e.path("confidence").asText("").isEmpty() ? "" : ", " + e.path("confidence").asText())));
@@ -302,18 +303,22 @@ public final class Remote {
                     return 0;
                 }
                 case "read" -> {
-                    List<String> words = new ArrayList<>(); String in = "";
-                    for (int i = 2; i < args.length; i++) { if (args[i].equals("--in") && i + 1 < args.length) in = args[++i]; else words.add(args[i]); }
+                    List<String> words = new ArrayList<>(); String in = "", allow = "";
+                    for (int i = 2; i < args.length; i++) { if (args[i].equals("--in") && i + 1 < args.length) in = args[++i]; else if (args[i].equals("--allow") && i + 1 < args.length) allow = args[++i]; else words.add(args[i]); }
                     String locator = String.join(" ", words).strip();
-                    if (locator.isEmpty()) { err.println("usage: researchzosho read <address or id> [--in <language>]   (--in: a report read in that language, translated by the model and kept)"); return 2; }
+                    if (locator.isEmpty()) { err.println(READ_USAGE); return 2; }
                     if (!in.isEmpty()) {   // a report in another language: the translation the library keeps when current, else made now by its model
-                        JsonNode r = c.post("get", M.createObjectNode().put("id", locator).put("in", in));
+                        ObjectNode ask = M.createObjectNode().put("id", locator).put("in", in);
+                        allow(ask, allow);
+                        JsonNode r = c.post("get", ask);
                         JsonNode e = r.path("entry").isObject() ? r.path("entry") : r;
                         out.println(e.path("title").asText("") + "  [" + e.path("id").asText(locator) + "]" + (e.path("read_in").asText("").isEmpty() ? "" : "  read in " + ReadIn.name(e.path("read_in").asText()) + (e.path("written_in").asText("").isEmpty() || e.path("written_in").asText().equals(e.path("read_in").asText()) ? "" : ", written in " + ReadIn.name(e.path("written_in").asText()))));
                         out.println(e.path("body").asText(e.path("text").asText("")));
                         return 0;
                     }
-                    JsonNode r = c.post("read", M.createObjectNode().put("locator", locator).put("max_chars", 20_000));
+                    ObjectNode ask = M.createObjectNode().put("locator", locator).put("max_chars", 20_000);
+                    allow(ask, allow);
+                    JsonNode r = c.post("read", ask);
                     out.println(r.path("title").asText("") + "  (" + r.path("locator").asText(locator) + (r.path("truncated").asBoolean(false) ? ", the first " + r.path("chars").asInt() + " characters" : "") + ")");
                     out.println(r.path("text").asText(""));
                     return 0;
@@ -757,9 +762,11 @@ public final class Remote {
         if (!r.path("instead_said").asText("").isEmpty()) out.println(r.path("instead_said").asText());   // a word no entry holds: the one it searched for instead
         if (!r.path("offered_said").asText("").isEmpty()) out.println(r.path("offered_said").asText() + " To list by it: researchzosho reports " + LibraryProtocol.withOffered(w, r.path("offered")));   // a word only offered
         int total = r.path("total").asInt(), shown = r.path("reports").size(), from = ask.path("cursor").asInt(0), partly = r.path("partly_total").asInt(0);
+        if (total == 0 && partly == 0 && w.isEmpty() && !ask.has("since") && !ask.has("before") && !ask.has("subject") && r.path("held_back").path("reports").asInt(0) > 0) { heldLine(r, out); return 0; }   // every report is held back
         if (total == 0 && partly == 0) {
             out.println(w.isEmpty() && !ask.has("since") && !ask.has("before") && !ask.has("subject") ? "No reports yet. researchzosho research ask \"<question…>\" starts a research run, which writes one."
                     : "No report " + narrowedSaid(ask, w).strip() + ". researchzosho search " + (w.isEmpty() ? "<words…>" : w) + " looks through everything else the library holds.");
+            heldLine(r, out);
             return 0;
         }
         if (total == 0) out.println("No report holds every one of the words \"" + w + "\"" + narrowedSaid(ask, "") + ".");
@@ -774,7 +781,17 @@ public final class Remote {
             int n = 0; for (JsonNode o : r.path("partly")) { if (n++ >= 5) break; out.println(reportLine(o)); }
         }
         out.println("researchzosho get <id> opens one; researchzosho get <id> --find <words> shows the passages of it that hold the words.");
+        heldLine(r, out);
         return 0;
+    }
+
+    /** The line a list carries when it left held reports out ({@link HeldBack}): how many, what their runs let in, and how to see them. */
+    static void heldLine(JsonNode r, PrintStream out) {
+        JsonNode h = r.path("held_back");
+        if (!h.isObject() || h.path("reports").asInt(0) <= 0) return;
+        List<String> cats = new ArrayList<>(); for (JsonNode c : h.path("let_in")) cats.add(c.asText());
+        Chrome c = Chrome.now();
+        out.println(HeldBack.line(h.path("reports").asInt(), cats, c.t("{0} lists them; each opens by its id.", "researchzosho reports --held"), c));
     }
 
     /** "3 reports are about "w", 2 more mention it"; only the half there is when there is one kind. */
@@ -785,7 +802,19 @@ public final class Remote {
         return mentions == 0 ? head : head + ", " + mentions + (mentions == 1 ? " more mentions it" : " more mention it");
     }
 
-    static final String REPORTS_USAGE = "usage: researchzosho reports [words…] [--since <day>] [--before <day>] [--subject <slug>] [--limit N] [--more <n>]\n"
+    static final String GET_USAGE = "usage: researchzosho get <id> [--find <words…>] [--allow explicit,howto]   (--find: the passages of the entry that hold the words, each under its section; "
+            + "--allow: for a library on another machine, what a run let in that the library leaves out by default, as research ask takes it: send it only if the person said yes)";
+    static final String READ_USAGE = "usage: researchzosho read <address or id> [--in <language>] [--allow explicit,howto]   (--in: a report read in that language, translated by the model and kept; "
+            + "--allow: as researchzosho get takes it)";
+
+    /** {@code --allow explicit,howto} on a reading call's body, as the library takes it: an array of names; nothing when none was given. */
+    static void allow(ObjectNode ask, String names) {
+        if (names == null || names.isBlank()) return;
+        ArrayNode a = ask.putArray("allow");
+        for (String n : names.split(",")) if (!n.isBlank()) a.add(n.strip().toLowerCase(Locale.ROOT));
+    }
+
+    static final String REPORTS_USAGE = "usage: researchzosho reports [words…] [--since <day>] [--before <day>] [--subject <slug>] [--limit N] [--more <n>] | --held\n"
             + "  a day is 2026-11-20 or 2026-11, or a time ago: \"7 days\", \"2 weeks\", \"3 months\"";
 
     /** One report as a line: its day, id, question, field, whether it is a draft and how many claims it filed; with words the passage under its section. */

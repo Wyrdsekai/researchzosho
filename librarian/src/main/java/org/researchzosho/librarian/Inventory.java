@@ -62,7 +62,7 @@ public final class Inventory {
         if (perNight <= 0) return out;
         Map<String, String> lastChecked = lastChecked(store);
         List<Finding> due = new ArrayList<>();
-        for (Finding f : store.scanFindings().findings()) if (f.state() == Finding.State.accepted) due.add(f);
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) if (f.state() == Finding.State.accepted) due.add(f);
         due.sort((a, b) -> lastChecked.getOrDefault(a.id(), "").compareTo(lastChecked.getOrDefault(b.id(), "")));   // never-checked first
         LibrarianIndex index = new LibrarianIndex(store);
         for (Finding f : due) {

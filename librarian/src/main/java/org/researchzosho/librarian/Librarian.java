@@ -1201,6 +1201,7 @@ public class Librarian {
             ObjectNode m = session.messages.get(i).deepCopy();
             if ("tool".equals(m.path("role").asText())) m.put("content", Researcher.cut(m.path("content").asText("")));
             m.remove("name"); m.remove(GivenAddresses.CALL); m.remove(GivenAddresses.OUTSIDE);   // the library's own record of the answer, not the model's to read
+            m.remove(HeldBack.SHOWN);   // a held-back entry shown to the person: the model reads the one line in its place (HeldBack)
             m.remove(QuickTurn.RECORD);   // a quick answer's or a draft check's result: its pages' passages are text from the web, for the person's eyes; the model reads the reply's words
             if (GoAhead.SLASH.equals(m.path("go").asText())) m.put("content", withoutSlash(m.path("content").asText("")));   // /go and a request: the model hears the request, and the library's line says the rest
             m.remove("go");
@@ -2100,7 +2101,7 @@ public class Librarian {
                 case "library_ask" -> protocol.ask(args);
                 case "library_search" -> protocol.search(args);
                 case "library_reports" -> forTheChat(protocol.reports(args));
-                case "library_get" -> protocol.get(args);
+                case "library_get" -> protocol.get(args, HeldBack.ordinary(store));   // the chat's model lets nothing in: allow is the person's (HeldBack)
                 case "library_research" -> research(args, asked);
                 case "library_job" -> protocol.job(args);
                 case "library_inbox" -> protocol.inbox(args);
@@ -2142,7 +2143,7 @@ public class Librarian {
                 case "library_explain" -> protocol.explain(args);
                 case "library_perspectives" -> protocol.perspectives(args);
                 case "library_established" -> protocol.established(args);
-                case "library_read" -> protocol.read(args);
+                case "library_read" -> protocol.read(args, HeldBack.ordinary(store));
                 case "library_remove" -> protocol.remove(args);
                 case "library_serials" -> protocol.serials(args);
                 case "library_subjects" -> protocol.subjects(args);
@@ -2414,12 +2415,16 @@ public class Librarian {
             Files.writeString(m, a.toString());
         }
 
-        public static Session open(LibraryStore store) throws IOException { return open(dir(store)); }
+        public static Session open(LibraryStore store) throws IOException { return of(open(dir(store)), store); }
+
+        /** The library this conversation is of, when it was opened through it: what the notice of a run's report reads ({@link HeldBack}). */
+        volatile LibraryStore library;
+        private static Session of(Session s, LibraryStore store) { if (s != null) s.library = store; return s; }
 
         /** A new session in this caller's own folder, or null for a reader who has none. */
         public static Session open(LibraryStore store, Patrons.Patron patron) throws IOException {
             Path d = dir(store, patron);
-            return d == null ? null : open(d);
+            return d == null ? null : of(open(d), store);
         }
 
         private static Session open(Path dir) throws IOException {
@@ -2434,12 +2439,12 @@ public class Librarian {
         static final Pattern WHOLE_ID = Pattern.compile("C-\\d{4}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-\\d{2}(-\\d+)?");
 
         /** An earlier session by id (a prefix will do when it is unique), or null. */
-        public static Session resume(LibraryStore store, String id) throws IOException { return resume(dir(store), id); }
+        public static Session resume(LibraryStore store, String id) throws IOException { return of(resume(dir(store), id), store); }
 
         /** One of this caller's own earlier sessions, or null: a reader never resumes a conversation that is not theirs. */
         public static Session resume(LibraryStore store, String id, Patrons.Patron patron) throws IOException {
             Path d = dir(store, patron);
-            return d == null ? null : resume(d, id);
+            return d == null ? null : of(resume(d, id), store);
         }
 
         private static Session resume(Path dir, String id) throws IOException {
@@ -2666,6 +2671,9 @@ public class Librarian {
          * announced with the entry it ran on and the error's first line, the same the run's record carries, so nobody has to guess a
          * cause (2026-11-08: a rebuild's NoClassDefFoundError was read by the chat's model as a usage cap on a host the run never used).
          */
+        /** Whether {@code report} is held back from this conversation: a run that let something in filed it ({@link HeldBack}). */
+        boolean heldBack(String report) { return library != null && report != null && !report.isEmpty() && !HeldBack.ledger(library).report(report).isEmpty(); }
+
         public String told(String jobId, RunProgress.View v) throws IOException {
             String error = v.state().equals("failed") ? ModelsTurn.firstLine(v.result()) : "";
             ModelEntries.Entry ranOn = error.isEmpty() ? null : ModelsTurn.ranOn(v.model(), v.drive());
@@ -2674,6 +2682,9 @@ public class Librarian {
                     : v.translates() ? translationTold(jobId, v, error)   // a document's translation: who did what in it, and what a hosted model cost
                     : v.state().equals("done") && v.report().isEmpty() && !v.declined().isEmpty()
                     ? t("Research run {0} ended after {1}.", jobId, RunProgress.elapsed(v.elapsedSeconds())) + " " + v.declined()   // the model declined it: nothing to show
+                    : v.state().equals("done") && heldBack(v.report())
+                    ? t("Research run {0} is done after {1}.", jobId, RunProgress.elapsed(v.elapsedSeconds())) + " "   // its report is held back (HeldBack): its number, never its question's words
+                      + t("Its report {0} is held back from this conversation: its run let in {1}. Type /read {0} to see it here; the chat's model does not see it.", HeldBack.numberOf(v.report()), HeldBack.words(HeldBack.ledger(library).report(v.report()), Chrome.now()))
                     : v.state().equals("done")
                     ? t("Research run {0} is done after {1}.", jobId, RunProgress.elapsed(v.elapsedSeconds())) + (v.report().isEmpty() ? "" : " " + t("Its report is [{0}].", v.report())) + " " + t("Say \"show it\" to read the answer.")
                       + (v.declined().isEmpty() ? "" : " " + v.declined())

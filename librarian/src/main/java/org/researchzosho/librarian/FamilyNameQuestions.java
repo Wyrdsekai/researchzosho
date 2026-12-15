@@ -654,7 +654,7 @@ public final class FamilyNameQuestions {
     private static boolean takeNotesOff(LibraryStore store, String code) throws IOException {
         String mark = "(question " + code + ",";
         boolean any = false;
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             List<Finding.Note> keep = f.notes().stream().filter(n -> !(n.kind().equals(NOTE) && n.text() != null && n.text().contains(mark))).toList();
             if (keep.size() == f.notes().size()) continue;
             store.write(new Finding(f.id(), f.title(), f.subjects(), f.state(), f.claimType(), f.confidence(), f.writer(), f.recordedAt(), f.validAsOf(), f.volatility(), f.reviewBy(),

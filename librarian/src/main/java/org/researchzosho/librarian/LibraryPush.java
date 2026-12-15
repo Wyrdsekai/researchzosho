@@ -39,12 +39,16 @@ public final class LibraryPush {
     static final Pattern NAMED_REPORT = Pattern.compile("\\b(I-\\d{3,}-[a-z0-9-]+)");
     static final int REPORT_CHARS = 14_000;
 
-    static String reportNamed(LibraryStore store, String question) {
+    static String reportNamed(LibraryStore store, String question) { return reportNamed(store, question, HeldBack.ordinary(store)); }
+
+    /** The same for {@code reader}: a report it is not given is not handed to it whole, though the question names it ({@link HeldBack}). */
+    static String reportNamed(LibraryStore store, String question, HeldBack.Reader reader) {
         Matcher m = NAMED_REPORT.matcher(question == null ? "" : question);
         while (m.find()) {
             try {
                 Investigation inv = store.investigation(m.group(1));
                 if (inv == null) continue;
+                if (!reader.report(inv.id())) continue;
                 String body = inv.body() == null ? "" : inv.body();
                 int cut = body.length();
                 for (String h : List.of("\n## Evidence", "\n## References", "\n## Worker findings", "\n## Sources cited")) { int i = body.indexOf(h); if (i >= 0 && i < cut) cut = i; }
@@ -56,10 +60,13 @@ public final class LibraryPush {
         return "";
     }
 
-    static String block(LibraryStore store, String question, int k) {
-        String named = reportNamed(store, question);
+    static String block(LibraryStore store, String question, int k) { return block(store, question, k, HeldBack.ordinary(store)); }
+
+    /** The same for {@code reader}: what runs that let in what it does not filed is left out, and the reader counts it ({@link HeldBack}). */
+    static String block(LibraryStore store, String question, int k, HeldBack.Reader reader) {
+        String named = reportNamed(store, question, reader);
         try {
-            LibrarianIndex index = new LibrarianIndex(store);
+            LibrarianIndex index = new LibrarianIndex(store).reader(reader);
             List<LibrarianIndex.Hit> hits = index.searchStrict(question, k, null, null);   // never push a one-word match
             if (hits.isEmpty()) return named;
             StringBuilder sb = new StringBuilder(named).append(
@@ -69,7 +76,7 @@ public final class LibraryPush {
             for (var h : hits) {
                 if (!"finding".equals(h.kind())) continue;
                 Finding f = store.finding(h.id());
-                if (f == null || f.state() == Finding.State.retired) continue;
+                if (f == null || f.state() == Finding.State.retired || !reader.claim(f)) continue;
                 sb.append("- ");
                 if (f.state() == Finding.State.disputed) sb.append("(DISPUTED) ");
                 else if (f.state() == Finding.State.draft) sb.append("(unreviewed draft) ");
@@ -103,9 +110,11 @@ public final class LibraryPush {
         return answerPackage(LibraryStore.open(), question, k);
     }
 
-    static String answerPackage(LibraryStore store, String question, int k) {
+    static String answerPackage(LibraryStore store, String question, int k) { return answerPackage(store, question, k, HeldBack.ordinary(store)); }
+
+    static String answerPackage(LibraryStore store, String question, int k, HeldBack.Reader reader) {
         try {
-            LibrarianIndex index = new LibrarianIndex(store);
+            LibrarianIndex index = new LibrarianIndex(store).reader(reader);
             List<LibrarianIndex.Hit> hits = index.searchStrict(question, k, null, null);   // "holds NOTHING" must be able to fire
             StringBuilder sb = new StringBuilder();
             sb.append("THE LIBRARIAN — holdings relevant to: ")
@@ -130,7 +139,7 @@ public final class LibraryPush {
                     String one = OneSource.of(store, f);
                     if (one != null) sb.append("  NOTE: rests on one source, ").append(one).append("; no other source found confirms it. Say so when you use it.\n");
                     if (!f.subjects().isEmpty()) sb.append("  subjects: ").append(String.join(", ", f.subjects())).append('\n');
-                    var rel = Related.of(store, f, 4);
+                    var rel = reader.keep(Related.of(store, f, 4), Related.Neighbour::id);
                     if (!rel.isEmpty()) {
                         sb.append("  related:");
                         for (var n : rel) sb.append(' ').append(n.id()).append(" (").append(String.join(",", n.shared())).append(')');
@@ -169,7 +178,7 @@ public final class LibraryPush {
             if (rendered == 0) {
                 sb.append("The library holds NOTHING on this. That is the answer — not a guess.\n");
             }
-            String frontier = frontierMatches(store, question);
+            String frontier = frontierMatches(store, question, reader);
             if (!frontier.isEmpty()) sb.append("OPEN THREADS touching this:\n").append(frontier);
             store.circulate("desk", Acquisitions.compress(question, 120));
             return sb.toString();
@@ -187,7 +196,10 @@ public final class LibraryPush {
      * question was the rule before: a 25-word research question against 231 open threads brought 84,748 of a push's 86,646
      * characters as "OPEN THREADS touching this" (2026-10-03), and the model read the threads instead of the holdings.
      */
-    static String frontierMatches(LibraryStore store, String question) {
+    static String frontierMatches(LibraryStore store, String question) { return frontierMatches(store, question, HeldBack.ordinary(store)); }
+
+    /** The same for {@code reader}: a question a report it is not given left open is not among them. */
+    static String frontierMatches(LibraryStore store, String question, HeldBack.Reader reader) {
         try {
             if (!Files.exists(store.frontierFile())) return "";
             List<String> qTerms = new ArrayList<>();
@@ -203,7 +215,7 @@ public final class LibraryPush {
                 Set<String> words = new HashSet<>(Arrays.asList(line.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+")));
                 int shared = 0;
                 for (String t : qTerms) if (words.contains(t)) shared++;
-                if (shared >= need) matches.add(new Match(line, shared));
+                if (shared >= need && reader.line(line)) matches.add(new Match(line, shared));   // a question a held report left: counted only when it matched
             }
             matches.sort((x, y) -> y.shared() - x.shared());
             StringBuilder sb = new StringBuilder();

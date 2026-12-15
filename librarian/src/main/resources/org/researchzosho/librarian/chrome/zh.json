@@ -4236,5 +4236,20 @@
  "The key file {0} is not there, so nothing was converted. Put back that file (from the copy you keep of it), then try again.": "密钥文件 {0} 不在，所以没有转换任何内容。请把该文件放回（从您保存的副本中），然后再试。",
  "The conversion stopped at {0}: the disk said \"{1}\". Nothing is lost: it goes on from there the next time it is started.": "转换在 {0} 处停止：磁盘的回答是“{1}”。没有丢失任何内容：下次启动时会从那里继续。",
  "A program has {0} open, and Windows does not let the file be removed or moved while it is. Close that program, then start the conversion again: nothing is lost, and it goes on from there.": "有一个程序打开着 {0}，在它打开期间，Windows 不允许删除或移动这个文件。请关闭那个程序，然后重新开始转换：没有丢失任何内容，会从那里继续。",
- "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "存放这个图书馆的磁盘不保留日志（{0}）：如果工作进行中断电，正在处理的文件可能会丢失。在工作结束之前，请保留图书馆的备份。"
+ "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "存放这个图书馆的磁盘不保留日志（{0}）：如果工作进行中断电，正在处理的文件可能会丢失。在工作结束之前，请保留图书馆的备份。",
+ "1 report is held back: its run let in {0}. {1}": "有 1 份报告被保留：它的调查放入了{0}。{1}",
+ "{0} reports are held back: their runs let in {1}. {2}": "有 {0} 份报告被保留：它们的调查放入了{1}。{2}",
+ "explicit material": "露骨内容",
+ "step-by-step instructions": "分步说明",
+ "1 item was left out: its run let in {0}.": "有 1 项被略去：它的调查放入了{0}。",
+ "{0} items were left out: their runs let in {1}.": "有 {0} 项被略去：它们的调查放入了{1}。",
+ "{0} lists them; each opens by its id.": "{0} 会列出它们；每一份都可按编号打开。",
+ "See what is held back": "查看被保留的内容",
+ "Held back": "已保留",
+ "Nothing is held back: no research run let in what the library leaves out by default.": "没有被保留的内容：没有任何调查放入图书馆默认排除的内容。",
+ "Held back: what these runs filed is not handed to a later run, the chat, another program, the nightly work, an export or a shared view; a run that lets in the same is given it. Each opens by its id:": "已保留：这些调查归档的内容不会交给之后的调查、聊天、其他程序、夜间工作、导出或共享视图；放入相同内容的调查可以得到它。每一份都可按编号打开：",
+ "They open in the library itself.": "它们可以在图书馆本身中打开。",
+ "This is held back: the run that filed it let in what the library leaves out by default. It opens in the library's own pages on your computer.": "此内容已被保留：归档它的调查放入了图书馆默认排除的内容。它可以在你电脑上图书馆自己的页面中打开。",
+ "This is held back: you see it here, and the chat's model does not.": "此内容已被保留：你在这里可以看到，聊天的模型看不到。",
+ "Its report {0} is held back from this conversation: its run let in {1}. Type /read {0} to see it here; the chat's model does not see it.": "它的报告 {0} 不进入此对话：它的调查放入了{1}。输入 /read {0} 可在这里查看；聊天的模型看不到它。"
 }

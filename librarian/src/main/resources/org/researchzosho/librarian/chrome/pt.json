@@ -4236,5 +4236,20 @@
  "The key file {0} is not there, so nothing was converted. Put back that file (from the copy you keep of it), then try again.": "O arquivo de chave {0} não está lá, então nada foi convertido. Recoloque esse arquivo (da cópia que você guarda) e tente de novo.",
  "The conversion stopped at {0}: the disk said \"{1}\". Nothing is lost: it goes on from there the next time it is started.": "A conversão parou em {0}: o disco respondeu \"{1}\". Nada foi perdido: ela continua daí na próxima vez que for iniciada.",
  "A program has {0} open, and Windows does not let the file be removed or moved while it is. Close that program, then start the conversion again: nothing is lost, and it goes on from there.": "Um programa está com {0} aberto, e o Windows não deixa remover nem mover o arquivo enquanto ele estiver. Feche esse programa e inicie a conversão de novo: nada se perde, e ela continua daí.",
- "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "O disco que guarda esta biblioteca não mantém um diário ({0}): se a energia cair durante o trabalho, o arquivo em que se está trabalhando pode ser perdido. Guarde uma cópia de segurança da biblioteca até o trabalho terminar."
+ "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "O disco que guarda esta biblioteca não mantém um diário ({0}): se a energia cair durante o trabalho, o arquivo em que se está trabalhando pode ser perdido. Guarde uma cópia de segurança da biblioteca até o trabalho terminar.",
+ "1 report is held back: its run let in {0}. {1}": "1 relatório está retido: a sua pesquisa deixou entrar {0}. {1}",
+ "{0} reports are held back: their runs let in {1}. {2}": "{0} relatórios estão retidos: as suas pesquisas deixaram entrar {1}. {2}",
+ "explicit material": "material explícito",
+ "step-by-step instructions": "instruções passo a passo",
+ "1 item was left out: its run let in {0}.": "1 item ficou de fora: a sua pesquisa deixou entrar {0}.",
+ "{0} items were left out: their runs let in {1}.": "{0} itens ficaram de fora: as suas pesquisas deixaram entrar {1}.",
+ "{0} lists them; each opens by its id.": "{0} lista-os; cada um abre pelo seu id.",
+ "See what is held back": "Ver o que está retido",
+ "Held back": "Retido",
+ "Nothing is held back: no research run let in what the library leaves out by default.": "Nada está retido: nenhuma pesquisa deixou entrar o que a biblioteca deixa de fora por padrão.",
+ "Held back: what these runs filed is not handed to a later run, the chat, another program, the nightly work, an export or a shared view; a run that lets in the same is given it. Each opens by its id:": "Retido: o que estas pesquisas arquivaram não é entregue a uma pesquisa posterior, ao chat, a outro programa, ao trabalho noturno, a uma exportação nem a uma vista partilhada; uma pesquisa que deixe entrar o mesmo recebe-o. Cada um abre pelo seu id:",
+ "They open in the library itself.": "Abrem-se na própria biblioteca.",
+ "This is held back: the run that filed it let in what the library leaves out by default. It opens in the library's own pages on your computer.": "Isto está retido: a pesquisa que o arquivou deixou entrar o que a biblioteca deixa de fora por padrão. Abre nas páginas da própria biblioteca no seu computador.",
+ "This is held back: you see it here, and the chat's model does not.": "Isto está retido: você o vê aqui, e o modelo do chat não.",
+ "Its report {0} is held back from this conversation: its run let in {1}. Type /read {0} to see it here; the chat's model does not see it.": "O seu relatório {0} está retido desta conversa: a sua pesquisa deixou entrar {1}. Escreva /read {0} para o ver aqui; o modelo do chat não o vê."
 }

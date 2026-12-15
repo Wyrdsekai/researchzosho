@@ -78,7 +78,7 @@ public final class FamilyQuestions {
         if (tree.focus() == null) return null;
         Graph g = FamilyPeople.view(store);
         Map<String, Finding> findings = new LinkedHashMap<>();
-        for (Finding f : store.scanFindings().findings()) findings.put(f.id(), f);
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) findings.put(f.id(), f);
         Map<String, FamilyTree.Person> byId = new LinkedHashMap<>();
         for (FamilyTree.Person p : tree.people()) byId.put(p.id(), p);
         Map<String, String[]> places = new LinkedHashMap<>();   // person → [born in, died in]
@@ -309,7 +309,7 @@ public final class FamilyQuestions {
         for (String a : node.aliases()) keys.addAll(FamilyNames.keys(a));
         Map<String, String[]> out = new LinkedHashMap<>();
         Map<String, Finding> findings = new LinkedHashMap<>();
-        for (Finding f : store.scanFindings().findings()) findings.put(f.id(), f);
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) findings.put(f.id(), f);
         for (Graph.Edge e : g.edges()) {
             Finding f = e.from().equals(id) ? findings.get(e.findingId()) : null;
             if (f == null) continue;

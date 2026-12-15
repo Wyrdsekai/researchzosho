@@ -33,7 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * and library_research's answer. Allowed to differ afterwards, each said here: server/discover names the two extensions it serves and the
  * resources capability they need (capabilities.extensions and capabilities.resources). The library's id reads as {@code <id>} and the program's own version as {@code <release>}; the
  * lists are pinned by their hash. The two /rpc lists' hashes were recorded again on 2026-12-06: {@code library_remove}'s description and
- * its {@code id}'s say it takes a kept picture too.
+ * its {@code id}'s say it takes a kept picture too. The four lists' hashes were recorded again on 2026-12-14: {@code library_get} and
+ * {@code library_read} take {@code allow} (what a run that let something in filed is held back from a call without it).
  */
 class McpExtensionsPinTest {
     static final ObjectMapper M = new ObjectMapper();

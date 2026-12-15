@@ -78,6 +78,7 @@ class ConversionTest {
         String given = System.getenv("CONV_SEED"), many = System.getenv("CONV_SEQUENCES");
         long seed = given != null && !given.isBlank() ? Long.parseLong(given.strip()) : new SplittableRandom().nextLong();
         int sequences = many != null && !many.isBlank() ? Integer.parseInt(many.strip()) : 24;
+        System.out.println("ConversionTest: " + sequences + " random trees from seed " + seed);
         for (int q = 0; q < sequences; q++) {
             long s = seed + q;
             try { oneTree(s, q); }

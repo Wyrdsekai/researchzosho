@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -28,6 +30,7 @@ final class ReportsPage {
          .append(" <label class=\"k\">").append(Pages.t("before the day")).append(" <input type=\"date\" name=\"before\" value=\"").append(Pages.esc(before)).append("\"></label>");
         if (!subject.isEmpty()) b.append("<input type=\"hidden\" name=\"subject\" value=\"").append(Pages.esc(subject)).append("\">");
         b.append(" <button>").append(Pages.t("Narrow")).append("</button></form>");
+        if ("1".equals(q.get("held")) && HeldBack.direct(patron)) return b.append(heldList(store)).toString();   // what is held back, as the person asked to see it
         ObjectNode a = M.createObjectNode();
         a.putObject("patron").put("did", patron.did()).put("name", patron.name()).put("runtime", patron.runtime());
         if (!words.isEmpty()) a.put("words", words);
@@ -43,12 +46,14 @@ final class ReportsPage {
         if (!r.path("note").asText("").isEmpty()) b.append("<p class=\"k\">").append(Pages.esc(r.path("note").asText())).append("</p>");   // went by words this time: search by meaning is starting
         if (!r.path("instead_said").asText("").isEmpty()) b.append("<p class=\"k\">").append(Pages.esc(r.path("instead_said").asText())).append("</p>");   // a word no entry holds: the one it searched for instead
         b.append(Pages.offeredHtml(r, PATH + "?q=", words, subject.isEmpty() ? "" : "&subject=" + Pages.enc(subject)));   // a word only offered: one click lists by it
+        b.append(heldLine(r, patron));
         boolean narrowed = !words.isEmpty() || !since.isEmpty() || !before.isEmpty() || !subject.isEmpty();
         if (total == 0 && partly > 0) {   // none holds every word: say so, then the ones that hold some of them, apart
             b.append("<p>").append(Pages.t("No report holds every one of these words.")).append(" <a href=\"/search?q=").append(Pages.enc(words)).append("\">").append(Pages.t("Search everything the library holds")).append("</a></p>");
             return b.append(partlyHtml(r, words)).toString();
         }
         if (total == 0) {
+            if (!narrowed && r.path("held_back").path("reports").asInt(0) > 0) return b.toString();   // every report is held back: the line above says so
             if (!narrowed) return b.append("<p class=\"k\">").append(Pages.t("No reports yet. Say “Find out …” in the chat, and the report it files is the first row here.")).append("</p>").toString();
             b.append("<p>").append(Pages.t("No report holds these words or falls on those days.")).append(" <a href=\"").append(PATH).append("\">").append(Pages.t("All of them")).append("</a>");
             if (!words.isEmpty()) b.append(" · <a href=\"/search?q=").append(Pages.enc(words)).append("\">").append(Pages.t("Search everything the library holds")).append("</a>");
@@ -71,6 +76,34 @@ final class ReportsPage {
         }
         if (partly > 0) b.append(partlyHtml(r, words));
         return b.toString();
+    }
+
+    /**
+     * The line a list of reports carries when it left held reports out ({@link HeldBack}): how many and what their runs let in, and for the
+     * person a link to the list of them; "" when none is held back.
+     */
+    static String heldLine(JsonNode r, Patrons.Patron patron) {
+        JsonNode h = r.path("held_back");
+        if (!h.isObject() || h.path("reports").asInt(0) <= 0) return "";
+        List<String> cats = new ArrayList<>(); for (JsonNode c : h.path("let_in")) cats.add(c.asText());
+        String how = HeldBack.direct(patron) ? "<a href=\"" + PATH + "?held=1\">" + Pages.t("See what is held back") + "</a>" : "";
+        return "<p class=\"notice\">" + HeldBack.line(h.path("reports").asInt(), cats, how, Chrome.now()) + "</p>";
+    }
+
+    /** The held reports, each with what its run let in, newest first; each opens on its own page. */
+    static String heldList(LibraryStore store) throws IOException {
+        Chrome c = Chrome.now();
+        List<HeldBack.Held> held = HeldBack.reports(store);
+        StringBuilder b = new StringBuilder("<h2>").append(Pages.t("Held back")).append("</h2>");
+        if (held.isEmpty()) return b.append("<p class=\"k\">").append(Pages.t("Nothing is held back: no research run let in what the library leaves out by default.")).append("</p>").toString();
+        b.append("<p class=\"k\">").append(Pages.t("Held back: what these runs filed is not handed to a later run, the chat, another program, the nightly work, an export or a shared view; a run that lets in the same is given it. Each opens by its id:")).append("</p><ol class=\"hits\">");
+        for (HeldBack.Held h : held) {
+            Investigation inv = store.investigation(h.id());
+            if (inv == null) continue;
+            b.append("<li><a href=\"/entry/").append(Pages.enc(h.id())).append("\">").append(Pages.esc(Acquisitions.compress(inv.title(), 140))).append("</a> <span class=\"k\">")
+             .append(Pages.esc(EarlierRuns.dateOf(inv.recordedAt()))).append(" · ").append(Pages.esc(HeldBack.words(h.letIn(), c))).append("</span></li>");
+        }
+        return b.append("</ol>").toString();
     }
 
     /** The reports that hold only some of the words, under a line that says so: the best of them, apart from the list. */

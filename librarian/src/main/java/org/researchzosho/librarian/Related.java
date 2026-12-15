@@ -30,7 +30,7 @@ public final class Related {
         Set<String> mySources = new HashSet<>();
         for (var s : f.sources()) mySources.add(s.locator());
         List<Neighbour> out = new ArrayList<>();
-        for (Finding o : store.scanFindings().findings()) {
+        for (Finding o : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (o.id().equals(f.id()) || o.state() == Finding.State.retired || o.subjects().isEmpty()) continue;
             List<String> shared = new ArrayList<>();
             for (String s : o.subjects()) if (mine.contains(s)) shared.add(s);
@@ -48,7 +48,7 @@ public final class Related {
     /** Subject → (co-occurring subject → count), from every non-retired finding. The edge list. */
     public static Map<String, Map<String, Integer>> coOccurrence(LibraryStore store) {
         Map<String, Map<String, Integer>> edges = new TreeMap<>();
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (f.state() == Finding.State.retired) continue;
             for (String a : f.subjects()) {
                 edges.computeIfAbsent(a, x -> new TreeMap<>());
@@ -62,7 +62,7 @@ public final class Related {
     public static Map<String, Integer> counts(LibraryStore store) {
         Map<String, Integer> c = new LinkedHashMap<>();
         for (String s : Cataloger.vocabulary(store).keySet()) c.put(s, 0);
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (f.state() == Finding.State.retired) continue;
             for (String s : f.subjects()) c.merge(s, 1, Integer::sum);
         }

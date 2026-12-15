@@ -248,6 +248,7 @@ final class A2a {
             String inv = v.path("investigation").asText("");
             if (state.equals("TASK_STATE_COMPLETED") && !inv.isBlank()) {
                 Investigation i = store.investigation(inv);
+                if (i != null && !HeldBack.ordinary(store).report(i.id())) i = null;   // another program is given no held report (HeldBack)
                 if (i != null) {
                     ObjectNode a = t.putArray("artifacts").addObject();
                     a.put("artifactId", i.id()); a.put("name", i.title()); a.put("description", "The investigation this run wrote, as it stands on the shelves.");

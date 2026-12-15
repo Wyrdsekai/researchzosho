@@ -85,6 +85,8 @@ public final class Seeks {
             copyFiles(lead.findingsDir(), scratch.findingsDir());
             copyFiles(lead.investigationsDir(), scratch.investigationsDir());
             copyFiles(lead.rawDir(), scratch.rawDir());
+            // what the library holds back goes with the copy, so the run on it is given no more than a run on the library itself (HeldBack)
+            for (Path ledger : List.of(ContentOffer.file(lead), HeldBack.pagesFile(lead))) if (Files.isRegularFile(ledger)) { Path to = scratch.root().resolve(lead.root().relativize(ledger)); Files.createDirectories(to.getParent()); Files.copy(ledger, to, StandardCopyOption.REPLACE_EXISTING); }
             if (Files.isRegularFile(lead.subjectsFile())) { Files.createDirectories(scratch.subjectsFile().getParent()); Files.copy(lead.subjectsFile(), scratch.subjectsFile(), StandardCopyOption.REPLACE_EXISTING); }
             // the search index is copied, not rebuilt: a rebuild embeds every page and claim again (14 minutes on a library of 4,500 pages,
             // measured 2026-10-22); a copy that does not open, or none to copy, is rebuilt

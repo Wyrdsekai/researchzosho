@@ -1461,7 +1461,7 @@ public final class Gedcom {
 
         Writer(LibraryStore store, String source, String headDate) {
             this.store = store; this.source = source; this.headDate = headDate;
-            this.all = new ArrayList<>(store.scanFindings().findings());
+            this.all = new ArrayList<>(HeldBack.ordinary(store).claims(store.scanFindings().findings()));
         }
 
         String why() { return "the family file the person shelved" + (headDate.isBlank() ? "" : ", dated " + headDate); }
@@ -1677,7 +1677,7 @@ public final class Gedcom {
         String fileName = file.getFileName().toString();
         String source = "file://" + file.toAbsolutePath().normalize();
         Graph g = FamilyPeople.view(store);
-        List<Finding> all = store.scanFindings().findings();
+        List<Finding> all = HeldBack.ordinary(store).claims(store.scanFindings().findings());
         List<String> apart = new ArrayList<>();
         Map<String, String> label = labels(store, p, fileName, source, g, all, apart);
         Map<String, Boolean> living = living(p.indis(), p.fams());

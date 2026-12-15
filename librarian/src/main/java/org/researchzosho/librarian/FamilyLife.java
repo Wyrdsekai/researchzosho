@@ -53,7 +53,7 @@ public final class FamilyLife {
         List<Line> out = new ArrayList<>();
         FamilyNameHistory.Index names = FamilyNameHistory.of(g);
         Map<String, Finding> byId = new LinkedHashMap<>();
-        for (Finding f : store.scanFindings().findings()) byId.put(f.id(), f);
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) byId.put(f.id(), f);
         Map<String, Evidence> byFact = FamilyPeople.byFact(g, byId);
         List<Finding> all = new ArrayList<>(byId.values());
         for (Finding f : all) {

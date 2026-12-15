@@ -80,7 +80,7 @@ public final class Concepts {
     /** Every finding without a concepts note, up to {@code budget}: ask once, note the answer (NONE included). */
     public static Outcome fill(LibraryStore store, Extractor extractor, int budget) throws IOException {
         int asked = 0, filled = 0;
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (asked >= budget) break;
             if (f.state() == Finding.State.retired) continue;
             if (f.notes().stream().anyMatch(n -> NOTE.equals(n.kind()))) continue;

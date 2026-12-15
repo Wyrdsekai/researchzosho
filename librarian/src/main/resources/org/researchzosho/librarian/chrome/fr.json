@@ -4236,5 +4236,20 @@
  "The key file {0} is not there, so nothing was converted. Put back that file (from the copy you keep of it), then try again.": "Le fichier de clé {0} n'est pas là, donc rien n'a été converti. Remettez ce fichier (depuis la copie que vous gardez), puis réessayez.",
  "The conversion stopped at {0}: the disk said \"{1}\". Nothing is lost: it goes on from there the next time it is started.": "La conversion s'est arrêtée sur {0} : le disque a répondu « {1} ». Rien n'est perdu : elle reprend de là au prochain démarrage.",
  "A program has {0} open, and Windows does not let the file be removed or moved while it is. Close that program, then start the conversion again: nothing is lost, and it goes on from there.": "Un programme a {0} ouvert, et Windows ne laisse pas supprimer ni déplacer le fichier tant qu'il l'est. Fermez ce programme, puis relancez la conversion : rien n'est perdu, et elle reprend de là.",
- "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "Le disque qui contient cette bibliothèque ne tient pas de journal ({0}) : si le courant est coupé pendant le travail, le fichier en cours peut être perdu. Gardez une sauvegarde de la bibliothèque jusqu'à la fin du travail."
+ "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "Le disque qui contient cette bibliothèque ne tient pas de journal ({0}) : si le courant est coupé pendant le travail, le fichier en cours peut être perdu. Gardez une sauvegarde de la bibliothèque jusqu'à la fin du travail.",
+ "1 report is held back: its run let in {0}. {1}": "1 rapport est mis de côté : son enquête a laissé entrer {0}. {1}",
+ "{0} reports are held back: their runs let in {1}. {2}": "{0} rapports sont mis de côté : leurs enquêtes ont laissé entrer {1}. {2}",
+ "explicit material": "contenu explicite",
+ "step-by-step instructions": "instructions pas à pas",
+ "1 item was left out: its run let in {0}.": "1 élément a été laissé de côté : son enquête a laissé entrer {0}.",
+ "{0} items were left out: their runs let in {1}.": "{0} éléments ont été laissés de côté : leurs enquêtes ont laissé entrer {1}.",
+ "{0} lists them; each opens by its id.": "{0} les liste ; chacun s'ouvre par son identifiant.",
+ "See what is held back": "Voir ce qui est mis de côté",
+ "Held back": "Mis de côté",
+ "Nothing is held back: no research run let in what the library leaves out by default.": "Rien n'est mis de côté : aucune enquête n'a laissé entrer ce que la bibliothèque laisse de côté par défaut.",
+ "Held back: what these runs filed is not handed to a later run, the chat, another program, the nightly work, an export or a shared view; a run that lets in the same is given it. Each opens by its id:": "Mis de côté : ce que ces enquêtes ont classé n'est remis ni à une enquête ultérieure, ni au chat, ni à un autre programme, ni au travail de nuit, ni à un export, ni à une vue partagée ; une enquête qui laisse entrer la même chose le reçoit. Chacun s'ouvre par son identifiant :",
+ "They open in the library itself.": "Ils s'ouvrent dans la bibliothèque elle-même.",
+ "This is held back: the run that filed it let in what the library leaves out by default. It opens in the library's own pages on your computer.": "Ceci est mis de côté : l'enquête qui l'a classé a laissé entrer ce que la bibliothèque laisse de côté par défaut. Il s'ouvre dans les pages de la bibliothèque sur votre ordinateur.",
+ "This is held back: you see it here, and the chat's model does not.": "Ceci est mis de côté : vous le voyez ici, et le modèle du chat ne le voit pas.",
+ "Its report {0} is held back from this conversation: its run let in {1}. Type /read {0} to see it here; the chat's model does not see it.": "Son rapport {0} est mis de côté dans cette conversation : son enquête a laissé entrer {1}. Tapez /read {0} pour le voir ici ; le modèle du chat ne le voit pas."
 }

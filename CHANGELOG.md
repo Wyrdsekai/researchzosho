@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.8.9
+
+What's new: more complete research reports, repeat research that builds on your earlier reports, better control of sensitive content, and bug fixes.
+
+### New
+
+- **Fuller reports.** When a run finds more than its model can read at once, the report is written in parts, so more of what was found gets in. `researchzosho settings set writeup_parts off` turns this off.
+- **Ask again to learn more.** Ask the same question again and the new report also uses the research from the last two times, and names those reports. `researchzosho settings set writeup_earlier off` turns this off.
+- **Sensitive content stays in its own run.** If you allow content the library normally leaves out, only that run uses it. Its report, claims, pages and pictures are no longer passed on to later runs, the chat, other programs, exports or shared pages.
+- You can still open such a report yourself. `researchzosho reports --held` lists them, and `/read` shows one in the chat without the chat's model seeing it.
+- For programs that use the API: `library_get` and `library_read` take `allow` to read what such a run filed, and so do the Java and Python clients.
+
+### Bug fixes
+
+- Sensitive content you allowed for one run was passed on to later runs, the chat and other programs.
+- A run with a time limit could leave too little time to write its report.
+- On computers with AMD graphics built into the processor, such as the Ryzen AI MAX, `researchzosho model install` said no model fits.
+
 ## 0.8.8
 
 What's new: your library can be encrypted on its disk, a program can run an account service's accounts, Amazon Bedrock under an account service, a check for new versions on researchzosho.org that also counts installs, and bug fixes.

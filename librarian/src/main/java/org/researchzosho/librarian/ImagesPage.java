@@ -4,7 +4,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.TreeSet;
+import java.util.Set;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -68,6 +71,10 @@ final class ImagesPage {
         }
         List<Images.Shelved> all = Images.onShelves(store);
         b.append("<h2>").append(t("On the shelves")).append("</h2>");
+        HeldBack.Ledger held = HeldBack.ledger(store);   // the pictures the list leaves out because runs that let something in kept them (HeldBack)
+        int heldPictures = 0; Set<String> heldLetIn = new TreeSet<>();
+        for (String name : held.pageNames()) { Path e = LibraryStore.under(store.rawDir(), name); if (e != null && Files.exists(e) && Images.KIND.equals(RawCapture.field(e, "kind"))) { heldPictures++; heldLetIn.addAll(held.page(name)); } }
+        if (heldPictures > 0) b.append("<p class=\"notice\">").append(esc(HeldBack.leftOut(heldPictures, heldLetIn, Chrome.now()))).append("</p>");
         if (all.isEmpty()) { b.append("<p class=\"k\">").append(t("No picture is kept yet. Find some above, say \"find me some pictures of …\" in the chat, or add a document that carries pictures.")).append("</p>"); return b.toString(); }
         b.append("<p class=\"state done\">").append(esc(Pages.n(all.size(), "{0} picture", "{0} pictures"))).append("</p><div class=\"pics\">");
         for (Images.Shelved s : all) {

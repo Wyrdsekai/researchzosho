@@ -40,7 +40,7 @@ public final class Council {
     /** Drafts and stale reviews, oldest first — the queue. */
     public List<Row> inbox() {
         List<Row> rows = new ArrayList<>();
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             boolean stale = f.reviewStale();
             if (f.state() != Finding.State.draft && !stale) continue;
             rows.add(new Row(f.id(), f.state(), f.claimType(), SourceTier.strongest(f.sources()),

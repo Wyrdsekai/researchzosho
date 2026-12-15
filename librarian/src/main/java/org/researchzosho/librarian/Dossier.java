@@ -75,7 +75,7 @@ public final class Dossier {
         if (name.isEmpty()) throw ProtocolError.invalidArgs("A dossier is on somebody or something: give the name.");
         String low = name.toLowerCase(Locale.ROOT);
         Map<String, Finding> byId = new LinkedHashMap<>();
-        for (Finding f : store.scanFindings().findings()) byId.put(f.id(), f);
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) byId.put(f.id(), f);
         // the graph's node, when the subject is one: its names and its relations
         Graph g = Graph.build(store);
         String nodeId = g.nodeIdOf(name);
@@ -118,7 +118,7 @@ public final class Dossier {
             for (Path p : files) {
                 String id = p.getFileName().toString().replaceFirst("\\.md$", "");
                 Investigation inv; try { inv = store.investigation(id); } catch (RuntimeException | IOException e) { continue; }
-                if (inv == null) continue;
+                if (inv == null || !HeldBack.ordinary(store).report(inv.id())) continue;   // a dossier is made of nothing held back (HeldBack)
                 String t = inv.title().toLowerCase(Locale.ROOT); boolean about = false; for (String n : names) if (t.contains(n)) about = true;
                 if (!about) { String head = inv.body().length() > 1500 ? inv.body().substring(0, 1500).toLowerCase(Locale.ROOT) : inv.body().toLowerCase(Locale.ROOT); for (String n : names) if (head.contains(n)) about = true; }
                 if (about) reports.add(inv);

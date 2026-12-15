@@ -4236,5 +4236,20 @@
  "The key file {0} is not there, so nothing was converted. Put back that file (from the copy you keep of it), then try again.": "Файла ключа {0} нет, поэтому ничего не преобразовано. Верните этот файл (из копии, которую вы храните) и попробуйте снова.",
  "The conversion stopped at {0}: the disk said \"{1}\". Nothing is lost: it goes on from there the next time it is started.": "Преобразование остановилось на {0}: диск ответил «{1}». Ничего не потеряно: при следующем запуске оно продолжится с этого места.",
  "A program has {0} open, and Windows does not let the file be removed or moved while it is. Close that program, then start the conversion again: nothing is lost, and it goes on from there.": "Какая-то программа держит {0} открытым, и пока это так, Windows не даёт удалить или переместить файл. Закройте эту программу и запустите преобразование снова: ничего не потеряно, и оно продолжится с этого места.",
- "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "Диск, на котором лежит эта библиотека, не ведёт журнал ({0}): если во время работы пропадёт питание, файл, с которым идёт работа, может быть потерян. Храните резервную копию библиотеки, пока работа не закончится."
+ "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "Диск, на котором лежит эта библиотека, не ведёт журнал ({0}): если во время работы пропадёт питание, файл, с которым идёт работа, может быть потерян. Храните резервную копию библиотеки, пока работа не закончится.",
+ "1 report is held back: its run let in {0}. {1}": "1 отчёт придержан: его исследование допустило {0}. {1}",
+ "{0} reports are held back: their runs let in {1}. {2}": "Придержано отчётов: {0}. Их исследования допустили {1}. {2}",
+ "explicit material": "откровенные материалы",
+ "step-by-step instructions": "пошаговые инструкции",
+ "1 item was left out: its run let in {0}.": "1 запись пропущена: её исследование допустило {0}.",
+ "{0} items were left out: their runs let in {1}.": "Пропущено записей: {0}. Их исследования допустили {1}.",
+ "{0} lists them; each opens by its id.": "{0} покажет их список; каждый открывается по своему id.",
+ "See what is held back": "Посмотреть придержанное",
+ "Held back": "Придержано",
+ "Nothing is held back: no research run let in what the library leaves out by default.": "Ничего не придержано: ни одно исследование не допускало того, что библиотека по умолчанию не включает.",
+ "Held back: what these runs filed is not handed to a later run, the chat, another program, the nightly work, an export or a shared view; a run that lets in the same is given it. Each opens by its id:": "Придержано: то, что сохранили эти исследования, не передаётся ни следующему исследованию, ни чату, ни другой программе, ни ночной работе, ни экспорту, ни общему просмотру; исследование, допускающее то же самое, его получает. Каждый открывается по своему id:",
+ "They open in the library itself.": "Они открываются в самой библиотеке.",
+ "This is held back: the run that filed it let in what the library leaves out by default. It opens in the library's own pages on your computer.": "Это придержано: исследование, которое это сохранило, допустило то, что библиотека по умолчанию не включает. Это открывается на страницах самой библиотеки на вашем компьютере.",
+ "This is held back: you see it here, and the chat's model does not.": "Это придержано: вы видите это здесь, а модель чата — нет.",
+ "Its report {0} is held back from this conversation: its run let in {1}. Type /read {0} to see it here; the chat's model does not see it.": "Его отчёт {0} придержан от этого разговора: его исследование допустило {1}. Введите /read {0}, чтобы увидеть его здесь; модель чата его не видит."
 }

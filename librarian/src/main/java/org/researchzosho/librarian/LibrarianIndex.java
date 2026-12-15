@@ -64,6 +64,7 @@ import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.search.TermInSetQuery;
+import org.apache.lucene.search.MatchAllDocsQuery;
 import org.apache.lucene.search.TermStatistics;
 import org.apache.lucene.search.CollectionStatistics;
 import org.apache.lucene.search.ScoreDoc;
@@ -304,6 +305,16 @@ public final class LibrarianIndex {
 
     /** Override the reranker (tests; the bench's arms). */
     public LibrarianIndex reranker(Reranker.Scorer r) { this.reranker = r == null ? Reranker.none() : r; return this; }
+
+    /**
+     * Who the searches of this index are for ({@link HeldBack}): a receiver that lets nothing in unless told, so a search leaves out the
+     * reports, claims and saved pages of runs that let in what it does not, and their sections and parts with them. The reader counts what
+     * it was not given, for the line its caller says.
+     */
+    private volatile HeldBack.Reader reader;
+    public LibrarianIndex reader(HeldBack.Reader r) { this.reader = r; return this; }
+    /** The reader this index searches for: the one it was given, else one that lets nothing in. */
+    public HeldBack.Reader reader() { HeldBack.Reader r = reader; if (r == null) { r = HeldBack.ordinary(store); reader = r; } return r; }
 
     /** Cosine floor for a dense hit to count in plain search. RESEARCHZOSHO_EMBED_MIN overrides (per embedder). */
     static final double MIN_COSINE = Double.parseDouble(
@@ -2663,6 +2674,28 @@ public final class LibrarianIndex {
 
     private List<Hit> search(String query, int k, String subject, Set<String> kinds, boolean strict, String collection) throws IOException {
         if (query == null || query.isBlank()) return List.of();
+        HeldBack.Reader reading = reader();
+        Set<String> held = reading.notGivenIds();
+        List<Hit> found = searchOf(query, k, subject, kinds, strict, collection, held);
+        if (held.isEmpty()) return found;
+        List<Hit> out = new ArrayList<>();
+        for (Hit h : found) if (!held.contains(h.id())) out.add(h);   // the report a search by its question's meaning adds, as every other
+        if (reading.listening()) countLeftOut(query, k, subject, kinds, strict, collection, held);
+        return out;
+    }
+
+    /**
+     * The entries a search left out for its reader, counted as not given ({@link HeldBack.Reader#notGiven}): those of them the same words
+     * find when nothing is left out, so a run is told what it was not given when it was looking for it, and not of every held entry. Only
+     * for a reader that says it ({@link HeldBack.Reader#listening}): the search is made twice.
+     */
+    private void countLeftOut(String query, int k, String subject, Set<String> kinds, boolean strict, String collection, Set<String> held) {
+        try {
+            for (Hit h : searchOf(query, k, subject, kinds, strict, collection, Set.of())) if (held.contains(h.id())) reader().notGiven(h.id());
+        } catch (IOException | RuntimeException ignored) { }
+    }
+
+    private List<Hit> searchOf(String query, int k, String subject, Set<String> kinds, boolean strict, String collection, Set<String> held) throws IOException {
         int want = Math.max(1, k);
         try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return List.of();
@@ -2695,6 +2728,13 @@ public final class LibrarianIndex {
                     }
                     if (collection != null && !collection.isBlank()) {
                         fb.add(new TermQuery(new Term(F_COLLECTION, collection)), BooleanClause.Occur.FILTER); clauses++;
+                    }
+                    if (!held.isEmpty()) {   // what this search's reader is not given, and every section and part of it (HeldBack)
+                        List<BytesRef> ids = new ArrayList<>(); for (String id : held) ids.add(new BytesRef(id));
+                        fb.add(new TermInSetQuery(F_ID, ids), BooleanClause.Occur.MUST_NOT);
+                        fb.add(new TermInSetQuery(F_PARENT, ids), BooleanClause.Occur.MUST_NOT);
+                        if (clauses == 0) fb.add(new MatchAllDocsQuery(), BooleanClause.Occur.FILTER);
+                        clauses++;
                     }
                     if (clauses > 0) filter = fb.build();
                 }
@@ -3279,6 +3319,7 @@ public final class LibrarianIndex {
     public List<SoundsLike> soundsLike(String query, Collection<String> shown, Set<String> kinds, String subject) throws IOException {
         List<String> names = NameSounds.names(query);
         if (names.isEmpty()) return List.of();
+        Set<String> held = reader().notGivenIds();
         List<SoundsLike> out = new ArrayList<>();
         try (Directory dir = openDir(store.luceneDir())) {
             if (!DirectoryReader.indexExists(dir)) return out;
@@ -3316,7 +3357,7 @@ public final class LibrarianIndex {
                         String kind = d.get(F_KIND);
                         boolean part = "chunk".equals(kind) || K_SECTION.equals(kind) || K_PART.equals(kind);
                         String id = part ? d.get(F_PARENT) : d.get(F_ID), shownKind = "chunk".equals(kind) ? "raw" : part ? "investigation" : kind;
-                        if (id == null || shown.contains(id) || found.containsKey(id)) continue;
+                        if (id == null || shown.contains(id) || found.containsKey(id) || held.contains(id)) continue;   // a name only a held entry holds is not offered
                         if (kinds != null && !kinds.isEmpty() && !kinds.contains(shownKind)) continue;
                         found.put(id, new Hit(id, shownKind, d.get(F_STATE), d.get(F_TITLE), sd.score));
                         if (found.size() >= SOUNDS_ENTRIES) break;
@@ -3691,6 +3732,8 @@ public final class LibrarianIndex {
                 while (it.next() != null) counts.put(it.term().utf8ToString(), it.docFreq());
             }
         }
+        Set<String> held = reader().notGivenIds();   // a claim its reader is not given is not counted under its subjects (HeldBack)
+        if (!held.isEmpty()) for (Finding f : store.scanFindings().findings()) if (held.contains(f.id())) for (String sub : f.subjects()) counts.computeIfPresent(sub, (k, n) -> n > 1 ? n - 1 : null);
         return counts;
     }
 

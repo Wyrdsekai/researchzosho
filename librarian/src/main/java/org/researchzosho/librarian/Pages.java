@@ -43,6 +43,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -484,6 +485,8 @@ final class Pages {
         List<Suggestions.Entry> now = new ArrayList<>(); try { for (Suggestions.Entry e : Suggestions.open(store)) if (e.klass().equals("now") && now.size() < 2) now.add(e); } catch (IOException ignored) { }
         for (Suggestions.Entry e : now) b.append("<p class=\"notice\">✦ ").append(esc(e.text())).append(" — ").append(esc(e.reason())).append(". <a href=\"/suggest\">").append(t("all suggestions")).append("</a></p>");
         for (Profile f : Librarian.chatFields(store)) if (f.joinsOnlyWhenAsked()) b.append(f.homeSection(store, mayWrite(store, patron)));   // a field whose work the library holds
+        ReportList.Held heldBack = ReportList.held(store);   // the reports held back: one line says how many and what their runs let in (HeldBack)
+        if (heldBack.reports() > 0) b.append("<p class=\"notice\">").append(HeldBack.line(heldBack.reports(), heldBack.letIn(), HeldBack.direct(patron) ? "<a href=\"" + ReportsPage.PATH + "?held=1\">" + t("See what is held back") + "</a>" : "", Chrome.now())).append("</p>");
         // the reports
         List<PastRow> rows = pastRows(store, p, patron);
         String kind = q.getOrDefault("kind", "").strip(), state = q.getOrDefault("state", "").strip(), words = q.getOrDefault("q", "").strip().toLowerCase(Locale.ROOT);
@@ -570,6 +573,8 @@ final class Pages {
         List<String> ids = new ArrayList<>();
         if (Files.isDirectory(store.investigationsDir())) try (var s = Files.list(store.investigationsDir())) { for (Path f : s.toList()) { String n = f.getFileName().toString(); if (n.endsWith(".md")) ids.add(n.substring(0, n.length() - 3)); } }
         ids.sort(Comparator.reverseOrder());
+        HeldBack.Ledger held = HeldBack.ledger(store);   // a held report is not a row; the counts say how many there are (HeldBack)
+        ids.removeIf(id -> !held.report(id).isEmpty());
         String mine = ReadIn.of(store, patron);   // the language this person reads in: a row says what a report in another was written in
         for (String id : ids.size() > PAST_REPORTS ? ids.subList(0, PAST_REPORTS) : ids) {
             Investigation inv; try { inv = store.investigation(id); } catch (Exception e) { continue; }
@@ -859,7 +864,7 @@ final class Pages {
         }
         // claims that changed: came back, were retracted or revised, accepted, disputed, retired; the newest change of each claim
         Map<String, Changes.Change> byClaim = new LinkedHashMap<>();
-        for (Changes.Change c : Changes.tail(store, 200)) if (c.kind().equals("finding") && !c.event().equals("added") && !c.event().equals("removed")) byClaim.put(c.id(), c);
+        for (Changes.Change c : HeldBack.ordinary(store).keep(Changes.tail(store, 200), Changes.Change::id)) if (c.kind().equals("finding") && !c.event().equals("added") && !c.event().equals("removed")) byClaim.put(c.id(), c);
         for (Changes.Change c : byClaim.values()) {
             String ev = c.event(), what, gist;
             if (ev.equals("retracted")) { what = t("a claim's source was retracted"); gist = t("The paper behind it was retracted ({0}).", c.detail()); }
@@ -1363,6 +1368,8 @@ final class Pages {
         if (!subject.isEmpty()) b.append("<p class=\"k\">").append(t("in the subject {0}", "<b>" + esc(subject) + "</b>")).append(" <a href=\"/search?q=").append(enc(query)).append("\">(").append(t("everything")).append(")</a></p>");
         if (query.isEmpty() && subject.isEmpty()) return page(store, patron, t("Search"), b.toString());
         String words = query.isEmpty() ? subject.replace("--", " ") : query;
+        ReportList.Held heldBack = ReportList.held(store);   // what the search leaves out because it is held back: the line the reports list says (HeldBack)
+        if (heldBack.reports() > 0) b.append("<p class=\"notice\">").append(HeldBack.line(heldBack.reports(), heldBack.letIn(), HeldBack.direct(patron) ? "<a href=\"" + ReportsPage.PATH + "?held=1\">" + t("See what is held back") + "</a>" : "", Chrome.now())).append("</p>");
         if (!kind.isEmpty()) {
             ObjectNode a = args(patron);
             a.put("query", words); a.put("k", 25); a.put("kind", kind);
@@ -1460,6 +1467,8 @@ final class Pages {
     static String entry(LibrarianDaemon d, LibraryStore store, LibraryProtocol p, Patrons.Patron patron, String id, Map<String, String> q) throws IOException {
         Patrons.check(store, patron, Patrons.Level.read);
         if (!LibraryStore.safeName(id)) throw ProtocolError.notFound("entry " + id);
+        // the person opens a held entry by its id as before; a reader they let in, or anyone through the shared door, is not given it (HeldBack)
+        if (!HeldBack.direct(patron) && !HeldBack.ordinary(store).entry(id)) throw p.heldBack(id, false);
         ObjectNode e = p.entry(id, p.kindOf(id), true);
         if (e == null) throw ProtocolError.notFound("entry " + id);
         String kind = e.path("kind").asText();
@@ -1699,7 +1708,7 @@ final class Pages {
 
     static String changes(LibraryStore store, LibraryProtocol p, Patrons.Patron patron, Map<String, String> q) throws IOException {
         Patrons.check(store, patron, Patrons.Level.read);
-        List<Changes.Change> tail = Changes.tail(store, 200);
+        List<Changes.Change> tail = HeldBack.ordinary(store).keep(Changes.tail(store, 200), Changes.Change::id);   // a list names nothing held back (HeldBack)
         StringBuilder b = new StringBuilder("<p class=\"k\">").append(t("What changed in the library, newest first.")).append("</p>");
         if (tail.isEmpty()) b.append("<p>").append(t("Nothing has changed yet.")).append("</p>");
         else { b.append("<ul class=\"tight\">"); for (int i = tail.size() - 1; i >= 0; i--) b.append("<li>").append(changeLine(tail.get(i))).append("</li>"); b.append("</ul>"); }
@@ -2093,6 +2102,10 @@ final class Pages {
         for (String k : List.of("report", "subject", "kind", "tier", "confidence", "writer", "state", "language", "q", "view")) if (q.containsKey(k) && !q.get(k).isBlank()) f.put(k, q.get(k).strip());
         List<ObjectNode> all = p.inboxList();
         StringBuilder b = new StringBuilder();
+        HeldBack.Ledger held = HeldBack.ledger(store);   // the claims the queue leaves out because they are held back, said in one line (HeldBack)
+        int heldWaiting = 0; Set<String> heldLetIn = new TreeSet<>();
+        if (!held.empty()) for (Finding hf : store.scanFindings().findings()) { Set<String> c = held.claim(hf.id()); if (!c.isEmpty() && (hf.state() == Finding.State.draft || hf.reviewStale())) { heldWaiting++; heldLetIn.addAll(c); } }
+        if (heldWaiting > 0) b.append("<p class=\"notice\">").append(esc(HeldBack.leftOut(heldWaiting, heldLetIn, Chrome.now()))).append("</p>");
         for (Profile fp : Librarian.chatFields(store)) if (fp.joinsOnlyWhenAsked()) b.append(fp.inboxNote(store, mayWrite(store, patron)));   // a field whose work the library holds
         for (String told : UncheckedPages.tell(store)) b.append("<p class=\"notice\">").append(esc(told)).append("</p>");   // pages saved before their check, and pages a later check removed
         List<Recalls.Hit> recallHits = Recalls.hits(store, true);
@@ -4105,7 +4118,7 @@ final class Pages {
         StringBuilder b = new StringBuilder("<div id=\"chat-scroll\" class=\"turns\">");
         String opened = s.openingNote();
         if (!opened.isEmpty()) b.append("<p class=\"k note\">").append(esc(opened)).append("</p>");   // how the conversation began, above it, never inside a reply
-        b.append(transcript(store, s, Integer.MAX_VALUE, mayWrite(store, patron)));
+        b.append(transcript(store, s, Integer.MAX_VALUE, mayWrite(store, patron), HeldBack.direct(patron)));   // what a held-back entry showed is drawn again for the person only (HeldBack)
         if (!note.isEmpty()) b.append("<p class=\"k note\">").append(esc(note)).append("</p>");   // under the latest turn, where the eye is
         List<String[]> waiting = Librarian.stillWaiting(store, s);
         String[] firstAsk = waiting.stream().min(Comparator.comparingInt(Librarian::rank)).orElse(null);
@@ -4314,7 +4327,10 @@ final class Pages {
      * The same; {@code mayAct}: the person may start work, so under the latest reply a quick answer's or a draft check's buttons say what to
      * do next ({@link QuickTurn#html}); never under an earlier one, whose button would act on the latest.
      */
-    static String transcript(LibraryStore store, Librarian.Session s, int limit, boolean mayAct) {
+    static String transcript(LibraryStore store, Librarian.Session s, int limit, boolean mayAct) { return transcript(store, s, limit, mayAct, false); }
+
+    /** The same; {@code person}: the one looking is the person who keeps the library, to whom a held-back entry /read showed is drawn again ({@link HeldBack#direct}); anyone else is drawn the line the conversation keeps in its place. */
+    static String transcript(LibraryStore store, Librarian.Session s, int limit, boolean mayAct, boolean person) {
         StringBuilder b = new StringBuilder("<div class=\"chat\">");
         List<JsonNode> all = new ArrayList<>(s.messages());
         if (all.size() > limit) all = all.subList(all.size() - limit, all.size());
@@ -4324,7 +4340,7 @@ final class Pages {
         for (JsonNode m : all) {
             String role = m.path("role").asText();
             if (role.equals("user")) {
-                String words = m.path("content").asText("");
+                String words = person ? m.path(HeldBack.SHOWN).asText(m.path("content").asText("")) : m.path("content").asText("");   // what the person typed, beside the number the conversation keeps (HeldBack)
                 if (m.path("by").asText("").equals("library") || words.startsWith("Say it in words now")) continue;   // the library's own nudge to the model, not the person's words
                 tools.clear(); askedAt = m.path("at").asLong(0);
                 String asked = m.path("ask").asText("");   // what the person asked for with the composer's box or button, or /quick and /check
@@ -4337,7 +4353,7 @@ final class Pages {
                 tools.clear(); askedAt = 0;
             }
             else if (role.equals("assistant") && !m.has("tool_calls") && !m.path("content").asText("").isBlank()) {
-                String content = m.path("content").asText("");
+                String content = person ? m.path(HeldBack.SHOWN).asText(m.path("content").asText("")) : m.path("content").asText("");   // a held-back entry shown to the person: what they saw, never the model's line (HeldBack)
                 // a picture from the web is shown only when the library itself found it for this line (the line's own list of what its search
                 // found); in the model's words, and in a model's words inside the library's own line, it is a link
                 boolean own = m.path("by").asText("").equals("library");
@@ -4693,8 +4709,15 @@ final class Pages {
     /** A turn the library answers itself: what was said and the answer, kept in the session as the model's turns are, the answer marked as the library's. */
     static void chatReplied(Librarian.Session s, String said, String answer) throws IOException {
         long now = System.currentTimeMillis();
-        ObjectNode u = M.createObjectNode(); u.put("role", "user"); u.put("content", said); u.put("at", now); if (s.att != null) { u.set("att", s.att); s.att = null; } s.append(u);
-        ObjectNode a = M.createObjectNode(); a.put("role", "assistant"); a.put("content", answer); a.put("by", "library"); a.put("at", now); s.append(a);
+        // a held-back entry /read showed the person (HeldBack): the conversation keeps its number and one line; what they typed and saw is kept
+        // beside, for the page and the terminal, and never sent to the model
+        ObjectNode held = ChatCommands.takeHeld();
+        ObjectNode u = M.createObjectNode(); u.put("role", "user"); u.put("content", held == null ? said : "/read " + held.path("number").asText()); u.put("at", now); if (s.att != null) { u.set("att", s.att); s.att = null; }
+        if (held != null) u.put(HeldBack.SHOWN, said);
+        s.append(u);
+        ObjectNode a = M.createObjectNode(); a.put("role", "assistant"); a.put("content", held == null ? answer : held.path("line").asText()); a.put("by", "library"); a.put("at", now);
+        if (held != null) a.put(HeldBack.SHOWN, answer);
+        s.append(a);
     }
 
     /** The browser chat's /help: the same text as the terminal's, through {@link ChatCommands}. */

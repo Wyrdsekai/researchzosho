@@ -100,7 +100,7 @@ public final class Cataloger {
         Map<String, String> unmatched = readUnmatched(store);
         String list = listHash(vocabulary(store));
         int n = 0;
-        for (Finding f : store.scanFindings().findings())
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings()))
             if (f.subjects().isEmpty() && f.state() != Finding.State.retired && !keptOut(f, runs) && !(f.contentHash() + " " + list).equals(unmatched.get(f.id()))) n++;
         return n;
     }
@@ -188,7 +188,7 @@ public final class Cataloger {
         Map<String, Set<String>> runs = Fields.runs(store);
         Map<String, String> unmatched = readUnmatched(store);
         boolean unmatchedChanged = false;
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (!f.subjects().isEmpty() || f.state() == Finding.State.retired) continue;
             if (only != null && !only.contains(f.id())) continue;
             if (keptOut(f, runs)) continue;
@@ -273,7 +273,7 @@ public final class Cataloger {
         String inv = origin(f);
         if (inv.isEmpty()) return List.of();
         Map<String, Integer> count = new LinkedHashMap<>();
-        for (Finding other : store.scanFindings().findings()) {
+        for (Finding other : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (other.id().equals(f.id()) || other.subjects().isEmpty() || !inv.equals(origin(other))) continue;
             for (String s : other.subjects()) count.merge(s, 1, Integer::sum);
         }

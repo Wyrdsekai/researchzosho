@@ -122,8 +122,8 @@ public final class LibrarianCli {
               ask <question…>              what the library holds on a question, with sources
               search <words…> [--reports|--claims|--pages]   search the shelves: the reports that match first, then the claims and the saved pages, each hit with its id, title and the passage that matched; --reports, --claims or --pages keeps to one kind (get opens one)
               reports [words…] [--since <day>] [--before <day>] [--subject <slug>]   every report, newest first; with words the ones that hold them, best match first, each with the passage under its section. A day: 2026-11-20, 2026-11, "7 days"
-              get <id> [--find <words…>]   one entry whole, by its id (F-…, I-…, A-…, or a saved page's file name); --find shows the passages of it that hold the words, each under its section
-              read <address or id> [--in <language>]   a saved page as text; --in reads a report in that language, translated by the model and kept
+              get <id> [--find <words…>] [--allow explicit,howto]   one entry whole, by its id (F-…, I-…, A-…, or a saved page's file name); --find shows the passages of it that hold the words, each under its section; --allow, for a library on another machine, reads what a run let in, as research ask --allow does: only on the person's yes
+              read <address or id> [--in <language>] [--allow explicit,howto]   a saved page as text; --in reads a report in that language, translated by the model and kept; --allow as get takes it
               established <claim…>         whether the shelves establish a claim: the verdict from the entries' own states, and the entries
               changes [--since <cursor>] [--limit N]   what changed on the shelves, oldest first, with the cursor to continue from
               submit "<claim…>" --source <url> [--source …] [--why <words>]   a claim of your own, filed as a draft with its sources; it waits in the inbox
@@ -990,7 +990,10 @@ public final class LibrarianCli {
                     var o = Triples.fill(store, Triples.driveExtractor(new DriveClient(baseUrl, model)), n);
                     System.out.println(o.asked() + " asked, " + o.filled() + " filled. The map updates at the next nightly maintenance, or now with `researchzosho graph`");
                 }
-                case "get", "read", "established", "changes", "submit", "reports" -> { return Remote.run(args, System.out, System.err, Remote.local(store)); }   // the same lines as when connected to a library elsewhere, through the same protocol calls
+                case "get", "read", "established", "changes", "submit", "reports" -> {
+                    if (args[1].equals("reports") && List.of(args).contains("--held")) { heldList(store, System.out); return 0; }   // the list the person asks for (HeldBack)
+                    return Remote.run(args, System.out, System.err, Remote.local(store));
+                }   // the same lines as when connected to a library elsewhere, through the same protocol calls
                 case "help" -> {
                     if (args.length < 3) { System.out.print(USAGE); return 0; }
                     return Remote.run(args, System.out, System.err, Remote.local(store));   // help and words: the program's own documentation, as the chat's /help and library_help answer
@@ -4452,5 +4455,19 @@ public final class LibrarianCli {
             }
         } catch (Exception ignored) { }
         return null;
+    }
+
+    /** What the library holds back, as the person asked to see it ({@code researchzosho reports --held}): each report with what its run let in, newest first. */
+    static void heldList(LibraryStore store, PrintStream out) throws IOException {
+        Chrome c = Chrome.now();
+        List<HeldBack.Held> held = HeldBack.reports(store);
+        if (held.isEmpty()) { out.println(c.t("Nothing is held back: no research run let in what the library leaves out by default.")); return; }
+        out.println(c.t("Held back: what these runs filed is not handed to a later run, the chat, another program, the nightly work, an export or a shared view; a run that lets in the same is given it. Each opens by its id:"));
+        for (HeldBack.Held h : held) {
+            Investigation inv = store.investigation(h.id());
+            if (inv == null) continue;
+            out.println("- " + EarlierRuns.dateOf(inv.recordedAt()) + " · " + h.id() + " · " + Acquisitions.compress(inv.title(), 100) + " · " + HeldBack.words(h.letIn(), c));
+        }
+        out.println("researchzosho get <id> opens one.");
     }
 }

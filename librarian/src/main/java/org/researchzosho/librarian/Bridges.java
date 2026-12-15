@@ -191,7 +191,7 @@ public final class Bridges {
     /** Every subject with enough findings, as an area. */
     public static List<Area> areas(LibraryStore store) throws IOException {
         Map<String, List<Finding>> bySubject = new LinkedHashMap<>();
-        for (Finding f : store.scanFindings().findings()) {
+        for (Finding f : HeldBack.ordinary(store).claims(store.scanFindings().findings())) {
             if (f.state() == Finding.State.retired) continue;
             for (String s : f.subjects()) bySubject.computeIfAbsent(s, k -> new ArrayList<>()).add(f);
         }
@@ -278,7 +278,7 @@ public final class Bridges {
         // specificity: how many areas carry each term, and how many findings in all (a typo is in one; a filler word is in a tenth of them)
         Map<String, Integer> df = new HashMap<>(), dfFindings = new HashMap<>();
         for (Area a : areas) for (String t : a.terms()) df.merge(t, 1, Integer::sum);
-        List<Finding> every = store.scanFindings().findings();
+        List<Finding> every = HeldBack.ordinary(store).claims(store.scanFindings().findings());
         for (Finding f : every) for (String t : words(f.title() + " " + f.body() + (f.triple() == null ? "" : " " + f.triple().subject() + " " + f.triple().object()))) dfFindings.merge(t, 1, Integer::sum);
         int maxFindings = Math.max(4, every.size() / 10);
         // how many claims rest on each concept: a concept a tenth of the library names is a commonplace, not a bridge
@@ -747,7 +747,9 @@ public final class Bridges {
         try {
             if (!Files.isDirectory(store.rawDir())) return out;
             try (var l = Files.list(store.rawDir())) {
+                HeldBack.Reader reader = HeldBack.ordinary(store);   // the nightly bridges read no page only held runs saved (HeldBack)
                 for (Path p : l.filter(x -> x.toString().endsWith(".md")).toList()) {
+                    if (!reader.page(p)) continue;
                     try { String[] r = RawCapture.read(p); out.add(new String[]{p.getFileName().toString(), (r[1] + "\n" + r[2]).toLowerCase(Locale.ROOT)}); } catch (Exception ignored) { }
                 }
             }
@@ -1076,7 +1078,7 @@ public final class Bridges {
         ArrayNode ps = r.putArray("paths"); walk.paths(a, c, 3).forEach(ps::add);
         Set<String> sharedSources = new HashSet<>(a.sources()); sharedSources.retainAll(c.sources());
         r.put("shared_sources", sharedSources.size());
-        r.put("sources_naming_both", coMentions(a, c, store.scanFindings().findings(), rawTexts(store)));
+        r.put("sources_naming_both", coMentions(a, c, HeldBack.ordinary(store).claims(store.scanFindings().findings()), rawTexts(store)));
         // the nearest concepts across the two areas: what the fold would join, and how close it came
         r.put("concepts_a", restsOn(a).size()); r.put("concepts_c", restsOn(c).size());
         ArrayNode nearest = r.putArray("nearest_concepts");

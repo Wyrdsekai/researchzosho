@@ -40,7 +40,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * {@code library_job_stop}, added; and the result shape ({@code outputSchema}) of the two tools that publish one, added. The library's
  * id and name, which are made afresh for each test library, read as {@code <id>} and {@code <name>}; the list of the tools is pinned by
  * its hash, which {@code McpToolListPinTest} pins tool by tool. Recorded again on 2026-12-06, the list's hash alone: {@code
- * library_remove}'s description and its {@code id}'s say it takes a kept picture too.
+ * library_remove}'s description and its {@code id}'s say it takes a kept picture too. Recorded again on 2026-12-14, the list's hash alone:
+ * {@code library_get} and {@code library_read} take {@code allow} ({@link HeldBack}).
  */
 class McpLegacyPinTest {
     static final ObjectMapper M = new ObjectMapper();

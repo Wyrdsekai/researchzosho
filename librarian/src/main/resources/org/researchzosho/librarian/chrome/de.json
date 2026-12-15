@@ -4236,5 +4236,20 @@
  "The key file {0} is not there, so nothing was converted. Put back that file (from the copy you keep of it), then try again.": "Die Schlüsseldatei {0} ist nicht da, daher wurde nichts umgewandelt. Legen Sie diese Datei zurück (aus der Kopie, die Sie aufbewahren), und versuchen Sie es dann erneut.",
  "The conversion stopped at {0}: the disk said \"{1}\". Nothing is lost: it goes on from there the next time it is started.": "Die Umwandlung hat bei {0} angehalten: Die Festplatte meldete „{1}“. Es ist nichts verloren: Beim nächsten Start geht sie von dort aus weiter.",
  "A program has {0} open, and Windows does not let the file be removed or moved while it is. Close that program, then start the conversion again: nothing is lost, and it goes on from there.": "Ein Programm hat {0} geöffnet, und Windows lässt die Datei nicht entfernen oder verschieben, solange es sie offen hält. Schließen Sie dieses Programm und starten Sie die Umwandlung erneut: Es ist nichts verloren, und sie geht von dort aus weiter.",
- "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "Die Festplatte, auf der diese Bibliothek liegt, führt kein Journal ({0}): Fällt während der Arbeit der Strom aus, kann die Datei verloren gehen, an der gerade gearbeitet wird. Bewahren Sie eine Sicherung der Bibliothek auf, bis die Arbeit beendet ist."
+ "The disk that holds this library keeps no journal ({0}): if the power is cut while the work runs, the file being worked on can be lost. Keep a backup of the library until the work has ended.": "Die Festplatte, auf der diese Bibliothek liegt, führt kein Journal ({0}): Fällt während der Arbeit der Strom aus, kann die Datei verloren gehen, an der gerade gearbeitet wird. Bewahren Sie eine Sicherung der Bibliothek auf, bis die Arbeit beendet ist.",
+ "1 report is held back: its run let in {0}. {1}": "1 Bericht wird zurückgehalten: Seine Recherche hat {0} zugelassen. {1}",
+ "{0} reports are held back: their runs let in {1}. {2}": "{0} Berichte werden zurückgehalten: Ihre Recherchen haben {1} zugelassen. {2}",
+ "explicit material": "explizites Material",
+ "step-by-step instructions": "Schritt-für-Schritt-Anleitungen",
+ "1 item was left out: its run let in {0}.": "1 Eintrag wurde ausgelassen: Seine Recherche hat {0} zugelassen.",
+ "{0} items were left out: their runs let in {1}.": "{0} Einträge wurden ausgelassen: Ihre Recherchen haben {1} zugelassen.",
+ "{0} lists them; each opens by its id.": "{0} listet sie auf; jeder öffnet sich über seine ID.",
+ "See what is held back": "Zurückgehaltenes ansehen",
+ "Held back": "Zurückgehalten",
+ "Nothing is held back: no research run let in what the library leaves out by default.": "Nichts wird zurückgehalten: Keine Recherche hat zugelassen, was die Bibliothek standardmäßig auslässt.",
+ "Held back: what these runs filed is not handed to a later run, the chat, another program, the nightly work, an export or a shared view; a run that lets in the same is given it. Each opens by its id:": "Zurückgehalten: Was diese Recherchen abgelegt haben, wird keiner späteren Recherche, nicht dem Chat, keinem anderen Programm, nicht der nächtlichen Arbeit, keinem Export und keiner geteilten Ansicht übergeben; eine Recherche, die dasselbe zulässt, bekommt es. Jeder öffnet sich über seine ID:",
+ "They open in the library itself.": "Sie öffnen sich in der Bibliothek selbst.",
+ "This is held back: the run that filed it let in what the library leaves out by default. It opens in the library's own pages on your computer.": "Dies wird zurückgehalten: Die Recherche, die es abgelegt hat, hat zugelassen, was die Bibliothek standardmäßig auslässt. Es öffnet sich in den eigenen Seiten der Bibliothek auf Ihrem Computer.",
+ "This is held back: you see it here, and the chat's model does not.": "Dies wird zurückgehalten: Sie sehen es hier, das Modell des Chats nicht.",
+ "Its report {0} is held back from this conversation: its run let in {1}. Type /read {0} to see it here; the chat's model does not see it.": "Ihr Bericht {0} wird aus diesem Gespräch zurückgehalten: Seine Recherche hat {1} zugelassen. Geben Sie /read {0} ein, um ihn hier zu sehen; das Modell des Chats sieht ihn nicht."
 }
