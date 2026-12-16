@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.researchzosho.Config;
+import org.researchzosho.Main;
 import org.researchzosho.librarian.CareerSources.Hit;
 import org.researchzosho.librarian.HomeFind.View;
 import org.researchzosho.librarian.profiles.HomeProfile;
@@ -114,8 +115,9 @@ class HomeFindTest {
         assertEquals(HomeSources.RENTCAST, elm.source(), "RentCast's record, first in, keeps the listing");
         assertEquals("https://www.zillow.com/homedetails/12-elm", elm.url(), "but the lead's page is kept, since RentCast had none");
         assertEquals(875_000, elm.price()); assertEquals(1600, elm.sqft(), "RentCast's figures stand; the snippet's fill only blanks");
-        assertEquals(3, v.passing().size(), "12 Elm, 30 Cedar, 21 Walnut fit; the Pine St unit is a condo: " + v.passing().stream().map(r -> r.listing().line()).toList());
-        assertEquals(List.of("30 Cedar St", "12 Elm St", "21 Walnut St"), v.passing().stream().map(r -> r.listing().address()).toList(), "nearest the budget's ceiling first, not cheapest first");
+        assertEquals(2, v.passing().size(), "12 Elm and 21 Walnut fit; the Pine St unit is a condo: " + v.passing().stream().map(r -> r.listing().line()).toList());
+        assertEquals(List.of("30 Cedar St"), v.leads().stream().map(r -> r.listing().address()).toList(), "known only from a search result's preview, so apart from the listings, though it is nearest the budget");
+        assertEquals(List.of("12 Elm St", "21 Walnut St"), v.passing().stream().map(r -> r.listing().address()).toList(), "nearest the budget's ceiling first, not cheapest first");
         assertNotNull(v.more()); assertEquals(0, v.more().left(), "RentCast said 5 fit and 5 are kept: nothing more");
         assertTrue(HomeFind.file(store, s, "person", true).startsWith("RentCast gave everything that fits what you decided; there is no next page."));
         assertEquals(5, v.aside().size());
@@ -127,12 +129,12 @@ class HomeFindTest {
         List<Sources.Source> named = Sources.active(store, "home", "Somerville, MA", "");
         assertTrue(named.stream().anyMatch(x -> x.address().equals("https://unionsquarehomes.example/") && x.name().equals("Union Square Homes")), "the agent's name is on the Sources page: " + named);
         // the cards for the three that fit best, each with the records read first and the run filed
-        assertEquals(3, filed.size(), "a card per passing listing, up to three");
+        assertEquals(2, filed.size(), "a card per passing listing, up to three, and none for a lead");
         String q = filed.get(0).path("question").asText();
         assertTrue(q.contains("THE RECORDS, read by the library") && q.contains("refuse programs"), q);
         assertEquals(2, filed.get(0).path("sub_questions").size(), "two questions, so the run reads rather than searches");
         assertTrue(q.contains("Flood zone: X (FEMA NFHL)"), "the sensors' facts are handed to the run");
-        assertEquals(3, HomeCard.cards(store, s).size());
+        assertEquals(2, HomeCard.cards(store, s).size());
         // the fits are filed as a report of the goal's shape: a list, every home with a link on its line, the near misses, what was set aside
         List<String> reports = new ArrayList<>();
         try (var files = Files.list(store.investigationsDir())) { for (Path f : files.toList()) if (f.getFileName().toString().endsWith(".md")) reports.add(f.getFileName().toString()); }
@@ -140,18 +142,24 @@ class HomeFindTest {
         Investigation fits = store.investigation(reports.get(0).replace(".md", ""));
         assertEquals("Homes that fit: Ada Example", fits.title());
         assertTrue(fits.body().contains("## Homes that fit") && fits.body().contains("- [12 Elm St, Somerville, MA](") && fits.body().contains("## Set aside") && fits.body().contains("## How this was made"), fits.body());
+        int leadsAt = fits.body().indexOf("## Leads to check"), cedarAt = fits.body().indexOf("30 Cedar St");
+        assertTrue(leadsAt > 0 && cedarAt > leadsAt && fits.body().indexOf("## Set aside") > cedarAt, "the lead has a part of its own in the report: " + fits.body());
+        assertTrue(fits.body().contains("where that is the web search's snippet, they are what a search result's preview said, and the page itself was not opened"), fits.body());
+        assertFalse(fits.body().contains("not confirmed: only"), "the part's own words say it once: " + fits.body());
         assertTrue(said.contains("The fits are filed as the report " + fits.id()), said);
         assertTrue(HomeCard.state(HomeCard.cards(store, s).get(0)).matches("filed as job-\\d, running"), HomeCard.state(HomeCard.cards(store, s).get(0)));
         // the sources with their yields, on the Sources page
         List<Sources.Source> src = Sources.active(store, "home", "Somerville, MA", "");
         assertTrue(src.stream().anyMatch(x -> x.address().equals("https://api.rentcast.io/") && x.yieldLast() == 5), src.toString());
         assertTrue(src.stream().anyMatch(x -> x.address().equals("https://unionsquarehomes.example/") && x.yieldLast() == 2), src.toString());
-        assertTrue(said.startsWith("The search read 4 sources, 3 with listings, 9 listings in all. 2 listings fit what you decided, and 1 is a near miss, which does not show everything you decided; 5 set aside. The library filed 3 cards"), "21 Walnut St does not say it is a house: " + said);
+        assertTrue(said.startsWith("The search read 4 sources, 3 with listings, 9 listings in all. 1 listing fits what you decided, and 1 is a near miss, which does not show everything you decided; 1 lead to check, known only from a search result's preview; 5 set aside. The library filed 2 cards"), "21 Walnut St does not say it is a house: " + said);
         assertTrue(String.join("\n", Home.lately(store, s, 20)).contains("1 drawn by scripts"), String.join("\n", Home.lately(store, s, 20)));
         // the page
         String body = HomePage.body(store, s, true);
         assertTrue(body.contains("<b>12 Elm St</b>, Somerville, MA · $875,000 · 3 beds · 2 baths · 1,600 sq ft · house"), body);
         assertTrue(body.contains("set aside: it has Broadway, which you keep out"), body);
+        assertTrue(body.contains("id=\"leads\"><summary><h2>Leads to check</h2> <span class=\"k\">1 lead</span>") && body.indexOf("30 Cedar St") > body.indexOf("id=\"leads\""), body);
+        assertFalse(body.contains("With a <a href"), "a key is set, so none is suggested");
         assertTrue(body.contains("https://www.zillow.com/somerville-ma/3-bedrooms/"), "the portal links carry the place and the bedrooms");
         assertTrue(body.contains("hudhomestore.gov/searchresult?citystate=Somerville%2C+MA"), body);
         assertTrue(body.contains("Search again"), body);
@@ -161,13 +169,15 @@ class HomeFindTest {
         assertEquals("like", HomeFind.view(store, s).passing().get(0).reactionWord(), "liked first");
         String text = HomeFind.text(store, s, 10);
         assertTrue(text.contains("12 Elm St, Somerville, MA · $875,000") && text.contains("(liked)"), text);
+        assertTrue(text.indexOf("30 Cedar St") > text.indexOf("Leads to check, known only from a search result's preview") && text.contains("Leads to check"), text);
         LibraryProtocol lp = new LibraryProtocol(store);
         ObjectNode a = M.createObjectNode(); a.putObject("patron").put("did", "person").put("name", "person").put("runtime", "test");
         JsonNode r = lp.home(a.deepCopy().put("op", "listings"));
-        assertEquals(3, r.path("listings").size()); assertEquals(5, r.path("aside").size()); assertEquals(5, r.path("portals").size());
+        assertEquals(2, r.path("listings").size()); assertEquals(1, r.path("leads").size()); assertEquals(5, r.path("aside").size());
+        assertTrue(r.path("listings").get(0).path("confirmed").asBoolean(false)); assertFalse(r.path("leads").get(0).path("confirmed").asBoolean(true)); assertEquals("30 Cedar St", r.path("leads").get(0).path("address").asText()); assertEquals(5, r.path("portals").size());
         assertEquals("like", r.path("listings").get(0).path("reaction").asText());
         assertEquals("Saved: 5 Oak St, Medford, MA · $650,000 · 3 beds · 1 bath. It fits what it shows of what you decided, and is a near miss: kind of home not given.", lp.home(a.deepCopy().put("op", "add").put("words", "5 Oak St, Medford, MA · $650,000 · 3 bd · 1 ba").put("url", "https://example.org/5-oak")).path("summary").asText());
-        assertEquals(4, lp.home(a.deepCopy().put("op", "listings")).path("listings").size());
+        assertEquals(3, lp.home(a.deepCopy().put("op", "listings")).path("listings").size());
         assertEquals("saved by you", Home.listings(store, s).get(Home.idOf("5 Oak St", "Medford", "MA", "")).source());
     }
 
@@ -211,7 +221,8 @@ class HomeFindTest {
         Map<String, Home.Listing> all = Home.listings(store, s);
         assertEquals(4, all.size(), String.valueOf(all.values().stream().map(Home.Listing::line).toList()));
         assertTrue(all.get(Home.idOf("12 Elm St", "Somerville", "MA", "")).source().startsWith("the web search's snippet of zillow.com"));
-        assertTrue(said.startsWith("The search read 3 sources, 2 with listings, 4 listings in all. 2 listings fit what you decided, and 1 is a near miss, which does not show everything you decided; 1 set aside."), said);
+        assertTrue(said.startsWith("The search read 3 sources, 2 with listings, 4 listings in all. 2 listings fit what you decided, and 1 is a near miss, which does not show everything you decided; 1 set aside. 2 of the 3 are known only from a search result's preview, so the figures are not confirmed. The library filed 3 cards"), said);
+        assertTrue(HomeFind.view(store, s).leads().isEmpty(), "with no key the previews stay among the listings");
         String log = String.join("\n", Home.lately(store, s, 20));
         assertTrue(log.contains("No RentCast key is set (RESEARCHZOSHO_RENTCAST_KEY)"), log);
         assertTrue(log.contains("The library reads the engine's snippet and never the portal's page"), log);
@@ -220,12 +231,56 @@ class HomeFindTest {
         assertTrue(body.contains("open the page yourself, the library does not read zillow.com") || body.contains("the web search&#39;s snippet of zillow.com") || body.contains("the web search's snippet of zillow.com"), body);
         assertTrue(body.contains("A RentCast key (RESEARCHZOSHO_RENTCAST_KEY, on the Settings page) adds the listings of a whole city"), body);
         assertTrue(body.contains("These pages cannot be read by a program"), body);
+        assertTrue(body.contains("2 of these homes are known only from search results' previews, so their prices and rooms are not confirmed. With a <a href=\"https://app.rentcast.io/app/api\">RentCast</a> key, set on the Settings page,"), body);
+        assertTrue(body.contains("<b>30 Cedar St</b>") && body.contains("(not confirmed: only a search result's preview says this)"), body);
+        assertFalse(body.contains("Leads to check"), body);
         // the search's record
         List<Path> runs; try (var st = Files.list(s.dir(store).resolve("search").resolve("runs"))) { runs = st.toList(); }
         assertEquals(1, runs.size());
         JsonNode snap = JsonFiles.read(M, runs.get(0));
         assertFalse(snap.path("rentcast_key").asBoolean(true));
         assertEquals(3, snap.path("sources").size());
+        // the key comes later: the home RentCast holds is confirmed and a listing, the one it does not hold becomes a lead
+        key = "test-key";
+        HomeFind.run(store, s, p -> { }, () -> false, "person");
+        Home.Listing elm = Home.listings(store, s).get(Home.idOf("12 Elm St", "Somerville", "MA", ""));
+        assertEquals(HomeSources.RENTCAST, elm.source(), "a home first known from a preview takes the name of the source that confirms it");
+        assertEquals(875_000, elm.price()); assertEquals(1600, elm.sqft());
+        View v = HomeFind.view(store, s);
+        assertEquals(List.of("30 Cedar St"), v.leads().stream().map(r -> r.listing().address()).toList());
+        assertTrue(v.passing().stream().anyMatch(r -> r.listing().address().equals("12 Elm St")) && v.unconfirmed() == 0, v.passing().toString());
+    }
+
+    /** From 0.8.3 to 0.8.9 every "researchzosho home …" went to the command that moves the program's own folder, and printed its usage. */
+    @Test void theCommandLinesHomeIsTheHomeSearch(@TempDir Path tmp) throws Exception {
+        String realHome = System.getProperty("user.home");
+        try {
+            System.setProperty("user.home", tmp.toString());   // the command opens ~/researchzosho-library
+            LibraryStore store = new LibraryStore(tmp.resolve("researchzosho-library")); store.init();
+            assertEquals(0, Main.run(new String[]{"home", "start", "Ada Example"}));
+            assertEquals(0, Main.run(new String[]{"home", "want", "place", "decided", "Somerville,", "MA"}));
+            assertEquals("Somerville, MA", Home.wantsOf(store, Home.searches(store).get(0)).get("place"));
+            assertEquals(0, Main.run(new String[]{"home"}));
+        } finally { System.setProperty("user.home", realHome); }
+    }
+
+    @Test void aPreviewNeverReplacesTheFiguresOfAPageTheLibraryRead(@TempDir Path tmp) throws Exception {
+        LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
+        Home.Search s = search(store);
+        String id = Home.idOf("21 Walnut St", "Somerville", "MA", "");
+        Home.Listing read = new Home.Listing(id, "Union Square Homes", "sale", "21 Walnut St", "Somerville", "MA", "", 799_000, 3, 1.5, 0, "", "https://unionsquarehomes.example/", 0, 0, "", "", "", "");
+        Home.Listing seen = new Home.Listing(id, HomeSources.SNIPPET + "zillow.com", "sale", "21 Walnut St", "Somerville", "MA", "", 749_000, 2, 1, 1400, "house", "https://www.zillow.com/somerville-ma/", 0, 0, "", "", "", "");
+        Home.keep(store, s, List.of(read)); Home.keep(store, s, List.of(seen));
+        Home.Listing kept = Home.listings(store, s).get(id);
+        assertEquals("Union Square Homes", kept.source()); assertEquals(799_000, kept.price()); assertEquals(3, kept.beds());
+        assertEquals(1400, kept.sqft(), "what the page left out is filled from the preview");
+        // what the person saves confirms a lead too
+        String cedar = Home.idOf("30 Cedar St", "Somerville", "MA", "");
+        Home.keep(store, s, List.of(new Home.Listing(cedar, HomeSources.SNIPPET + "redfin.com", "sale", "30 Cedar St", "Somerville", "MA", "", 895_000, 3, 2, 1500, "house", "https://www.redfin.com/x/home/1", 0, 0, "", "", "", "")));
+        assertEquals(List.of(cedar), HomeFind.view(store, s).leads().stream().map(r -> r.listing().id()).toList());
+        HomeFind.save(store, s, "30 Cedar St, Somerville, MA · $880,000 · 3 bd · 2 ba · house", "", "");
+        assertTrue(HomeFind.view(store, s).leads().isEmpty());
+        assertEquals("saved by you", Home.listings(store, s).get(cedar).source()); assertEquals(880_000, Home.listings(store, s).get(cedar).price());
     }
 
     /**
@@ -271,7 +326,7 @@ class HomeFindTest {
         assertEquals(5, v.aside().size(), why.toString());
         assertEquals(List.of("14 Elm St", "136 Banks St", "108 Auburn St"), v.passing().stream().map(r -> r.listing().address()).toList(), "the fits nearest $850 a square foot first, then the near miss");
         assertEquals(List.of(0, 0, 1), v.passing().stream().map(HomeFind.Row::tier).toList());
-        assertTrue(said.startsWith("The search read 1 source, 1 with listings, 8 listings in all. 2 listings fit what you decided, and 1 is a near miss, which does not show everything you decided; 5 set aside. The library filed 3 cards"), said);
+        assertTrue(said.startsWith("The search read 1 source, 1 with listings, 8 listings in all. 2 listings fit what you decided, and 1 is a near miss, which does not show everything you decided; 5 set aside. 3 of the 3 are known only from a search result's preview, so the figures are not confirmed. The library filed 3 cards"), said);
         // the cards go to homes shown to be in the place, the near miss among them, and to none of the other Cambridges
         assertEquals(3, filed.size());
         for (ObjectNode f : filed) assertTrue(f.path("title").asText().endsWith(", MA"), f.path("title").asText());
@@ -279,16 +334,16 @@ class HomeFindTest {
         Investigation fits;
         try (var files = Files.list(store.investigationsDir())) { fits = store.investigation(files.filter(f -> f.getFileName().toString().contains("homes-that-fit")).findFirst().orElseThrow().getFileName().toString().replace(".md", "")); }
         String body = fits.body();
-        assertTrue(body.contains("- [14 Elm St, Somerville, MA](https://www.redfin.com/MA/Somerville/14-Elm-St/home/1) · $2,100,000 · 3 beds · 2.5 baths · 2,500 sq ft · house — the web search's snippet of redfin.com\n"), body);
-        assertTrue(body.contains("- [136 Banks St, Cambridge, MA](https://search.brave.com/search?q=136+Banks+St+Cambridge+MA) · $1,670,000 · 4 beds · 4 baths · 2,327 sq ft · house — seen on [zillow.com's page](https://www.zillow.com/cambridge-ma/houses/), in the web search's snippet of it\n"), body);
+        assertTrue(body.contains("- [14 Elm St, Somerville, MA](https://www.redfin.com/MA/Somerville/14-Elm-St/home/1) · $2,100,000 · 3 beds · 2.5 baths · 2,500 sq ft · house — the web search's snippet of redfin.com (not confirmed: only a search result's preview says this)\n"), body);
+        assertTrue(body.contains("- [136 Banks St, Cambridge, MA](https://search.brave.com/search?q=136+Banks+St+Cambridge+MA) · $1,670,000 · 4 beds · 4 baths · 2,327 sq ft · house — seen on [zillow.com's page](https://www.zillow.com/cambridge-ma/houses/), in the web search's snippet of it (not confirmed: only a search result's preview says this)\n"), body);
         assertTrue(body.contains("## Near misses"), body);
-        assertTrue(body.contains("- [108 Auburn St, Cambridge, MA](https://search.brave.com/search?q=108+Auburn+St+Cambridge+MA) · price not given — seen on [zillow.com's page](https://www.zillow.com/cambridge-ma/houses/), in the web search's snippet of it (price per square foot not known: neither the price nor the size is given; bedrooms not given; bathrooms not given)\n"), body);
+        assertTrue(body.contains("- [108 Auburn St, Cambridge, MA](https://search.brave.com/search?q=108+Auburn+St+Cambridge+MA) · price not given — seen on [zillow.com's page](https://www.zillow.com/cambridge-ma/houses/), in the web search's snippet of it (not confirmed: only a search result's preview says this; price per square foot not known: neither the price nor the size is given; bedrooms not given; bathrooms not given)\n"), body);
         assertTrue(body.contains("1022 River Point Rd (it is in Cambridge, Maryland, not Cambridge, Massachusetts)"), body);
         assertFalse(body.contains("budget of $850"), "never a budget of $850");
         // the page and the protocol say the same
         String page = HomePage.body(store, s, true);
         assertTrue(page.contains("<a href=\"https://search.brave.com/search?q=108+Auburn+St+Cambridge+MA\">search the web for it</a> · <a href=\"https://www.zillow.com/cambridge-ma/houses/\">seen on zillow.com's page</a>"), page);
-        assertTrue(page.contains("(price per square foot not known: neither the price nor the size is given; bedrooms not given; bathrooms not given)"), page);
+        assertTrue(page.contains("(not confirmed: only a search result's preview says this; price per square foot not known: neither the price nor the size is given; bedrooms not given; bathrooms not given)"), page);
         assertTrue(page.contains("<a href=\"https://www.redfin.com/MA/Somerville/14-Elm-St/home/1\">open its page</a>"), page);
         assertTrue(page.contains("https://www.zillow.com/cambridge-ma/3-bedrooms/"), "the portals' links carry the town in its state");
         LibraryProtocol lp = new LibraryProtocol(store);

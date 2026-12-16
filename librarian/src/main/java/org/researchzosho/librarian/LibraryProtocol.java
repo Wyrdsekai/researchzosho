@@ -3349,13 +3349,13 @@ public final class LibraryProtocol {
                     Patrons.check(store, patron, Patrons.Level.read);
                     Home.Search s = homeSearchOf(args);
                     HomeFind.View v = HomeFind.view(store, s);
-                    ArrayNode rows = r.putArray("listings");
-                    for (HomeFind.Row row : v.passing()) {
+                    ArrayNode rows = r.putArray("listings"), leads = r.putArray("leads");   // the leads: known only from a search result's preview, apart while a RentCast key is set
+                    for (List<HomeFind.Row> some : List.of(v.passing(), v.leads())) for (HomeFind.Row row : some) {
                         Home.Listing l = row.listing();
-                        ObjectNode one = rows.addObject().put("id", l.id()).put("address", l.address()).put("city", l.city()).put("state", l.state()).put("price", l.price()).put("beds", l.beds()).put("baths", l.baths()).put("sqft", l.sqft())
+                        ObjectNode one = (some == v.leads() ? leads : rows).addObject().put("id", l.id()).put("address", l.address()).put("city", l.city()).put("state", l.state()).put("price", l.price()).put("beds", l.beds()).put("baths", l.baths()).put("sqft", l.sqft())
                                 .put("kind", l.kind()).put("tenure", l.tenure()).put("source", l.source()).put("url", l.url()).put("listed", l.listed()).put("first_seen", l.firstSeen()).put("last_seen", l.lastSeen())
                                 .put("tier", row.tier()).put("reaction", row.reactionWord()).put("card", HomeCard.state(row.card()))
-                                .put("link", l.link()).put("seen_on", l.seenOn());   // the home itself, its own page or a search for its address; the page of listings it was seen on
+                                .put("link", l.link()).put("seen_on", l.seenOn()).put("confirmed", !l.preview());   // the home itself, its own page or a search for its address; the page of listings it was seen on
                         if (l.japan()) one.put("currency", "JPY").put("name", l.extra().name()).put("layout", l.extra().layout()).put("area_m2", l.extra().areaM2()).put("built", l.extra().built()).put("line_station", (l.extra().line().isEmpty() ? "" : l.extra().line() + " ") + l.extra().station()).put("walk", l.extra().walk()).put("floor", l.extra().floor()).put("price_text", l.priceText()).put("per_m2", l.perM2Text());
                         ArrayNode unknown = one.putArray("not_known");
                         for (String x : HomeCut.unknown(v.cut(), l)) unknown.add(x);

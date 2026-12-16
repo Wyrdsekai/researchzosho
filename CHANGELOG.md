@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.10
+
+What's new: when you look for a home to buy or rent, you can now see which prices are confirmed and which you should check yourself.
+
+### New
+
+- **Home search shows what is confirmed.** Some homes come from a real listing. Others were only mentioned in a web search result, where the price may be old or wrong. These are now marked, so you know to check them first.
+- For more homes with confirmed prices in the United States, add a RentCast key on the Settings page. RentCast is a listings service, free for 50 lookups a month.
+
+### Bug fixes
+
+- Home search did not work from the terminal.
+- A home's correct price could be replaced by a wrong one from a web search result.
+
 ## 0.8.9
 
 What's new: more complete research reports, repeat research that builds on your earlier reports, better control of sensitive content, and bug fixes.

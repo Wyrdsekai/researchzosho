@@ -342,6 +342,9 @@ public final class Home {
                     betterUrl(url, o.url), lat != 0 ? lat : o.lat, lon != 0 ? lon : o.lon, listed.isEmpty() ? o.listed : listed, firstSeen, lastSeen, note.isEmpty() ? o.note : note, extra.filledFrom(o.extra));
         }
 
+        /** Whether the home is known only from a search result's preview: nobody has opened its page, so its price and its rooms are not confirmed. */
+        public boolean preview() { return Home.preview(source); }
+
         /** Whether the page kept is the home's own: a listing page, the page the person saved, or a search for its address already. */
         public boolean ownPage() { return !url.isBlank() && (source.equals("saved by you") || url.contains("/search?q=") || HomeSources.ownPage(url) || (japan() && url.matches(".*/(jnc|nc)_\\d+/.*"))); }   // SUUMO's room and home pages
         /** The link that opens this home: its own page, else a web search for its full address, which finds the home's own listings. */
@@ -393,8 +396,9 @@ public final class Home {
         for (Listing l : found) {
             Listing was = all.get(l.id());
             if (was == null) { added++; all.put(l.id(), l.seen(today, today)); }
-            else if (firm(was.source()) && !firm(l.source())) all.put(l.id(), was.seen(was.firstSeen(), today).filledFrom(l));   // a record keeps its figures; a snippet fills what it left blank
-            else all.put(l.id(), new Listing(l.id(), was.source(), l.tenure(), l.address(), l.city(), l.state(), l.zip(), l.price(), l.beds(), l.baths(), l.sqft(), l.kind(), betterUrl(was.url(), l.url()), l.lat(), l.lon(), l.listed(), was.firstSeen(), today, l.note(), l.extra()).filledFrom(was));
+            else if (firm(was.source()) && !firm(l.source()) || !was.preview() && l.preview()) all.put(l.id(), was.seen(was.firstSeen(), today).filledFrom(l));   // a record, and a page the library read, keep their figures; a snippet fills what they left blank
+            // a home first known from a snippet takes the name of the source that confirms it, so it is a lead no more
+            else all.put(l.id(), new Listing(l.id(), was.preview() ? l.source() : was.source(), l.tenure(), l.address(), l.city(), l.state(), l.zip(), l.price(), l.beds(), l.baths(), l.sqft(), l.kind(), betterUrl(was.url(), l.url()), l.lat(), l.lon(), l.listed(), was.firstSeen(), today, l.note(), l.extra()).filledFrom(was));
         }
         ObjectNode o = M.createObjectNode(); ArrayNode a = o.putArray("listings");
         for (Listing l : all.values()) a.add(json(l));
@@ -405,6 +409,9 @@ public final class Home {
 
     /** Whether a source gives a home's figures as a record (RentCast's listing, what the person typed) rather than read out of a snippet or a page's text. */
     static boolean firm(String source) { return source != null && (source.equals("RentCast") || source.equals("saved by you")); }
+
+    /** Whether a source is only a search engine's preview of a page the library does not open ({@link HomeSources#SNIPPET}). */
+    static boolean preview(String source) { return source != null && source.startsWith(HomeSources.SNIPPET); }
 
     /** The page to open: the home's own page beats a page of listings, a page of listings beats a search link, and what was kept beats nothing. */
     static String betterUrl(String was, String now) {

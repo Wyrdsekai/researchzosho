@@ -55,7 +55,7 @@ public final class Main {
     public static int run(String[] args) {
         quietForTerminal(args.length > 0 ? args[0] : "");
         String verb = args.length > 0 ? args[0] : "";
-        if (verb.equals("home")) return HomeMove.command(args, 1, System.out);
+        if (verb.equals("home") && args.length > 1 && args[1].equals("move")) return HomeMove.command(args, 1, System.out);   // every other "home" is the home search's
         HomeMove.atStart(verb, System.err);   // an install that lived in CodeZaiku's folder moves to its own, once, before anything reads a setting
         InstallCount.atStart(args);   // what the check for a newer version sends and why, on the terminal itself, once (0.8.8)
         String[] withVerb = new String[args.length + 1];

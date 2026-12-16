@@ -5381,6 +5381,9 @@ The search reads the listings from every source the library can read and says, o
   to open. The library reads the snippet and never the portal's page; no portal (Zillow, Redfin, Realtor.com, Trulia,
   Apartments.com) lets a program read it, with or without a key. A lead from a home's own page links that page; a lead
   from a page of listings links a web search for its full address, with "seen on" and the page of listings beside it.
+  A snippet can be out of date, so a home known only from one is not confirmed. With a RentCast key these homes have a
+  part of their own, "Leads to check", and get no card unless you ask for one. Without a key they are among the
+  listings, each marked as not confirmed. When RentCast, an agent's site or you give the same home, it is a lead no more.
 - The estate agents' and builders' own sites in the town, found through the map: every address with a price on their
   front page. A site drawn by scripts cannot be read, and the page says so. An agent the map names with no website of
   its own is not read, and the log says how many there were.

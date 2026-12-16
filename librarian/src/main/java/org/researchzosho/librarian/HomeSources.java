@@ -32,6 +32,10 @@ public final class HomeSources {
 
     public static final String RENTCAST_KEY = "RESEARCHZOSHO_RENTCAST_KEY";
     public static final String RENTCAST = "RentCast";
+    /** How a home's source begins when the home is known only from what a search engine's result said of a page the library does not open. */
+    static final String SNIPPET = "the web search's snippet of ";
+    /** Where a person gets a RentCast key. */
+    static final String RENTCAST_SIGN_UP = "https://app.rentcast.io/app/api";
     /** RentCast's free Developer plan: this many requests a month, then paid per call. */
     public static final int RENTCAST_FREE = 50;
 
@@ -196,7 +200,7 @@ public final class HomeSources {
                 String url = h.url() == null ? "" : h.url();
                 String host = url.replaceFirst("^https?://(www\\.)?", "").replaceFirst("/.*$", "");
                 boolean own = ownPage(url);
-                List<Home.Listing> found = homesIn("the web search's snippet of " + host, text, url, city, state, tenure,
+                List<Home.Listing> found = homesIn(SNIPPET + host, text, url, city, state, tenure,
                         own ? "from the search engine's snippet of the home's own page; open it yourself, the library does not read " + host : "from the search engine's snippet of a page of listings; open the page yourself, the library does not read " + host);
                 if (found.isEmpty()) { pages++; continue; }
                 for (Home.Listing l : found) out.putIfAbsent(l.id(), l);

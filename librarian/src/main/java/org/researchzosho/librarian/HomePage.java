@@ -19,7 +19,7 @@ import static org.researchzosho.librarian.Pages.n;
 
 /**
  * The Home page: the searches this library holds, and one search with its stand at the top, the search button, and the sections folded
- * below: what the person decided, their own words, the listings in tiers with like and pass, the ones set aside with why, a box to save
+ * below: what the person decided, their own words, the listings in tiers with like and pass, the leads to check, the ones set aside with why, a box to save
  * a listing they found themselves, the portals for them to open, the cards, and lately.
  */
 public final class HomePage {
@@ -74,7 +74,7 @@ public final class HomePage {
         if (writer && running.isEmpty()) {
             boolean placed = wants.containsKey("place");
             b.append("<form method=\"post\" action=\"/homes\" class=\"inline\">").append(hidden("op", "search")).append(hidden("search", s.slug()))
-             .append("<button").append(placed ? "" : " disabled").append(">").append(v.passing().isEmpty() && v.aside().isEmpty() ? t("Search now") : t("Search again")).append("</button></form> ");
+             .append("<button").append(placed ? "" : " disabled").append(">").append(v.passing().isEmpty() && v.leads().isEmpty() && v.aside().isEmpty() ? t("Search now") : t("Search again")).append("</button></form> ");
             b.append("<span class=\"k\">").append(placed ? (HomeSources.rentCastKeySet() ? t("The search reads RentCast, the web search's leads and the agents' sites for {0}, then keeps what fits and files cards for the three that fit best. A few minutes.", Pages.esc(wants.get("place"))) : t("The search reads the web search's leads and the agents' sites for {0}, then keeps what fits and files cards for the three that fit best. A few minutes.", Pages.esc(wants.get("place"))))
                     : t("Decide where first, below, as a town and a state (\"Somerville, MA\"); the search needs a place.")).append("</span>");
             if (HomeSources.rentCastKeySet() && placed) b.append(" <span class=\"k\">").append(t("RentCast is asked for what you decided, the budget, the rooms, the kind and the radius, so one call brings the homes that fit rather than the first five hundred of the town.")).append("</span>");
@@ -82,6 +82,7 @@ public final class HomePage {
         b.append(decided(store, s, wants, writer));
         b.append(tell(store, s, writer));
         b.append(listings(v, s, writer));
+        b.append(leads(v, s, writer));
         b.append(aside(v, s, writer));
         if (writer) b.append(save(s));
         b.append(portals(v));
@@ -167,7 +168,7 @@ public final class HomePage {
     /** The listings that fit, in tiers: the ones that match the place and the figures open, the nearer misses closed, the rest closed. */
     static String listings(View v, Home.Search s, boolean writer) {
         StringBuilder b = new StringBuilder();
-        if (v.passing().isEmpty() && v.aside().isEmpty()) {
+        if (v.passing().isEmpty() && v.leads().isEmpty() && v.aside().isEmpty()) {
             b.append("<p>").append(t("No listings yet.")).append(" ").append(v.cut().places().isEmpty() ? t("Decide where, and press Search.") : t("Press Search now.")).append("</p>");
             return section("listings", t("Listings"), t("none yet"), true, b.toString());
         }
@@ -177,7 +178,10 @@ public final class HomePage {
             if (writer) b.append(", ").append(t("or")).append(" <form method=\"post\" action=\"/homes\" class=\"inline\">").append(hidden("op", "more")).append(hidden("search", s.slug())).append("<button>").append(t("Fetch the next {0} from RentCast", Math.min(500, v.more().left()))).append("</button></form> (").append(t("one call")).append(")");
             b.append(".</p>");
         }
-        if (v.passing().isEmpty()) b.append("<p class=\"notice\">").append(t("None of the kept listings fits what you decided; the ones set aside are below, each with why. Widen what you decided, or save a listing you found yourself.")).append("</p>");
+        if (v.passing().isEmpty()) b.append("<p class=\"notice\">").append(v.leads().isEmpty() ? t("None of the kept listings fits what you decided; the ones set aside are below, each with why. Widen what you decided, or save a listing you found yourself.")
+                : t("No home with confirmed figures fits what you decided. The leads below may fit; open each one to check it.")).append("</p>");
+        if (v.unconfirmed() > 0) b.append("<p class=\"notice\">").append(n(v.unconfirmed(), "{0} of these homes is known only from a search result's preview, so its price and its rooms are not confirmed.", "{0} of these homes are known only from search results' previews, so their prices and rooms are not confirmed."))
+                .append(" ").append(t("With a {0} key, set on the Settings page, the search gives listings with figures of their own; the first fifty calls a month are free.", "<a href=\"" + HomeSources.RENTCAST_SIGN_UP + "\">RentCast</a>")).append("</p>");
         Map<Integer, List<Row>> tiers = new LinkedHashMap<>();
         for (Row r : v.passing()) tiers.computeIfAbsent(r.tier(), k -> new ArrayList<>()).add(r);
         String[] names = new String[HomeCut.TIERS.length];
@@ -221,6 +225,20 @@ public final class HomePage {
         b.append("</form>");
         if (r.card() == null && !r.listing().address().isEmpty()) b.append(" <form method=\"post\" action=\"/homes\" class=\"inline\">").append(hidden("op", "card")).append(hidden("search", s.slug())).append(hidden("id", r.listing().id())).append("<button class=\"lnk\">").append(t("card")).append("</button></form>");
         return b.toString();
+    }
+
+    /** The homes known only from a search result's preview, apart from the listings while RentCast answers for the place: for the person to open. */
+    static String leads(View v, Home.Search s, boolean writer) {
+        if (v.leads().isEmpty()) return "";
+        StringBuilder b = new StringBuilder("<p>").append(t("These homes are known only from a search result's preview: the price and the rooms are what it said on the day shown, and they are not confirmed. Open a home's page before you rely on it.")).append("</p><ul>");
+        int shown = 0;
+        for (Row r : v.leads()) {
+            if (shown++ >= 60) { b.append("<li class=\"k\">").append(t("and {0} more; narrow what you decided to see fewer and nearer.", v.leads().size() - 60)).append("</li>"); break; }
+            List<String> notes = HomeFind.notes(r, v.cut());
+            b.append("<li id=\"l-").append(Pages.esc(r.listing().id())).append("\">").append(line(r)).append(notes.isEmpty() ? "" : " <span class=\"k\">(" + Pages.esc(String.join("; ", notes)) + ")</span>").append(writer ? react(r, s) : "").append("</li>");
+        }
+        b.append("</ul>");
+        return section("leads", t("Leads to check"), n(v.leads().size(), "{0} lead", "{0} leads"), v.passing().isEmpty(), b.toString());
     }
 
     static String aside(View v, Home.Search s, boolean writer) {

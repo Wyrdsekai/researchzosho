@@ -45,7 +45,17 @@ public final class HomeFind {
         public int left() { return Math.max(0, total - fetched); }
         public String sentence() { return "RentCast holds " + String.format(Locale.ROOT, "%,d", total) + " listings that fit what you decided, and " + String.format(Locale.ROOT, "%,d", fetched) + " are kept here, so the search is wide."; }
     }
-    public record View(HomeCut.Cut cut, List<Row> passing, List<Row> aside, String searched, List<String[]> portals, More more) { }
+    /**
+     * A search's homes through the cut. {@code leads}: the ones that pass and are known only from a search result's preview, apart from the
+     * listings while a RentCast key is set ({@link #leadsApart}); without a key they are among the listings, each said not to be confirmed.
+     */
+    public record View(HomeCut.Cut cut, List<Row> passing, List<Row> leads, List<Row> aside, String searched, List<String[]> portals, More more) {
+        /** How many of the listings are known only from a search result's preview: the ones without a RentCast key. */
+        int unconfirmed() { return (int) passing.stream().filter(r -> r.listing().preview()).count(); }
+    }
+
+    /** Whether homes known only from a preview are kept apart from the listings: RentCast answers for the place, so they need not stand in for its records. */
+    static boolean leadsApart(HomeCut.Cut cut) { return HomeSources.rentCastKeySet() && !cut.inJapan(); }
 
     /** Files the search as a run. A sentence for the person. */
     public static String file(LibraryStore store, Home.Search s, String patronDid) throws IOException { return file(store, s, patronDid, false); }
@@ -231,6 +241,7 @@ public final class HomeFind {
     /** What a passing home's line says beside it: what it does not show of what was decided, and a guessed place it is not in. */
     static List<String> notes(Row r, HomeCut.Cut cut) {
         List<String> out = new ArrayList<>();
+        if (r.listing().preview() && !leadsApart(cut)) out.add("not confirmed: only a search result's preview says this");
         if (r.verdict().why() != null && !r.verdict().why().isBlank()) out.add(r.verdict().why());
         if (r.tier() >= 2) { List<String> ps = new ArrayList<>(); for (HomeCut.Place p : HomeCut.places(cut.preferPlaces())) ps.add(p.words()); out.add(cut.lang().equals("ja") ? "ライブラリが推測した場所（" + String.join("、", ps) + "）にはありません" : "not in " + HomeCut.or(ps) + ", where the library guesses you want to be"); }
         out.addAll(HomeCut.unknown(cut, r.listing()));
@@ -245,7 +256,7 @@ public final class HomeFind {
      * a link to its page, the near misses, and what was set aside. The id of the report; "" when nothing was found to list.
      */
     public static String fileFits(LibraryStore store, Home.Search s, View v, String patronDid) throws IOException {
-        if (v.passing().isEmpty() && v.aside().isEmpty()) return "";
+        if (v.passing().isEmpty() && v.leads().isEmpty() && v.aside().isEmpty()) return "";
         Map<String, String> wants = Home.wantsOf(store, s);
         boolean ja = v.cut().lang().equals("ja");
         StringBuilder q = new StringBuilder(ja ? "検索「" + s.name() + "」の条件に合う物件" : "Homes that fit what was decided for the search \"" + s.name() + "\"");
@@ -256,16 +267,17 @@ public final class HomeFind {
         List<Row> fits = new ArrayList<>(), near = new ArrayList<>();
         for (Row r : v.passing()) (r.tier() <= 0 ? fits : near).add(r);
         b.append(ja ? "## 条件に合う物件\n\n" : "## Homes that fit\n\n");
-        if (fits.isEmpty()) b.append(ja ? "決めた条件のすべてに合う物件はありません。惜しい物件を下に示します。\n" : "None fits every point decided; the near misses are below.\n");
+        if (fits.isEmpty()) b.append(ja ? "決めた条件のすべてに合う物件はありません。惜しい物件を下に示します。\n" : near.isEmpty() && !v.leads().isEmpty() ? "No home with confirmed figures fits what was decided; the leads are below.\n" : "None fits every point decided; the near misses are below.\n");
         for (Row r : fits) b.append(fitLine(r, v.cut())).append('\n');
         if (!near.isEmpty()) { b.append(ja ? "\n## 惜しい物件\n\n記載のある条件には合いますが、記載のない条件があります。何の記載がないかを各行に添えています。\n\n" : "\n## Near misses\n\nEach fits what it shows of what was decided; what it does not show is said beside it.\n\n"); for (Row r : near) b.append(fitLine(r, v.cut())).append('\n'); }
+        if (!v.leads().isEmpty()) { b.append("\n## Leads to check\n\nEach is known only from a search result's preview, so its price and its rooms are not confirmed. Open a home's page before you rely on it.\n\n"); for (Row r : v.leads()) b.append(fitLine(r, v.cut())).append('\n'); }
         if (!v.aside().isEmpty()) {
             b.append(ja ? "\n## 除外した物件\n\n決めた条件により" + v.aside().size() + "件を除外しました" : "\n## Set aside\n\n" + v.aside().size() + (v.aside().size() == 1 ? " listing was" : " listings were") + " set aside by what was decided");
             int n = 0; for (Row r : v.aside()) { if (n++ >= 12) { b.append(ja ? "；ほか" + (v.aside().size() - 12) + "件" : "; and " + (v.aside().size() - 12) + " more"); break; } b.append(n == 1 ? (ja ? "：" : ": ") : (ja ? "；" : "; ")).append(r.listing().japan() ? r.listing().addressWords() : r.listing().address().isEmpty() ? "a home" : r.listing().address()).append(r.verdict().why() == null || r.verdict().why().isBlank() ? "" : (ja ? "（" + r.verdict().why() + "）" : " (" + r.verdict().why() + ")")); }
             b.append(ja ? "。\n" : ".\n");
         }
         b.append(ja ? "\n## 作り方\n\nライブラリは読めるすべての出典を読み、決めた条件から基準（" + HomeCut.summary(v.cut()) + "）を作り、各物件をそれで判定しました。各行の数字は、その物件が掲載されていたページの記載そのものです。物件のリンクはその物件自身のページを開きます。Homeページには検索の出典と、最もよく合う物件のカードがあります。\n"
-                : "\n## How this was made\n\nThe home search read every source it could, made the cut from what was decided (" + HomeCut.summary(v.cut()) + "), and judged each listing by it; the figures on each line are the listing's own, from the page it was seen on. A home's link opens its own page, or searches the web for its address when the library has only a page of listings it was seen on. The Home page keeps the search with its sources and the cards of the best fits.\n");
+                : "\n## How this was made\n\nThe home search read every source it could, made the cut from what was decided (" + HomeCut.summary(v.cut()) + "), and judged each listing by it; the figures on each line are the ones the source named beside it gives" + (v.leads().isEmpty() && v.unconfirmed() == 0 ? "" : "; where that is the web search's snippet, they are what a search result's preview said, and the page itself was not opened") + ". A home's link opens its own page, or searches the web for its address when the library has only a page of listings it was seen on. The Home page keeps the search with its sources and the cards of the best fits.\n");
         String title = (ja ? "条件に合う物件: " : "Homes that fit: ") + s.name();
         Investigation inv = Acquisitions.admit(store, new LibrarianIndex(store), q.toString(), b.toString(), "patron:home", "", id -> { }, "", title, "");
         Fields.record(store, inv.id(), "", "home", "home-search");
@@ -302,23 +314,25 @@ public final class HomeFind {
         ObjectNode rx = Home.reactions(store, s);
         Map<String, ObjectNode> cards = new HashMap<>();
         for (ObjectNode c : HomeCard.cards(store, s)) cards.put(c.path("id").asText(""), c);
-        List<Row> passing = new ArrayList<>(), aside = new ArrayList<>();
+        List<Row> passing = new ArrayList<>(), leads = new ArrayList<>(), aside = new ArrayList<>();
+        boolean apart = leadsApart(cut);
         String searched = "";
         for (Home.Listing l : Home.listings(store, s).values()) {
             HomeCut.Verdict v = HomeCut.judge(cut, l);
             Row r = new Row(l, v, HomeCut.tier(cut, l), rx.get(l.id()), cards.get(l.id()));
-            (v.passes() ? passing : aside).add(r);
+            (!v.passes() ? aside : apart && l.preview() ? leads : passing).add(r);
             if (l.lastSeen().compareTo(searched) > 0) searched = l.lastSeen();
         }
         HomeCut.Cut order = cut;
         Map<String, Integer> unshown = new HashMap<>();   // a near miss that shows more of what was decided comes first: a home short of its size before a plot with no figures at all
-        for (Row r : passing) unshown.put(r.listing().id(), HomeCut.notShown(order, r.listing()));
-        passing.sort(Comparator.comparingInt((Row r) -> r.reactionWord().equals("like") ? -1 : r.reactionWord().equals("pass") ? 1 : 0).thenComparingInt(Row::tier)
-                .thenComparingInt(r -> unshown.getOrDefault(r.listing().id(), 0)).thenComparingDouble(r -> HomeCut.offBudget(order, r.listing())));   // then nearest the budget, not cheapest first
+        for (List<Row> rows : List.of(passing, leads)) for (Row r : rows) unshown.put(r.listing().id(), HomeCut.notShown(order, r.listing()));
+        Comparator<Row> best = Comparator.comparingInt((Row r) -> r.reactionWord().equals("like") ? -1 : r.reactionWord().equals("pass") ? 1 : 0).thenComparingInt(Row::tier)
+                .thenComparingInt(r -> unshown.getOrDefault(r.listing().id(), 0)).thenComparingDouble(r -> HomeCut.offBudget(order, r.listing()));   // then nearest the budget, not cheapest first
+        passing.sort(best); leads.sort(best);
         aside.sort(Comparator.comparing((Row r) -> r.listing().city(), String.CASE_INSENSITIVE_ORDER).thenComparing(r -> r.listing().address(), String.CASE_INSENSITIVE_ORDER));
         String[] cs = cityState(store, s, cut);
         List<String[]> portals = cs[0].isEmpty() ? List.of() : cut.inJapan() ? HomeJapanListings.portalLinks(store, cut, cut.tenure().isEmpty() ? "sale" : cut.tenure()) : HomeSources.portalLinks(cut, cs[0], cs[1], cut.tenure().isEmpty() ? "sale" : cut.tenure());
-        return new View(cut, passing, aside, searched, portals, more(store, s));
+        return new View(cut, passing, leads, aside, searched, portals, more(store, s));
     }
 
     static void snapshot(LibraryStore store, Home.Search s, View v, List<String[]> yields) throws IOException {
@@ -327,6 +341,7 @@ public final class HomeFind {
         ArrayNode ys = o.putArray("sources");
         for (String[] y : yields) ys.addObject().put("source", y[0]).put("kind", y[1]).put("address", y[2]).put("listings", Integer.parseInt(y[3])).put("note", y[4]);
         ArrayNode ps = o.putArray("passing"); for (Row r : v.passing()) ps.add(r.listing().id());
+        ArrayNode ls = o.putArray("leads"); for (Row r : v.leads()) ls.add(r.listing().id());
         o.put("aside", v.aside().size());
         Path d = s.dir(store).resolve("search").resolve("runs");
         Files.createDirectories(d);
@@ -348,7 +363,10 @@ public final class HomeFind {
         StringBuilder b = new StringBuilder("The search read " + sources + (sources == 1 ? " source" : " sources") + ", " + withListings + " with listings, " + total + " listings in all. ");
         b.append(fits).append(fits == 1 ? " listing fits" : " listings fit").append(" what you decided");
         if (near > 0) b.append(", and ").append(near).append(near == 1 ? " is a near miss, which does not show everything you decided" : " are near misses, which do not show everything you decided");
+        if (!v.leads().isEmpty()) b.append("; ").append(v.leads().size()).append(v.leads().size() == 1 ? " lead" : " leads").append(" to check, known only from a search result's preview");
         b.append(v.aside().isEmpty() ? "" : "; " + v.aside().size() + " set aside").append('.');
+        int unconfirmed = v.unconfirmed();
+        if (unconfirmed > 0) b.append(' ').append(unconfirmed).append(" of the ").append(v.passing().size()).append(unconfirmed == 1 ? " is" : " are").append(" known only from a search result's preview, so the figures are not confirmed.");
         if (cards > 0) b.append(" The library filed ").append(cards).append(cards == 1 ? " card" : " cards").append(" for the ones that fit best: the records read, and a research run each.");
         return b.toString();
     }
@@ -395,15 +413,29 @@ public final class HomeFind {
         int n = 0;
         for (Row r : v.passing()) {
             if (n++ >= max) { b.append(ja ? "ほか" + (v.passing().size() - max) + "件はHomeページにあります。\n" : "and " + (v.passing().size() - max) + " more on the Home page.\n"); break; }
-            Home.Listing l = r.listing();
-            List<String> notes = notes(r, v.cut());
-            b.append("- [").append(l.id(), 0, 6).append("] ").append(l.line()).append(" — ").append(l.source()).append(l.link().isEmpty() ? "" : " " + l.link())
-             .append(l.seenOn().isEmpty() ? "" : ja ? "（掲載ページ: " + l.seenOn() + "）" : " (seen on " + possessive(l.seenOnName()) + " page: " + l.seenOn() + ")")
-             .append(notes.isEmpty() ? "" : ja ? "（" + String.join("；", notes) + "）" : " (" + String.join("; ", notes) + ")")
-             .append(r.reactionWord().isEmpty() ? "" : ja ? (r.reactionWord().equals("like") ? "（気に入り）" : "（見送り）") : " (" + (r.reactionWord().equals("like") ? "liked" : "passed") + ")").append(r.card() == null ? "" : (ja ? " · カード " : " · card ") + HomeCard.state(r.card())).append('\n');
+            b.append(textLine(r, v.cut()));
+        }
+        if (!v.leads().isEmpty()) {
+            b.append("Leads to check, known only from a search result's preview, so the price and the rooms are not confirmed:\n");
+            int k = 0;
+            for (Row r : v.leads()) {
+                if (k++ >= max) { b.append("and ").append(v.leads().size() - max).append(" more on the Home page.\n"); break; }
+                b.append(textLine(r, v.cut()));
+            }
         }
         if (!v.portals().isEmpty()) { b.append(ja ? "ご自身で開くポータル（プログラムでは読めません）：" : "The portals, for you to open (the library cannot read their pages): "); for (String[] p : v.portals()) b.append(p[0]).append(" ").append(p[1]).append(ja ? "；" : "; "); b.append('\n'); }
         return b.toString();
+    }
+
+    /** A home's line in the chat and on the command line: its short name, its figures, its source, its links, what it does not show, and what the person said of it. */
+    static String textLine(Row r, HomeCut.Cut cut) {
+        boolean ja = cut.lang().equals("ja");
+        Home.Listing l = r.listing();
+        List<String> notes = notes(r, cut);
+        return new StringBuilder("- [").append(l.id(), 0, 6).append("] ").append(l.line()).append(" — ").append(l.source()).append(l.link().isEmpty() ? "" : " " + l.link())
+                .append(l.seenOn().isEmpty() ? "" : ja ? "（掲載ページ: " + l.seenOn() + "）" : " (seen on " + possessive(l.seenOnName()) + " page: " + l.seenOn() + ")")
+                .append(notes.isEmpty() ? "" : ja ? "（" + String.join("；", notes) + "）" : " (" + String.join("; ", notes) + ")")
+                .append(r.reactionWord().isEmpty() ? "" : ja ? (r.reactionWord().equals("like") ? "（気に入り）" : "（見送り）") : " (" + (r.reactionWord().equals("like") ? "liked" : "passed") + ")").append(r.card() == null ? "" : (ja ? " · カード " : " · card ") + HomeCard.state(r.card())).append('\n').toString();
     }
 
     static String today() { return LocalDate.now().toString(); }
