@@ -166,6 +166,9 @@ whole account is in [SECURITY.md](SECURITY.md#what-leaves-your-machine).
 
 ## Getting started
 
+**Have it already?** Update once: run the install command from [researchzosho.org](https://researchzosho.org/#install) again,
+or `researchzosho update now`. From then on it updates itself.
+
 Research runs need a model server that speaks the OpenAI chat API. That can be a local one
 (llama.cpp, Ollama, LM Studio) or a hosted API with a key (OpenAI, DeepSeek, Gemini, OpenRouter and
 others). You also need Java 21 or newer, unless you take a build that carries its own runtime. The
@@ -222,7 +225,7 @@ the ones you are most likely to change:
 | `RESEARCHZOSHO_FIRECRAWL_KEY` | a page a plain fetch cannot read (built by scripts, a bot wall, a 403) is read through Firecrawl's browser (firecrawl.dev); paid per page after the free credits, at most twenty pages a run |
 | `RESEARCHZOSHO_BRAVE_KEY` / `RESEARCHZOSHO_SEARXNG` | the web search backend: a Brave Search API key (used before SearXNG), a SearXNG address (default `http://localhost:8888`; `researchzosho search start` runs one with Docker); with neither, the built-in fallback, Wikipedia plus Crossref and OpenAlex (`RESEARCHZOSHO_FALLBACK_SEARCH=off` turns it off) |
 | `RESEARCHZOSHO_API_KEY` | the key for a hosted API; it is sent only to that server |
-| `RESEARCHZOSHO_UPDATE` | `check` (default): say when a newer release exists; `auto`: the service installs it after the housekeeping and restarts at once; `off`: no check at all |
+| `RESEARCHZOSHO_UPDATE` | `auto` (default): a new release is installed by itself beside the one that runs, within a day, and runs from the next start (a service restarts onto it; a version that does not start or answer is gone back from); `check`: say when a newer release exists; `off`: no check at all. `researchzosho update auto off` sets `check`. An account service, its nodes and libraries: `check` |
 | `RESEARCHZOSHO_INSTALL_COUNT` | `on` (default): when it is installed, when it updates and once a month, the check for a newer version carries a random id for this install, to count the installs by version, system and country; `off`, or `DO_NOT_TRACK=1` in the environment (seen once, kept for the whole install until it is set `on`): never ([PRIVACY.md](docs/PRIVACY.md)) |
 | `RESEARCHZOSHO_EXPLORER_PER_NIGHT` / `RESEARCHZOSHO_EXPLORER_TYPES` | how many open questions the housekeeping researches a night (default 2), and of which types (default report, asked, person) |
 | `RESEARCHZOSHO_PODCASTINDEX_KEY` / `RESEARCHZOSHO_PODCASTINDEX_SECRET` | the Podcast Index key and secret (api.podcastindex.org/signup, free): the open podcast directory and search by person. Apple's directory answers without them. `researchzosho podcast index download` keeps the directory's weekly file on the machine (1.8 GB) for searching and browsing shows by word, category and language without the API; `RESEARCHZOSHO_PODCASTINDEX_LOCAL=on` has the housekeeping refresh it. |

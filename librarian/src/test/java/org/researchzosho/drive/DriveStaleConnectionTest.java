@@ -106,10 +106,16 @@ class DriveStaleConnectionTest {
             long before = Stopping.STALE_RETRIES.get();
             ObjectNode first = d.chat(hello(), null, 16, "auto");
             assertEquals("answer 1", first.path("content").asText(), first.toString());
-            ObjectNode second = d.chat(hello(), null, 16, "auto");
-            assertEquals("answer 2", second.path("content").asText(), "answered on a new connection: " + second);
+            // the client gives a connection back to its pool on a thread of its own, so now and then the next request does not find it there and
+            // opens one more, which the server answers (a whole run was red over it, 2026-12-16): asked again until one goes out on a used connection
+            int asked = 1;
+            while (srv.dropped.get() == 0 && asked < 20) {
+                ObjectNode next = d.chat(hello(), null, 16, "auto");
+                asked++;
+                assertEquals("answer " + asked, next.path("content").asText(), "each is answered, the dropped one on a new connection: " + next);
+            }
             assertEquals(1, srv.dropped.get(), "the server dropped one request");
-            assertEquals(2, srv.connections.get(), "the retry opened a second connection");
+            assertTrue(srv.connections.get() >= 2, "the retry opened another connection");
             assertEquals(before + 1, Stopping.STALE_RETRIES.get(), "one request was sent again");
         }
     }

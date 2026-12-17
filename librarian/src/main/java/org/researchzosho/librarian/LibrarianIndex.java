@@ -709,15 +709,17 @@ public final class LibrarianIndex {
             try (DirectoryReader r = DirectoryReader.open(dir)) {
                 IndexSearcher searcher = new OneLibrary(r);
                 StoredFields stored = searcher.storedFields();
-                Query plain = new QueryParser(F_TEXT, analyzer).parse(QueryParser.escape(query));
-                Query question = new QueryParser(F_QTEXT, analyzer).parse(QueryParser.escape(query)), sections = new QueryParser(F_STEXT, analyzer).parse(QueryParser.escape(query));
-                sb.append("query: ").append(query).append("\nparsed: ").append(plain).append("\nstrict: ").append(atLeastHalf(plain)).append('\n');
+                sb.append("query: ").append(query);
+                // a text whose query Lucene does not take whole is asked by its most telling words, as the search asks it (QueryBudget)
+                String words = query;
+                if (!QueryBudget.fits(searcher, QueryBudget.built(u -> explainArm(query, true), null))) {
+                    words = QueryBudget.text(QueryBudget.fitting(searcher, units(query), query, t -> heldCount(r, t), u -> explainArm(QueryBudget.text(u), true)));
+                    sb.append("\ntoo long for one query; asked by its most telling words: ").append(words);
+                }
+                Query plain = new QueryParser(F_TEXT, analyzer).parse(QueryParser.escape(words));
+                sb.append("\nparsed: ").append(plain).append("\nstrict: ").append(atLeastHalf(plain)).append('\n');
                 for (String arm : new String[]{"sparse", "sparse-strict"}) {
-                    boolean st = arm.equals("sparse-strict");
-                    Query q = new BooleanQuery.Builder()   // as the search asks: a report in this form by its question and sections, any other entry by its text
-                            .add(new BooleanQuery.Builder().add(st ? atLeastHalf(plain) : plain, BooleanClause.Occur.MUST).add(new TermQuery(new Term(F_FORM, REPORT_FORM)), BooleanClause.Occur.MUST_NOT).build(), BooleanClause.Occur.SHOULD)
-                            .add(st ? atLeastHalf(question) : question, BooleanClause.Occur.SHOULD).add(st ? atLeastHalf(sections) : sections, BooleanClause.Occur.SHOULD)
-                            .setMinimumNumberShouldMatch(1).build();
+                    Query q = explainArm(words, arm.equals("sparse-strict"));
                     ScoreDoc[] hits = searcher.search(q, k).scoreDocs;
                     sb.append(arm).append(" (").append(hits.length).append("):\n");
                     for (ScoreDoc sd : hits) {
@@ -750,6 +752,16 @@ public final class LibrarianIndex {
             }
         }
         return sb.toString();
+    }
+
+    /** One arm of {@link #explain}, as the search asked before 0.8.5: a report in this form by its question and sections, any other entry by its text. */
+    private Query explainArm(String words, boolean strict) throws ParseException {
+        Query plain = new QueryParser(F_TEXT, analyzer).parse(QueryParser.escape(words));
+        Query question = new QueryParser(F_QTEXT, analyzer).parse(QueryParser.escape(words)), sections = new QueryParser(F_STEXT, analyzer).parse(QueryParser.escape(words));
+        return new BooleanQuery.Builder()
+                .add(new BooleanQuery.Builder().add(strict ? atLeastHalf(plain) : plain, BooleanClause.Occur.MUST).add(new TermQuery(new Term(F_FORM, REPORT_FORM)), BooleanClause.Occur.MUST_NOT).build(), BooleanClause.Occur.SHOULD)
+                .add(strict ? atLeastHalf(question) : question, BooleanClause.Occur.SHOULD).add(strict ? atLeastHalf(sections) : sections, BooleanClause.Occur.SHOULD)
+                .setMinimumNumberShouldMatch(1).build();
     }
 
     /**
@@ -2702,15 +2714,6 @@ public final class LibrarianIndex {
             try (Reading reading = reading(dir)) {
                 DirectoryReader r = reading.reader();
                 IndexSearcher searcher = new OneLibrary(r);
-                Query asked = new QueryParser(F_TEXT, analyzer).parse(QueryParser.escape(query));   // every word, a phrase's too: what the desk's floor weighs
-                // a report by its question and its sections (0.8.5): those words are searched in their own fields, and a report in this form is
-                // not searched by the whole text it keeps for an older version; a report in an older form is, as before. A quoted phrase must be
-                // held as a phrase, and words that stand near each other rank above the same words apart (0.8.5)
-                Asked typed = Asked.of(query);
-                Query text = fieldQuery(F_TEXT, typed, strict, r, false), question = fieldQuery(F_QTEXT, typed, strict, r, false), sections = fieldQuery(F_STEXT, typed, strict, r, false);
-                if (text == null) return List.of();
-                Query text2 = fieldQuery(F_TEXT2, typed, strict, r), question2 = fieldQuery(F_QTEXT2, typed, strict, r), sections2 = fieldQuery(F_STEXT2, typed, strict, r),
-                        title2 = fieldQuery(F_TITLE2, typed, strict, r);
                 Set<String> kindsIn = withReportEntries(kinds);
                 Query filter = null;
                 {
@@ -2738,38 +2741,12 @@ public final class LibrarianIndex {
                     }
                     if (clauses > 0) filter = fb.build();
                 }
-                Query asBefore = new BooleanQuery.Builder()
-                        .add(new BooleanQuery.Builder().add(text, BooleanClause.Occur.MUST).add(new TermQuery(new Term(F_FORM, REPORT_FORM)), BooleanClause.Occur.MUST_NOT).build(), BooleanClause.Occur.SHOULD)
-                        .add(question, BooleanClause.Occur.SHOULD)
-                        .add(sections, BooleanClause.Occur.SHOULD)
-                        .setMinimumNumberShouldMatch(1).build();
-                // the English fields (0.8.5): the same three, and an entry's title on its own, each scored by its own field and the scores added
-                var englishB = new BooleanQuery.Builder()
-                        .add(new BooleanQuery.Builder().add(text2, BooleanClause.Occur.MUST).add(new TermQuery(new Term(F_FORM, REPORT_FORM)), BooleanClause.Occur.MUST_NOT).build(), BooleanClause.Occur.SHOULD)
-                        .add(question2, BooleanClause.Occur.SHOULD)
-                        .add(sections2, BooleanClause.Occur.SHOULD);
-                if (title2 != null) englishB.add(title2, BooleanClause.Occur.SHOULD);
-                for (String lang : languagesIn(r)) {   // and each language's fields the library holds (0.8.5): an entry is in the English ones or in its language's, never both
-                    Query t = fieldQuery(wordField("text", lang), typed, strict, r), q = fieldQuery(wordField("qtext", lang), typed, strict, r),
-                            sx = fieldQuery(wordField("stext", lang), typed, strict, r), ti = fieldQuery(wordField("title", lang), typed, strict, r);
-                    if (t != null) englishB.add(new BooleanQuery.Builder().add(t, BooleanClause.Occur.MUST).add(new TermQuery(new Term(F_FORM, REPORT_FORM)), BooleanClause.Occur.MUST_NOT).build(), BooleanClause.Occur.SHOULD);
-                    if (q != null) englishB.add(q, BooleanClause.Occur.SHOULD);
-                    if (sx != null) englishB.add(sx, BooleanClause.Occur.SHOULD);
-                    if (ti != null) englishB.add(ti, BooleanClause.Occur.SHOULD);
-                }
-                Query english = englishB.setMinimumNumberShouldMatch(1).build();
-                Query words = wordsNow();
-                // an entry brought to the English fields or its language's by them; one not yet brought over as before (asked only while there is one)
-                boolean olderEntries = r.getDocCount(F_TEXT) > wordsNowCount(r);
-                Query sparseQuery = !olderEntries ? english : new BooleanQuery.Builder()
-                        .add(new BooleanQuery.Builder().add(english, BooleanClause.Occur.MUST).add(words, BooleanClause.Occur.FILTER).build(), BooleanClause.Occur.SHOULD)
-                        .add(new BooleanQuery.Builder().add(asBefore, BooleanClause.Occur.MUST).add(words, BooleanClause.Occur.MUST_NOT).build(), BooleanClause.Occur.SHOULD)
-                        .setMinimumNumberShouldMatch(1).build();
-                if (filter != null) {
-                    sparseQuery = new BooleanQuery.Builder()
-                            .add(sparseQuery, BooleanClause.Occur.MUST)
-                            .add(filter, BooleanClause.Occur.FILTER).build();
-                }
+                // the words searched (QueryBudget); the search by meaning reads the whole text
+                ByWords by = byWords(query, strict, searcher, r, filter);
+                String words = by.words();
+                Query sparseQuery = by.query();
+                if (sparseQuery == null) return List.of();
+                Query asked = new QueryParser(F_TEXT, analyzer).parse(QueryParser.escape(words));   // every word, a phrase's too: what the desk's floor weighs
                 StoredFields stored = searcher.storedFields();
                 // each arm ranks a report once, by its best entry: a report's sections do not take the places of other entries (a saved page's
                 // parts still do, as before); the fused score of a report adds its best entry of each arm, and its hit shows the best of them
@@ -2826,7 +2803,7 @@ public final class LibrarianIndex {
                 // chunk as its snippet — the desk shows the passage that matched, not the head.
                 // A report's entries are one hit already: its id, its title, the section that matched best and that section's passage.
                 Map<String, Hit> byId = new LinkedHashMap<>();
-                List<String> terms = Passages.terms(query);
+                List<String> terms = Passages.terms(words);
                 for (Fused f : ranked) {
                     Document d = stored.document(f.best, RANKED);
                     String kind = d.get(F_KIND);
@@ -2847,12 +2824,97 @@ public final class LibrarianIndex {
                     if (byId.size() >= pool) break;
                 }
                 List<Hit> pooled = new ArrayList<>(byId.values());
-                List<Hit> reranked = asWrittenFirst(searcher, r, query, rerank(query, pooled));
+                List<Hit> reranked = asWrittenFirst(searcher, r, words, rerank(query, pooled));
                 return reranked.size() > want ? new ArrayList<>(reranked.subList(0, want)) : reranked;
             } catch (ParseException e) {
                 return List.of(); // an unparseable (escaped!) query matches nothing, loudly nothing
             }
         }
+    }
+
+    /** The words a search asks by, and its query by words of them; a null query when the text holds no word. */
+    private record ByWords(String words, Query query) { }
+
+    /**
+     * The words a search of {@code query} asks by (QueryBudget): the text as it was given, when its query fits in one query of Lucene's;
+     * else as many of its most telling words as fit, without the ranking of words that stand near each other, which a few words picked
+     * out of a long text do not do.
+     */
+    private ByWords byWords(String query, boolean strict, IndexSearcher searcher, IndexReader r, Query filter) throws IOException, ParseException {
+        Query asGiven = QueryBudget.built(u -> sparse(query, true, strict, r, filter), null);
+        List<String> units = units(query);
+        if (units.isEmpty() || QueryBudget.fits(searcher, asGiven)) return new ByWords(query, asGiven);   // no word at all: no query, as before
+        List<String> telling = QueryBudget.fitting(searcher, units, query, t -> heldCount(r, t), u -> sparse(QueryBudget.text(u), false, strict, r, filter));
+        String words = QueryBudget.text(telling);
+        return new ByWords(words, telling.isEmpty() ? null : sparse(words, false, strict, r, filter));
+    }
+
+    /** A test's look at a search by words of {@code query}: the clauses of its query as given, those of the query it asks, and the words it asks by. */
+    record Budgeted(int asGiven, int asked, String words) { }
+
+    Budgeted budgeted(String query, boolean strict) throws IOException, ParseException {
+        try (Directory dir = openDir(store.luceneDir()); Reading reading = reading(dir)) {
+            DirectoryReader r = reading.reader();
+            IndexSearcher searcher = new OneLibrary(r);
+            ByWords by = byWords(query, strict, searcher, r, null);
+            return new Budgeted(QueryBudget.clauses(searcher, QueryBudget.built(u -> sparse(query, true, strict, r, null), null)), QueryBudget.clauses(searcher, by.query()), by.words());
+        }
+    }
+
+    /**
+     * The search's query by words of {@code words}, kept to {@code filter} when there is one; null when the words hold no word at all. A
+     * report by its question and its sections (0.8.5): those words are searched in their own fields, and a report in this form is not
+     * searched by the whole text it keeps for an older version; a report in an older form is, as before. A quoted phrase must be held as
+     * a phrase, and with {@code nearRanked} words that stand near each other rank above the same words apart (0.8.5).
+     */
+    private Query sparse(String words, boolean nearRanked, boolean strict, IndexReader r, Query filter) throws IOException, ParseException {
+        Asked typed = Asked.of(words);
+        Query text = fieldQuery(F_TEXT, typed, strict, r, false), question = fieldQuery(F_QTEXT, typed, strict, r, false), sections = fieldQuery(F_STEXT, typed, strict, r, false);
+        if (text == null) return null;
+        Query text2 = fieldQuery(F_TEXT2, typed, strict, r, nearRanked), question2 = fieldQuery(F_QTEXT2, typed, strict, r, nearRanked), sections2 = fieldQuery(F_STEXT2, typed, strict, r, nearRanked),
+                title2 = fieldQuery(F_TITLE2, typed, strict, r, nearRanked);
+        Query asBefore = new BooleanQuery.Builder()
+                .add(new BooleanQuery.Builder().add(text, BooleanClause.Occur.MUST).add(new TermQuery(new Term(F_FORM, REPORT_FORM)), BooleanClause.Occur.MUST_NOT).build(), BooleanClause.Occur.SHOULD)
+                .add(question, BooleanClause.Occur.SHOULD)
+                .add(sections, BooleanClause.Occur.SHOULD)
+                .setMinimumNumberShouldMatch(1).build();
+        // the English fields (0.8.5): the same three, and an entry's title on its own, each scored by its own field and the scores added
+        var englishB = new BooleanQuery.Builder()
+                .add(new BooleanQuery.Builder().add(text2, BooleanClause.Occur.MUST).add(new TermQuery(new Term(F_FORM, REPORT_FORM)), BooleanClause.Occur.MUST_NOT).build(), BooleanClause.Occur.SHOULD)
+                .add(question2, BooleanClause.Occur.SHOULD)
+                .add(sections2, BooleanClause.Occur.SHOULD);
+        if (title2 != null) englishB.add(title2, BooleanClause.Occur.SHOULD);
+        for (String lang : languagesIn(r)) {   // and each language's fields the library holds (0.8.5): an entry is in the English ones or in its language's, never both
+            Query t = fieldQuery(wordField("text", lang), typed, strict, r, nearRanked), q = fieldQuery(wordField("qtext", lang), typed, strict, r, nearRanked),
+                    sx = fieldQuery(wordField("stext", lang), typed, strict, r, nearRanked), ti = fieldQuery(wordField("title", lang), typed, strict, r, nearRanked);
+            if (t != null) englishB.add(new BooleanQuery.Builder().add(t, BooleanClause.Occur.MUST).add(new TermQuery(new Term(F_FORM, REPORT_FORM)), BooleanClause.Occur.MUST_NOT).build(), BooleanClause.Occur.SHOULD);
+            if (q != null) englishB.add(q, BooleanClause.Occur.SHOULD);
+            if (sx != null) englishB.add(sx, BooleanClause.Occur.SHOULD);
+            if (ti != null) englishB.add(ti, BooleanClause.Occur.SHOULD);
+        }
+        Query english = englishB.setMinimumNumberShouldMatch(1).build();
+        Query brought = wordsNow();
+        // an entry brought to the English fields or its language's by them; one not yet brought over as before (asked only while there is one)
+        boolean olderEntries = r.getDocCount(F_TEXT) > wordsNowCount(r);
+        Query sparseQuery = !olderEntries ? english : new BooleanQuery.Builder()
+                .add(new BooleanQuery.Builder().add(english, BooleanClause.Occur.MUST).add(brought, BooleanClause.Occur.FILTER).build(), BooleanClause.Occur.SHOULD)
+                .add(new BooleanQuery.Builder().add(asBefore, BooleanClause.Occur.MUST).add(brought, BooleanClause.Occur.MUST_NOT).build(), BooleanClause.Occur.SHOULD)
+                .setMinimumNumberShouldMatch(1).build();
+        if (filter != null) {
+            sparseQuery = new BooleanQuery.Builder()
+                    .add(sparseQuery, BooleanClause.Occur.MUST)
+                    .add(filter, BooleanClause.Occur.FILTER).build();
+        }
+        return sparseQuery;
+    }
+
+    /** How many entries hold a word, cut as the index cuts it: as written, else in its forms in the English fields or a language's; 0 when none does. */
+    private static int heldCount(IndexReader r, String w) throws IOException {
+        int n = r.docFreq(new Term(F_TEXT, w));
+        if (n > 0) return n;
+        for (String form : forms(w)) n = Math.max(n, r.docFreq(new Term(F_TEXT2, form)));
+        for (String lang : languagesIn(r)) for (String form : forms(lang, w)) n = Math.max(n, r.docFreq(new Term(wordField("text", lang), form)));
+        return n;
     }
 
     /**
@@ -3049,7 +3111,7 @@ public final class LibrarianIndex {
     static volatile int COMMON_FROM = 1000;
 
     /** Hiragana: in Japanese the particles (の, は, を…) and the endings of words, which the index pairs with the characters beside them. */
-    private static final Pattern HIRAGANA = Pattern.compile("[\\u3040-\\u309f]");   // not a setting: only a test changes it (and puts it back), to take a small index as a large one
+    static final Pattern HIRAGANA = Pattern.compile("[\\u3040-\\u309f]");   // not a setting: only a test changes it (and puts it back), to take a small index as a large one
 
     /**
      * How an entry matched a search's words (0.8.5): {@code how} is {@code words} or {@code meaning}; {@code in} is {@code question} (a
@@ -3113,10 +3175,7 @@ public final class LibrarianIndex {
                 StoredFields stored = searcher.storedFields();
                 if (!terms.isEmpty()) {
                     // what must be held: each quoted phrase as a phrase (a unit written "…"), and each other word
-                    Asked typed = Asked.of(words);
-                    List<String> all = new ArrayList<>(), telling = new ArrayList<>();
-                    for (String ph : typed.phrases()) { List<String> pt = Passages.terms(ph); if (pt.size() > 1) all.add("\"" + ph + "\""); else for (String t : pt) if (!all.contains(t)) all.add(t); }
-                    for (String t : Passages.terms(typed.loose())) if (!all.contains(t)) all.add(t);
+                    List<String> all = units(words), telling = new ArrayList<>();
                     Set<String> particles = koreanParticlePairs(words);
                     int n = Math.max(1, r.getDocCount(F_TEXT));   // the entries that have words of their own: a report's sections are counted as their report
                     for (String t : all) {
@@ -3127,10 +3186,13 @@ public final class LibrarianIndex {
                     }
                     if (telling.isEmpty()) telling = all;
                     if (telling.isEmpty()) return out;
-                    // three looks for all of them at once: a report's question; one section of a report, with its question beside it (the best
-                    // section by the words' weight first); any other entry's text, a report in an older form among them
                     List<BytesRef> idTerms = new ArrayList<>(); for (String id : ids) idTerms.add(new BytesRef(id));
                     Query mine = new TermInSetQuery(F_ID, idTerms), theirs = new TermInSetQuery(F_PARENT, idTerms);
+                    // as many of them as one query of Lucene's takes, the most telling first (QueryBudget): the largest look below is one section
+                    // that holds every one of them, all of them within one passage
+                    telling = QueryBudget.fitting(searcher, telling, words, t -> heldCount(r, t), u -> inOneSection(theirs, u, u));
+                    // three looks for all of them at once: a report's question; one section of a report, with its question beside it (the best
+                    // section by the words' weight first); any other entry's text, a report in an older form among them
                     for (ScoreDoc sd : searcher.search(every(mine, F_QTEXT, telling), ids.size()).scoreDocs)
                         put(out, stored.document(sd.doc).get(F_ID), new Match("words", "question"));
                     // one section of a report with its question beside it, the words its question does not hold within one passage of it: the
@@ -3147,10 +3209,7 @@ public final class LibrarianIndex {
                     }
                     for (var group : byLeft.entrySet()) {
                         List<String> left = group.getKey();
-                        var inOneB = new BooleanQuery.Builder().add(every(new TermInSetQuery(F_PARENT, group.getValue()), F_STEXT, telling), BooleanClause.Occur.MUST)
-                                .add(new TermQuery(new Term(F_KIND, K_SECTION)), BooleanClause.Occur.FILTER);
-                        if (left.size() > 1) inOneB.add(within(F_STEXT, left, WINDOW), BooleanClause.Occur.FILTER);
-                        Query inOne = inOneB.build();
+                        Query inOne = inOneSection(new TermInSetQuery(F_PARENT, group.getValue()), telling, left);
                         int sections = searcher.count(inOne);
                         if (sections > 0) for (ScoreDoc sd : searcher.search(inOne, sections).scoreDocs) {
                             Document sec = stored.document(sd.doc);
@@ -3289,7 +3348,9 @@ public final class LibrarianIndex {
                     // beside other words some entry holds, the nearest word is used only when an entry holds it together with them, as a search
                     // engine checks a corrected search against its index before it offers it: "raising", held by no entry, had been searched as
                     // "rising" in a search about rents, and brought entries about bread
-                    if (searcher.count(together(near, heldWords, half ? (heldWords.size() + 1) / 2 : heldWords.size())) == 0) continue;
+                    // of a long text, its most telling held words, as many as one query of Lucene's takes beside the nearest word (QueryBudget)
+                    List<String> beside = QueryBudget.fitting(searcher, heldWords, query, t -> heldCount(r, t), u -> together(near, u, half ? (u.size() + 1) / 2 : u.size()));
+                    if (searcher.count(together(near, beside, half ? (beside.size() + 1) / 2 : beside.size())) == 0) continue;
                     out.append(query, at, where.get(i)[0]).append(near);
                     at = where.get(i)[1];
                     instead.add(new String[]{query.substring(where.get(i)[0], where.get(i)[1]), near});
@@ -3500,6 +3561,14 @@ public final class LibrarianIndex {
         return new BooleanQuery.Builder().add(scope, BooleanClause.Occur.FILTER).add(any.setMinimumNumberShouldMatch(need).build(), BooleanClause.Occur.MUST).build();
     }
 
+    /** A section of a report among {@code parents} that holds every one of {@code telling}, and the words of {@code left} within one passage of each other. */
+    private Query inOneSection(Query parents, List<String> telling, List<String> left) {
+        var b = new BooleanQuery.Builder().add(every(parents, F_STEXT, telling), BooleanClause.Occur.MUST)
+                .add(new TermQuery(new Term(F_KIND, K_SECTION)), BooleanClause.Occur.FILTER);
+        if (left.size() > 1) b.add(within(F_STEXT, left, WINDOW), BooleanClause.Occur.FILTER);
+        return b.build();
+    }
+
     /** One word in any of its forms, or one phrase as a phrase, in {@code field}. */
     private Query unit(String field, String t) {
         var any = new BooleanQuery.Builder();   // in the field every version reads, or (0.8.5) in the one beside it cut the English way, or its language's
@@ -3519,6 +3588,15 @@ public final class LibrarianIndex {
 
     /** The words of a phrase unit ("…"), cut as the index cuts them; a word unit is its own word. */
     static List<String> wordsOf(String t) { return t.startsWith("\"") ? Passages.terms(t.substring(1, t.length() - 1)) : List.of(t); }
+
+    /** What a text asks to be held, in its order: each quoted phrase of two words or more as a phrase (a unit written "…"), and each other word, cut as the index cuts it. */
+    static List<String> units(String words) {
+        Asked typed = Asked.of(words);
+        List<String> all = new ArrayList<>();
+        for (String ph : typed.phrases()) { List<String> pt = Passages.terms(ph); if (pt.size() > 1) all.add("\"" + ph + "\""); else for (String t : pt) if (!all.contains(t)) all.add(t); }
+        for (String t : Passages.terms(typed.loose())) if (!all.contains(t)) all.add(t);
+        return all;
+    }
 
     /**
      * The last pair of each Korean word of three syllables or more whose last syllable is a particle (은 는 이 가 을 를 에 의 로 와 과 도 만):

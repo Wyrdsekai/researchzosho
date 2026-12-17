@@ -49,6 +49,20 @@ class InstalledLauncherTest {
         return m.group(1);
     }
 
+    /** Windows: no program is taken from the folder the launcher is started from; said before the launcher looks for Java, and passed on to it. */
+    @Test
+    void theWindowsLaunchersTakeNoProgramFromTheFolderTheyAreStartedFrom() throws Exception {
+        int seen = 0;
+        for (Path script : scripts()) {
+            if (!script.getFileName().toString().endsWith(".bat")) continue;
+            String bat = Files.readString(script, StandardCharsets.UTF_8);
+            int set = bat.indexOf("set NoDefaultCurrentDirectoryInExePath=1"), looks = bat.indexOf("java.exe");
+            assertTrue(set > bat.indexOf("setlocal") && set < looks, script + ": set at " + set + ", Java looked for at " + looks);
+            seen++;
+        }
+        assertEquals(2, seen);
+    }
+
     @Test
     @DisabledOnOs(OS.WINDOWS)
     void theShellLaunchersHandJavaTheServicesOptions(@TempDir Path tmp) throws Exception {

@@ -123,7 +123,7 @@ class GeminiCheckTest {
             assertFalse(cli("models", "list").out().contains("gemini-flash-latest"), "removed");
             // the drive by the word models add takes
             Ran drive = cli("settings", "set", "drive", "gemini");
-            assertEquals("drive is set. (https://generativelanguage.googleapis.com/v1beta/openai)\n", drive.out(), drive.err());
+            assertEquals("drive is set. (https://generativelanguage.googleapis.com/v1beta/openai) This holds for the whole service: every process of it goes by it within seconds.\n", drive.out(), drive.err());   // the whole service's, kept in its store (0.8.11)
             assertEquals("drive is an address and must start with http:// or https://, for example " + Settings.named("drive").example() + ".\n", cli("settings", "set", "drive", "not-a-host-word").err(), "any other word, as before");
             assertEquals(0, cli("settings", "unset", "drive").code());
             assertFalse(Files.exists(none), "no library is made by any of it");

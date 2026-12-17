@@ -248,9 +248,25 @@ class TakeoverTest {
 
     JsonNode done(Lib l, String id, long ms) {
         JsonNode[] last = {null};
-        until("the translation " + id + " ends", ms, () -> { last[0] = job(l, id); String st = last[0].path("state").asText(); return st.equals("done") || st.equals("failed") || st.equals("stopped"); });
+        try { until("the translation " + id + " ends", ms, () -> { last[0] = job(l, id); String st = last[0].path("state").asText(); return st.equals("done") || st.equals("failed") || st.equals("stopped"); }); }
+        catch (AssertionError never) { throw new AssertionError(never.getMessage() + "\n" + stuck(l, id, last[0])); }
         assertEquals("done", last[0].path("state").asText(), last[0].toString());
         return last[0];
+    }
+
+    /**
+     * What there is to read of a translation that never ended (a whole run of 2026-12-16 was red over one and had kept nothing to say why):
+     * the job as the service answers it last, its record wherever the library's folder holds one, and the end of each machine's log.
+     */
+    String stuck(Lib l, String id, JsonNode last) {
+        StringBuilder b = new StringBuilder("answered last: ").append(last);
+        try (Stream<Path> files = Files.walk(LibraryPlaces.library(store.library(l.lib().id())).resolve("catalog").resolve("jobs"))) {
+            for (Path p : files.filter(p -> p.getFileName().toString().startsWith(id)).sorted().toList()) if (Files.isRegularFile(p)) b.append('\n').append(p).append(" (").append(Files.getLastModifiedTime(p)).append("): ").append(Files.readString(p));
+        } catch (IOException | RuntimeException e) { b.append("\nthe library's jobs could not be read: ").append(e); }
+        try (Stream<Path> logs = Files.list(tmp)) {
+            for (Path p : logs.filter(p -> p.toString().endsWith(".log")).sorted().toList()) { List<String> lines = Files.readAllLines(p); b.append('\n').append(p.getFileName()).append(":\n").append(String.join("\n", lines.subList(Math.max(0, lines.size() - 30), lines.size()))); }
+        } catch (IOException | RuntimeException e) { b.append("\nthe machines' logs could not be read: ").append(e); }
+        return b.toString();
     }
 
     /** The translated document the library wrote: the file of its folder that holds the stand-in's translation of the heading. */

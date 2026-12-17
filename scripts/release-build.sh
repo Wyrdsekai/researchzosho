@@ -15,6 +15,10 @@ for f in npm/package.json server.json plugins/researchzosho/.claude-plugin/plugi
     V=$(python3 -c "import json,sys; print(json.load(open('$f'))['version'])")
     [[ "${V%%-*}" == "$VER" ]] || { echo "$f says $V, build.gradle.kts says $VER — bump them together" >&2; exit 1; }   # an npm-only suffix (0.1.6-1) is allowed
 done
+# the project's key for its signed message (0.8.11): a release that carries the placeholder refuses every message the project sends
+KEY=$(sed -n 's/^ *static final String PUBLIC_KEY = "\(.*\)";.*/\1/p' librarian/src/main/java/org/researchzosho/librarian/ProjectNotice.java)
+python3 -c "import base64,sys; k=base64.b64decode(sys.argv[1], validate=True); sys.exit(0 if len(k) == 44 and k[:12] == bytes.fromhex('302a300506032b6570032100') else 1)" "$KEY" 2>/dev/null \
+    || { echo "ProjectNotice.PUBLIC_KEY is not the project's key (it says \"$KEY\"): make the key pair once with scripts/site/write-notice key <a file outside this tree>" >&2; exit 1; }
 grep -q "researchzosho:$VER\b" docker-compose.yml || { echo "docker-compose.yml does not name researchzosho:$VER" >&2; exit 1; }
 grep -q "\"identifier\": \"ghcr.io/wyrdsekai/researchzosho:$VER\"" server.json || { echo "server.json's image is not :$VER" >&2; exit 1; }
 # the site's answer to every install's daily check, {"latest":"<version>"}: written from this version, and refused when the

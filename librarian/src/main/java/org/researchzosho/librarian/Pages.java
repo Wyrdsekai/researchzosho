@@ -127,6 +127,7 @@ final class Pages {
         PATH.set(path);
         STORE.set(store);
         HERE.set(OwnPage.here(x)[0]);
+        OWN_COMPUTER.set(ownComputer(x));
         String rest = withoutLang(x.getRequestURI().getRawQuery());
         HREF.set(path + (rest.isEmpty() ? "" : "?" + rest));
         // the language of this request: the switch, the cookie it set, the person's own, the browser's, the library's, English
@@ -143,8 +144,10 @@ final class Pages {
                 case "/connect" -> { if ("POST".equals(method)) redirect(x, connect(store, p, patron, q, form, true)); else send(x, 200, connect(store, p, patron, q, form, false)); }
                 case COUNT_READ -> {   // the band's button: only the person who keeps the library reads it for the install (0.8.8)
                     if (!"POST".equals(method) || !"read".equals(form.get("op"))) { redirect(x, "/"); return; }
-                    if (patron == null || !patron.person()) throw ProtocolError.forbidden(t("Only the person who keeps this library can say they have read this."));
-                    InstallCount.bandRead();
+                    if (!keeperHere(patron)) throw ProtocolError.forbidden(t("Only the person who keeps this library can say they have read this."));
+                    if ("update".equals(form.get("what"))) Updater.told("pages");   // the band that says it now updates itself (2026-12-16)
+                    else if ("line".equals(form.get("what"))) PersonNotice.markRead(form.get("key"), "pages");   // the person's line: a message from the project, or a newer version (0.8.11)
+                    else InstallCount.bandRead();
                     redirect(x, ownPath(form.get("back")));
                 }
                 case "/updates" -> { if ("POST".equals(method) && "seen".equals(form.get("op"))) { Patrons.check(store, patron, Patrons.Level.read); seenNow(store, patron); redirect(x, "/updates"); } else send(x, 200, updatesPage(store, p, patron)); }
@@ -420,7 +423,7 @@ final class Pages {
             }
             send(x, status, page(store, patron, "forbidden".equals(e.code) ? t("Not allowed") : "not_found".equals(e.code) ? t("Not found") : t("Something went wrong"), "<p class=\"err\">" + esc(e.getMessage()) + hint + "</p>"));
         }
-        finally { PATH.remove(); STORE.remove(); HREF.remove(); HERE.remove(); READER.remove(); Chrome.clear(); }
+        finally { PATH.remove(); STORE.remove(); HREF.remove(); HERE.remove(); READER.remove(); OWN_COMPUTER.remove(); Chrome.clear(); }
     }
 
     /** Where the language switch's form posts: the one address that keeps a language for the browser. */
@@ -4902,17 +4905,59 @@ final class Pages {
     /** The address the band's button posts to. */
     static final String COUNT_READ = "/install-count";
 
+    /** Whether the request this thread serves is a browser on the library's own computer ({@link #ownComputer}). */
+    static final ThreadLocal<Boolean> OWN_COMPUTER = ThreadLocal.withInitial(() -> false);
+
     /**
-     * The install count's notice, to the person who keeps the library (0.8.8): at the top of every page they open (the chat and a report
-     * beside it aside) until they press its button, which puts it away. It tells; the id does not wait for it. Never put away by a page being
+     * A browser on the library's own computer: on the main port, never through the door or a proxy, asked by one of the computer's own
+     * names, from the loopback. The same test that makes such a browser the keeper when the sign-in is on.
+     */
+    static boolean ownComputer(HttpExchange x) {
+        return !onDoor(x) && !Proxy.proxied(x) && LocalName.thisComputer(x.getRequestHeaders().getFirst("Host"))
+                && x.getRemoteAddress() != null && x.getRemoteAddress().getAddress() != null && x.getRemoteAddress().getAddress().isLoopbackAddress();
+    }
+
+    /**
+     * The person who keeps the library, as the bands at the top of a page and their button see them (0.8.11): the keeper (signed in, or on
+     * their own computer with the sign-in on), and, with the pages open as shipped (no sign-in), a browser on the library's own computer,
+     * which the pages count as the person already. Until 0.8.11 only the first: on an install as shipped the person reads the pages as
+     * someone in the browser, and the bands of the install count and of the update were never shown to anyone.
+     */
+    static boolean keeperHere(Patrons.Patron patron) {
+        if (patron == null) return false;
+        if (patron.person()) return true;
+        return patron.web() && !patron.door() && !WebAccess.signInRequired() && OWN_COMPUTER.get();
+    }
+
+    /**
+     * The install count's notice, to the person who keeps the library (0.8.8): at the top of every page they open, the chat too since
+     * 0.8.11, until they press its button, which puts it away. It tells; the id does not wait for it. Never put away by a page being
      * made: a writer let in, someone in the browser and a page that reloads itself put nothing away.
      */
     static String installCountBand(Patrons.Patron patron, String path) {
-        if (patron == null || !patron.person() || !InstallCount.bandDue()) return "";
+        if (!keeperHere(patron) || !InstallCount.bandDue()) return "";
         return "<div class=\"notice\" role=\"note\"><p>" + esc(t(InstallCount.NOTICE, InstallCount.OFF_COMMAND, InstallCount.OFF_ENV)) + " "
                 + t("What is kept, and for how long: {0}", "<a href=\"" + InstallCount.PRIVACY + "\">researchzosho.org/privacy.html</a>") + "</p>"
                 + "<form class=\"inline\" method=\"post\" action=\"" + COUNT_READ + "\"><input type=\"hidden\" name=\"op\" value=\"read\">"
                 + "<input type=\"hidden\" name=\"back\" value=\"" + esc(path) + "\">" + nonceField()
+                + "<button class=\"btn\">" + t("I have read this") + "</button></form></div>";
+    }
+
+    /**
+     * The person's one line (0.8.11, {@link PersonNotice}): a message from the project, a newer version this install does not take by
+     * itself, or that it now updates itself (2026-12-16), to the person who keeps the library, at the top of every page until they press its
+     * button, which ends it everywhere. The install count's band, when it is due, comes first. On a phone's width the chat page scrolls to
+     * its box as it opens, past the top: there the band stays at the top of the window until it is put away.
+     */
+    static String lineBand(Patrons.Patron patron, String path) {
+        if (!keeperHere(patron) || InstallCount.bandDue()) return "";
+        PersonNotice.Line l = PersonNotice.due();
+        if (l == null) return "";
+        String what = l.kind().equals(PersonNotice.TOLD) ? "<input type=\"hidden\" name=\"what\" value=\"update\">"   // as before 0.8.11: a page open since then still puts it away
+                : "<input type=\"hidden\" name=\"what\" value=\"line\"><input type=\"hidden\" name=\"key\" value=\"" + esc(l.key()) + "\">";
+        return "<div class=\"notice\" role=\"note\" data-line=\"" + esc(l.kind()) + "\"><p>" + l.html() + "</p>"
+                + "<form class=\"inline\" method=\"post\" action=\"" + COUNT_READ + "\"><input type=\"hidden\" name=\"op\" value=\"read\">"
+                + what + "<input type=\"hidden\" name=\"back\" value=\"" + esc(path) + "\">" + nonceField()
                 + "<button class=\"btn\">" + t("I have read this") + "</button></form></div>";
     }
 
@@ -4934,7 +4979,8 @@ final class Pages {
         String path = PATH.get() == null ? "" : PATH.get();
         Chrome lang = Chrome.now();
         boolean keeper = Hosted.on(store) ? Hosted.keeper(store, patron) : mayWrite(store, patron), fill = mainClass.equals("chat") || mainClass.equals("split");   // the chat, and a report beside it: the window's height, the whole width
-        String band = !fill && !Hosted.on(store) ? installCountBand(patron, path) : "";
+        // on every page, the chat and a report beside it too (0.8.11): the chat opens first, and the band was where nobody looked
+        String band = !Hosted.on(store) ? installCountBand(patron, path) + lineBand(patron, path) : "";
         return "<!doctype html><html lang=\"" + lang.code + "\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
                 + "<title>" + esc((title == null ? name : title + " — " + name) + " · ResearchZosho") + "</title>" + meta + "<link rel=\"icon\" href=\"/favicon.ico\" type=\"image/png\">" + script("look-boot") + "<style>" + CSS + "</style></head><body" + (fill ? " class=\"fill\"" : "") + ">"
                 + "<header class=\"top\"><a class=\"brand\" href=\"/\">ResearchZosho <i>· " + esc(name) + "</i></a><span class=\"ver\">" + esc(Version.number() == null ? "dev" : Version.number()) + "</span>"
@@ -5069,7 +5115,7 @@ final class Pages {
             .badge{display:inline-block;padding:0 .5em;border-radius:.6em;font-size:.8em;background:var(--paper-3)}.badge.accepted{background:var(--accept);color:var(--paper)}.badge.disputed,.badge.failed{background:var(--dispute);color:var(--paper)}.badge.running{background:var(--run);color:var(--paper)}
             pre{white-space:pre-wrap;word-break:break-word;background:var(--paper-2);border:1px solid var(--rule);padding:.8em;font-size:.9em}pre.raw{max-height:70vh;overflow:auto}code{font-family:var(--mono);font-size:.9em}
             .body{margin:1em 0;word-break:break-word}.triple{font-style:italic}
-            .notice{border:1px solid var(--rule-2);border-left:3px solid var(--accent);padding:.7em 1em;margin:1.2em 0;background:var(--paper-2)}.notice p{margin:.3em 0}
+            .notice{border:1px solid var(--rule-2);border-left:3px solid var(--accent);padding:.7em 1em;margin:1.2em 0;background:var(--paper-2)}.notice p{margin:.3em 0}body.fill>main>.notice{flex:none;margin:.6em 1em}@media (max-width:700px){.notice{font-size:.9em;padding:.5em .8em;margin:.6em 0}.notice p{max-height:7.5em;overflow:auto}body.fill>main>.notice{margin:.5em .6em;position:sticky;top:0;z-index:3;box-shadow:0 2px 6px rgba(0,0,0,.18)}body.fill>main>.notice p{max-height:5.6em}}
             details.sec{border-top:1px solid var(--rule)}details.sec:last-of-type{border-bottom:1px solid var(--rule)}
             details.sec>summary{list-style:none;cursor:pointer;padding:.85em 0;display:grid;grid-template-columns:1.1em minmax(0,1fr) auto;gap:.7em;align-items:baseline}details.sec>summary::-webkit-details-marker{display:none}
             details.sec>summary::before{content:"›";color:var(--ink-3);transition:transform .15s}details.sec[open]>summary::before{transform:rotate(90deg)}

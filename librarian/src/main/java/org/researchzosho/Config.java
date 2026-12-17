@@ -24,6 +24,7 @@ import java.util.TreeMap;
  *
  * <p>Lookup order for a key such as {@code RESEARCHZOSHO_DRIVE}, first hit wins:
  * <ol>
+ *   <li>in the processes of an account service, for the service's own settings, the value its store keeps ({@link #choose});</li>
  *   <li>the environment variable — an explicit export always wins;</li>
  *   <li>the same setting under its CodeZaiku spelling in the environment ({@code CODEZAIKU_LIBRARIAN_DRIVE},
  *       then {@code CODEZAIKU_DRIVE}) — ResearchZosho lived inside CodeZaiku until 2026-09-06 and every
@@ -71,6 +72,53 @@ public final class Config {
         if (values != null) values.forEach((k, v) -> { if (k != null && v != null && !v.isBlank()) m.put(normalize(k), v); });
         provided = Map.copyOf(m);
     }
+
+    /**
+     * The settings of a whole account service as its store keeps them (0.8.11): read in each process of the service and each node, and
+     * in a command that reads or writes settings on a machine where accounts are on. They come first, before what another program
+     * provides, the environment and the file, so that every process of one service goes by the same values. A blank value is a setting
+     * the service unset: its default holds, whatever this machine's environment or file says. Empty in every other program.
+     */
+    private static volatile Map<String, String> chosen = Map.of();
+
+    /** The service's settings from its store, by their names as the file writes them; replaces what was there before. */
+    public static void choose(Map<String, String> values) {
+        Map<String, String> m = new TreeMap<>();
+        if (values != null) values.forEach((k, v) -> { if (k != null && v != null) m.put(normalize(k), v.strip()); });
+        chosen = Map.copyOf(m);
+    }
+
+    /** The service's settings as they were last read from its store: a blank value is one it unset. Empty in every other program. */
+    public static Map<String, String> chosen() { return chosen; }
+
+    /**
+     * What this machine's own environment or settings file says for a key, and which of the two: what a process of an account service
+     * brings to the store at its start, and what status names when the store overrules it. Null when neither sets it.
+     */
+    public record Own(String value, boolean environment) { }
+
+    public static Own own(String envKey) {
+        String key = normalize(envKey);
+        for (String c : candidates(key)) { String v = env(c); if (v != null) return new Own(v, true); }
+        String v = fileValue(loaded(), key);
+        return v == null ? null : new Own(v, false);
+    }
+
+    /**
+     * Where a write of some settings goes instead of the settings file: an account service's store, for its own settings, in a command run
+     * on a machine where accounts are on (ServiceChoices). Null everywhere else: every setting is written to the file.
+     */
+    public interface Router {
+        /** Whether a setting (as the file normalises it) is written here. */
+        boolean takes(String key);
+        /** Writes it; a blank value unsets it. */
+        void write(String key, String value) throws IOException;
+    }
+    private static volatile Router router;
+
+    /** Sends the writes of the settings the router takes to it; null sends every write to the file again. */
+    public static void route(Router r) { router = r; }
+
     /** Counts the changes; a load that overlapped one returns what it read to its caller but does not keep it. */
     private static final AtomicLong CHANGES = new AtomicLong();
     /** Loading has a lock of its own, so a read never waits behind a write (writes hold {@code Config.class}). */
@@ -148,16 +196,30 @@ public final class Config {
     private static String raw(String envKey) { return raw(envKey, true); }
 
     private static String raw(String envKey, boolean offers) {
-        Snapshot s = loaded();
-        Map<String, String> file = s.file();
-        Path loadedFrom = s.from();
+        Snapshot s = loaded();   // first, as before: a file that is a folder is said at the first read, whatever answers it
         String key = normalize(envKey);
+        String service = chosen.get(key);
+        if (service != null) return service.isBlank() ? null : service;   // the account service's, from its store: an unset there is the default
         String given = provided.get(key);
         if (given != null) return given;
         for (String c : candidates(key)) {
             String v = env(c);
             if (v != null) return v;
         }
+        String v = fileValue(s, key);
+        if (v != null) return v;
+        if (!offers) return null;
+        for (String c : candidates(key)) {
+            String o = env(c + DEFAULT_SUFFIX);
+            if (o != null) return o;
+        }
+        return null;
+    }
+
+    /** The value the settings file gives a normalized key, the {@code librarian.} spelling first in a file shared with CodeZaiku; null when none. */
+    private static String fileValue(Snapshot s, String key) {
+        Map<String, String> file = s.file();
+        Path loadedFrom = s.from();
         boolean legacyFile = loadedFrom != null && loadedFrom.getParent() != null
                 && loadedFrom.getParent().getFileName() != null
                 && loadedFrom.getParent().getFileName().toString().equals(".codezaiku");
@@ -169,11 +231,6 @@ public final class Config {
             String v = file.get(c);
             if (v != null && !v.isBlank()) return v;
         }
-        if (!offers) return null;
-        for (String c : candidates(key)) {
-            String v = env(c + DEFAULT_SUFFIX);
-            if (v != null) return v;
-        }
         return null;
     }
 
@@ -184,6 +241,7 @@ public final class Config {
         Map<String, String> out = new TreeMap<>();
         for (Map.Entry<String, String> e : loaded().file().entrySet()) if (e.getKey().startsWith(want) && e.getValue() != null && !e.getValue().isBlank()) out.put(e.getKey(), e.getValue());
         for (Map.Entry<String, String> e : provided.entrySet()) if (e.getKey().startsWith(want)) out.put(e.getKey(), e.getValue());   // what another program provides counts as written
+        for (Map.Entry<String, String> e : chosen.entrySet()) if (e.getKey().startsWith(want)) { if (e.getValue().isBlank()) out.remove(e.getKey()); else out.put(e.getKey(), e.getValue()); }   // and the service's, an unset there taking the key away
         return out;
     }
 
@@ -459,6 +517,8 @@ public final class Config {
     public static synchronized void set(String key, String value) throws IOException {
         Predicate<String> w = writable;
         if (w != null && !w.test(normalize(key))) throw new IOException(NOT_WRITABLE);
+        Router r = router;
+        if (r != null && r.takes(normalize(key))) { r.write(normalize(key), value == null ? "" : value); invalidate(); return; }   // the account service's own setting: its store
         Path cfg = userConfigPath();
         Files.createDirectories(cfg.getParent());
         String want = normalize(key);

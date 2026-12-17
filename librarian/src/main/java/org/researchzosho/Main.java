@@ -4,6 +4,7 @@ import java.util.Arrays;
 
 import org.researchzosho.librarian.HttpServers;
 import org.researchzosho.librarian.InstallCount;
+import org.researchzosho.librarian.Updater;
 import org.researchzosho.librarian.HomeMove;
 import org.researchzosho.librarian.LibrarianCli;
 import org.researchzosho.librarian.Logs;
@@ -46,7 +47,8 @@ public final class Main {
         HttpSettings.apply();   // before the first connection: the pool's idle limit is read once, JVM-wide
         int code = run(args);
         // status, run by a person to see how things stand: the day's check for a newer version, after its output, two seconds at most (0.8.8)
-        if (args.length > 0 && args[0].equals("status") && !Arrays.asList(args).contains("--json")) Version.checkAtTheEnd(2_000);
+        // the day's check after the output, two seconds at most: status, and every command typed at a terminal (2026-12-16), then the update's own turn
+        Updater.atTheEnd(args);
         if (Webhooks.Sent.any()) Webhooks.flush(Webhooks.FLUSH_MS);   // a command that changed nothing has nothing to wait for
         return code;
     }
@@ -58,6 +60,7 @@ public final class Main {
         if (verb.equals("home") && args.length > 1 && args[1].equals("move")) return HomeMove.command(args, 1, System.out);   // every other "home" is the home search's
         HomeMove.atStart(verb, System.err);   // an install that lived in CodeZaiku's folder moves to its own, once, before anything reads a setting
         InstallCount.atStart(args);   // what the check for a newer version sends and why, on the terminal itself, once (0.8.8)
+        Updater.atStart(args);   // that it now updates itself, and the one command that turns it off, once (2026-12-16)
         String[] withVerb = new String[args.length + 1];
         withVerb[0] = "librarian";
         System.arraycopy(args, 0, withVerb, 1, args.length);

@@ -371,29 +371,52 @@ minute, so a laptop away from the machine it names searches by words with no wai
 
 ### Updating
 
-`researchzosho status` and the page footer say when a newer release exists. To install it:
+ResearchZosho updates itself. Within a day of a release, the new version is downloaded, checked against the release's
+checksums and installed beside the one that runs; it runs from the next start. A service restarts onto it at once, and a
+job that was running resumes where it was. A new version that does not start, or whose service does not answer after the
+restart, is gone back from by itself: the version before runs on, and that version is not taken again (the release after
+it is). This happens however the program is used: a service with or without its nightly housekeeping, an MCP server an
+assistant starts, a chat, or commands typed at a terminal. The update runs in a program of its own, so nothing you are
+doing waits for it, and what it did is written to `~/.researchzosho/logs/update.log`.
+
+To update only by hand:
+
+```
+researchzosho update auto off   # from now on a new release is said, and installed when you say so
+```
+
+Nothing else turns it off: nights off, research paused, the install count off or `DO_NOT_TRACK` leave it on. By hand:
 
 ```
 researchzosho update            # the installed release, the versions kept, the latest, and the mode
 researchzosho update now        # download, verify against the release's checksums, install beside the running one, restart the service
 researchzosho update back       # the version before runs again, and the service restarts onto it
-researchzosho update auto on    # the service installs a newer release after each housekeeping and restarts at once
+researchzosho update auto on    # back to updating by itself
 ```
 
-The check asks researchzosho.org once a day (by the service, or at the end of `researchzosho status` when the day's check
-has not been made yet) and each time you run `researchzosho update`, and GitHub when the site does not answer and once a week. When the
+The container image, a copy the npm launcher fetched for itself, and a run from the source tree do not replace
+themselves: `researchzosho update` says how each is updated. When a newer version is out that this install does not take by itself (its
+setting is `check`, it cannot replace itself, or that version was held back), the program says so with the one step for
+this install, where you look: at the top of every page, the chat too, and of the phone page, until you press "I have read
+this"; in `researchzosho status`; once at the start of a command you type; and through your assistant, which is asked to
+pass it on, on its first call of a day for three days. A short message from the project, signed with its key, is said the
+same way. Neither is said to anyone but the person who keeps the library. An account service with several people, its nodes and its
+libraries keep `check`: their operator decides when they are updated.
+
+The check asks researchzosho.org once a day (by the service, by the MCP server an assistant starts, or at the end of a
+command typed at a terminal when the day's check has not been made yet) and each time you run `researchzosho update`, and GitHub when the site does not answer and once a week. When the
 program is installed, when it updates and once a month, the check also carries a random id made for the install, which
 counts the installs in use; [PRIVACY.md](PRIVACY.md) says what it sends and why, and `researchzosho settings set
 install_count off` (or `DO_NOT_TRACK=1`) turns the id off for the whole install.
 
-The setting is `RESEARCHZOSHO_UPDATE`: `check` (default), `auto`, or `off` (no check at all). An update never touches
+The setting is `RESEARCHZOSHO_UPDATE`: `auto` (the default), `check`, or `off` (no check at all). An update never touches
 the library or the settings. Each version is installed in a folder of its own, `versions/<version>` in the
 install, and the launchers run the one `current` names (`current.txt` on Windows), so the running program's
 files are left alone. The version before stays as the way back, and two are kept. The service restarts at
 once, and a job that was running resumes where it was when it is back (section 4). On Linux the heavy helpers'
 service restarts with it, every set of it that runs (section 15b), so a helpers machine serves the new release's
 helpers too. After `update back` the
-auto-update leaves the version you went back from, and `update now` installs it again. An install from before
+automatic update leaves the version you went back from, takes the release after it, and `update now` installs it again. An install from before
 0.7.2 moves into this layout at its first update. On Windows a small helper starts the service again once the
 old one has ended, and moves an install from before 0.7.2 then; what it did is written to
 `~/.researchzosho/logs/update.log`.
@@ -462,8 +485,8 @@ is running (ask again later), 3 when this install cannot update itself (a run fr
 and 1 when it failed. With `--json` it prints one JSON document, and the progress goes to the error
 stream. `installed` is the version whose files are in place, and `running` the one answering, which
 differ until a program started before the update is started again. `versions` lists the versions kept, and
-`held` names the one `update back` went back from. Only ResearchZosho's own service updates it without being
-asked, and only with `RESEARCHZOSHO_UPDATE=auto`. While the service restarts after an update, calls to it fail
+`held` names the one `update back` went back from, or one that did not start or answer. `how` says how a copy that
+cannot replace itself is updated. With `RESEARCHZOSHO_UPDATE=auto`, the default, ResearchZosho updates itself. While the service restarts after an update, calls to it fail
 for a few seconds: try them again. A run a program started goes on after the restart, under the same id.
 
 ## 3. The basic loop
@@ -2696,7 +2719,11 @@ the Settings page of the web app, and the chat, in a sentence ("set the transcri
 http://gpu-box:18890"). A key is shown only as set or not, never its value. Changing a setting needs
 write access; the chat asks before it writes. A change takes effect at once, except the number of
 workers, which takes effect at the service's next restart, and `encryption`, below. The settings live
-in the library's config file, which you may also edit by hand.
+in the library's config file, which you may also edit by hand. With several accounts on, the settings
+that belong to the whole service (who may make an account, the free calls, the rate limits, the model
+entries and the rest) are kept in the service's store instead, since 0.8.11: `settings set` writes them
+there and every process of the service goes by them within seconds ([ACCOUNTS.md](ACCOUNTS.md), "Changing
+the service's settings").
 
 Give a key with `--file`: the key then never stands on the command line, in the shell's history or in
 the list of programs running. The file holds the key alone, on one line; a file with more than one line

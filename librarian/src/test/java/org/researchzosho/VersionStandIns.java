@@ -1,5 +1,6 @@
 package org.researchzosho;
 
+import java.util.Map;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -34,6 +35,18 @@ public final class VersionStandIns {
     /** The automatic check's question itself, stood in; null puts the real one back. */
     public static void question(Supplier<String> q) { Version.LATEST = q == null ? () -> Version.ask(true) : q; }
 
+    /** How a process that checks on its own waits, and how long after it began it first looks; null puts the real wait back. */
+    public static void sleeps(Version.Sleeper s, long firstLookMs) { Version.SLEEPER = s == null ? Thread::sleep : s; Version.FIRST_LOOK_MS = firstLookMs; }
+
+    /** The longest a process that checks on its own sleeps between two looks. */
+    public static long longestLook() { return Version.LOOK_MAX_MS; }
+
+    /** Two seconds: the longest an update waits for the check that tells the site of it. */
+    public static long updateCheckMs() { return Version.UPDATE_CHECK_MS; }
+
+    /** What the check's file says now, as a program of another version would read it. */
+    public static Map<String, String> state() { return Version.readState(); }
+
     /** Waits for a check under way in the background to end. */
     public static void settle() throws InterruptedException { Version.settleCheck(); }
 
@@ -52,6 +65,8 @@ public final class VersionStandIns {
         Version.GITHUB = Version.RELEASES;
         Version.LATEST = () -> Version.ask(true);
         Version.noChecksHere(null);
+        Version.SLEEPER = Thread::sleep;
+        Version.FIRST_LOOK_MS = 10_000;
         Version.forgetHere();
     }
 

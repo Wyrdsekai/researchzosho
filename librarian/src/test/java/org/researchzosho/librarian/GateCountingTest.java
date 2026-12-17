@@ -92,7 +92,7 @@ class GateCountingTest {
             try {
                 o.write("data: {\"choices\":[{\"delta\":{\"content\":\"the first piece of the answer\"}}]}\n\n".getBytes(StandardCharsets.UTF_8)); o.flush();
                 Thread.sleep(1500);
-                for (int i = 0; i < 50; i++) { o.write(("data: {\"choices\":[{\"delta\":{\"content\":\"word " + i + "\"}}]}\n\n").getBytes(StandardCharsets.UTF_8)); o.flush(); }
+                for (int i = 0; i < 50; i++) { o.write(("data: {\"choices\":[{\"delta\":{\"content\":\"word " + i + "\"}}]}\n\n").getBytes(StandardCharsets.UTF_8)); o.flush(); Thread.sleep(20); }   // a piece at a time, as a model writes: all at once, the whole reply fitted the sockets before the gate could see the caller gone
                 o.write("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100000,\"completion_tokens\":1000}}\n\ndata: [DONE]\n\n".getBytes(StandardCharsets.UTF_8)); o.flush();
             } catch (Exception e) { /* the gate went away */ }
             x.close();

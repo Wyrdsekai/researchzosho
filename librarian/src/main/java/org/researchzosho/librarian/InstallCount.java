@@ -27,12 +27,14 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /**
  * The install count (0.8.8): the check for a newer version carries a random id made for this install, on three occasions only: the first
  * check after the program was installed (from its very first check: the purpose is to count the installs, those used only through an agent
- * host too), the first after its version changed, and the first 30 days or more after the site last accepted one (a 2xx). Until the site
- * has accepted it, it is owed, and it is tried again at most once in 24 hours. Never to GitHub, never by hand; never with the setting
+ * host too), the first after its version changed (made by the update itself as soon as the new version is in place, {@link
+ * Version#afterUpdate}), and the first 30 days or more after the site last accepted one (a 2xx). Until the site has accepted it, it is
+ * owed, and it is tried again at most once in 24 hours. Never to GitHub, never with a check asked by hand; never with the setting
  * {@code install_count} off, nor once any process of the install has seen {@code DO_NOT_TRACK} (kept in the install's own record until
  * {@code settings set install_count on}); never from a process that makes no check ({@link Version#whyNoCheck}); and never unless the mark
  * that it is being tried was written and read back. The notice says all this wherever it can be shown (the installers, once at a terminal,
@@ -66,6 +68,8 @@ public final class InstallCount {
 
     /** The environment, whether a person is at a terminal, where the terminal's words go, and the clock; a test stands them in. */
     static volatile Function<String, String> ENV = System::getenv;
+    /** The version the install runs now, as its pointer names it; null where that cannot be read (a run from the source tree). */
+    static volatile Supplier<String> CURRENT = InstallCount::installedNow;
     static volatile BooleanSupplier TERMINAL = Interaction::interactive;
     static volatile Consumer<String> SAY = InstallCount::onTheTerminal;
     static volatile LongSupplier NOW = System::currentTimeMillis;
@@ -89,8 +93,15 @@ public final class InstallCount {
         c.writer().flush();
     }
 
+    /** The threads that check in the background of a program whose output is read (an update, the stdio MCP server): they say nothing. */
+    private static final ThreadLocal<Boolean> SILENT = ThreadLocal.withInitial(() -> false);
+
+    /** This thread says nothing, not even in the program's log. */
+    public static void quiet() { SILENT.set(true); }
+
     /** A file of the settings folder that could not be written: said once per process in the program's log, never on the terminal. */
     public static void writeFailed(Path file, Exception e) {
+        if (SILENT.get()) return;
         if (SAID_WRITE.compareAndSet(false, true))
             LOG.warn("The settings folder could not be written ({}: {}). The check for a newer version keeps to its wait in memory, and no install id is sent until it can be written.", file, e.toString());
     }
@@ -208,11 +219,11 @@ public final class InstallCount {
     static void forget() { toldSeen = false; offMarked = false; triedHere = 0; }
 
     /**
-     * The stdio MCP server, which lives as long as the host that started it: it checks for a newer version in the background as a service
-     * does, with the id on its occasions, so an install used only through an agent host learns of a release and is counted. Its output is a
-     * protocol a program reads, so it says no notice.
+     * The stdio MCP server, which lives as long as the host that started it: it makes the day's check itself, in the background, with the
+     * id on its occasions, so an install used only through an agent host learns of a release and is counted. Its output is a protocol a
+     * program reads, so it says no notice, and the check writes nothing on stdout or stderr.
      */
-    public static void servesMcp() { Version.checksInTheBackground(); }
+    public static void servesMcp() { Version.checksOnItsOwn(0, Updater::autoTurn); }
 
     // ── the id ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -258,13 +269,23 @@ public final class InstallCount {
     /** What rides a check: the id and why. */
     public record Sending(String id, String why) { }
 
+    /** The version the install's pointer names now; null when this program does not run from an install. */
+    static String installedNow() {
+        Path root = Updater.root();
+        return root == null ? null : Updater.installedVersion(root);
+    }
+
     /**
-     * The id and why when one is owed now and may go: the count on, no id tried in the last 24 hours (on the disk or in this process),
-     * and the mark that it is tried now written and read back. Null otherwise, and then no id is made.
+     * The id and why when one is owed now and may go: the count on, {@code running} the version the install runs now, no id tried in the
+     * last 24 hours (on the disk or in this process), and the mark that it is tried now written and read back. Null otherwise, and then no
+     * id is made. A program of an older version that still runs after an update (an MCP server its host keeps, a service told not to
+     * restart) sends none: its version is not the install's any more, and its id would say the install went back, then forward again.
      */
     public static Sending toSend(String running, long now) {
         try {
             if (whyOff() != null) return null;   // an id file that exists is left alone and not read
+            String current = CURRENT.get();
+            if (current != null && !current.equals(running)) return null;
             Record r = read();
             if (r.tried() > 0 && r.tried() <= now && now - r.tried() < DAY_MS) return null;   // an owed id is tried at most once in 24 hours
             long here = triedHere;

@@ -3,6 +3,9 @@
 Starts [ResearchZosho](https://researchzosho.org), the research librarian for the rest of us, as an MCP server
 over stdio. Any MCP client that can run `npx` can run it:
 
+**Have it already?** Update once: run the install command from [researchzosho.org](https://researchzosho.org/#install) again,
+or `researchzosho update now`. From then on it updates itself.
+
 ```json
 { "mcpServers": { "librarian": { "command": "npx", "args": ["-y", "@wyrdsekai/researchzosho-mcp"] } } }
 ```
@@ -17,6 +20,10 @@ checks it against the release's own `SHA256SUMS` (no sums, no install), unpacks 
 and starts it: the small tarball when Java 21 or newer is on the machine, otherwise the build for this platform
 that carries its own runtime, so nothing has to be installed first. A machine with no library gets one made at `~/researchzosho-library`; `researchzosho setup`
 names a model server and installs the service, and the pages at http://127.0.0.1:4649/ come with it.
+
+An installed ResearchZosho older than this package is brought up to date in the background: the session that starts runs the
+version that is there, and the next one the new. `researchzosho update auto off` turns that off. (Not an install from before
+0.7.2: there `researchzosho update now` does it.)
 
 Nothing but the MCP stream is written to stdout. Every message from the launcher goes to stderr.
 

@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -75,10 +76,46 @@ class JobsResumeTest {
         assertTrue(done.hasNonNull("resumed_at"));
         assertEquals("Started again after an update to 0.7.3; nothing had been kept yet.", seenRunning.get(research));
         assertEquals("", seenRunning.get(queued), "a queued job was not interrupted: it simply runs");
-        assertFalse(Files.exists(Checkpoint.dir(store, translation)), "a job that ended takes its kept work with it");
+        RecoverResumeTest.gone(Checkpoint.dir(store, translation), "a job that ended takes its kept work with it");
         assertFalse(Files.exists(jobs.stoppedFile()), "why the service stopped is read once");
         // the person's line on the command line says it
         assertTrue(LibrarianCli.jobRow(Jobs.view(done)).contains(" · resumed after an update to 0.7.3, at unit 4,312 of 11,637"), LibrarianCli.jobRow(Jobs.view(done)));
+    }
+
+    /**
+     * A machine frozen between its look at the lease and its write was let go after another had taken the library over and ended the job, and
+     * wrote the job down as running once more: it stood as running for ever (a whole run of 2026-12-16 was red over it).
+     */
+    @Test void aRunningRecordWrittenAfterTheJobEndedElsewhereDoesNotBringItBack(@TempDir Path tmp) throws Exception {
+        LibraryStore store = new LibraryStore(tmp.resolve("lib")); store.init();
+        Jobs first = new Jobs(store, j -> { throw new IllegalStateException("must not run"); });
+        String id = leftRunning(first, store, Translation.JOB_KIND, "unit 25 of 142");
+        Path active = first.activeDir().resolve(id + ".json");
+        String asTheFirstHadIt = Files.readString(active);
+        AtomicInteger ran = new AtomicInteger();
+        Jobs second = new Jobs(store, (j, d) -> { ran.incrementAndGet(); return "done"; }, List.of(""), 1);
+        second.start();
+        try {
+            waitDone(second, List.of(id));
+            Files.writeString(active, asTheFirstHadIt);   // the first machine, let go, finishes the write it was in
+            assertEquals("done", second.get(id).path("state").asText());
+            assertTrue(second.active().isEmpty(), "it is no job in hand");
+        } finally { second.stop(); }
+        // the next start does not run it again, and takes the old record away
+        Jobs third = new Jobs(store, (j, d) -> { ran.incrementAndGet(); return "done"; }, List.of(""), 1);
+        third.pickUpLeftovers();
+        assertEquals("done", third.get(id).path("state").asText());
+        assertFalse(Files.exists(active));
+        assertEquals(1, ran.get());
+        // a job that failed and that a person takes up again is another matter: its record in active/ is the later one, also before the old one is gone
+        ObjectNode failed = (ObjectNode) third.get(id); failed.put("state", "failed");
+        Path ended; try (var s = Files.walk(third.doneDir())) { ended = s.filter(p -> p.getFileName().toString().equals(id + ".json")).findFirst().orElseThrow(); }
+        Files.writeString(ended, M.writeValueAsString(failed));
+        String old = Files.readString(ended);
+        third.resume(id, "a person");
+        Files.writeString(ended, old);
+        assertEquals("queued", third.get(id).path("state").asText());
+        assertEquals(1, third.active().size());
     }
 
     @Test void aStopNobodyWroteDownIsACrashAndAJobThatResumesAndKeepsNothingNewEndsAfterThree(@TempDir Path tmp) throws Exception {

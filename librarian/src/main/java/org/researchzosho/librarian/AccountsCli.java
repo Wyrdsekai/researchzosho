@@ -550,10 +550,12 @@ public final class AccountsCli {
             out.println("Settings of this service (" + Config.userConfigPath() + "). A key is shown only as set or not.");
             for (JsonNode s : Settings.list(Statement.M)) {
                 String v = s.path("value").asText("");
-                out.println("  " + s.path("name").asText() + (v.isEmpty() ? "  (not set)" : "  = " + v));
+                out.println("  " + s.path("name").asText() + (v.isEmpty() ? "  (not set)" : "  = " + v) + ServiceChoices.marker(s.path("key").asText()));
                 out.println("      " + s.path("what").asText());
             }
             out.println("researchzosho settings set <name> <value> changes one, settings set <name> --file <path> reads it from a file (for a key); unset <name> removes it.");
+            if (ServiceChoices.held()) out.println("The settings marked as the whole service's are kept in its store, and a change of one holds in every process of the service; one this machine's file sets for now goes into the store at the service's next start. The others are this machine's own.");
+            for (String line : ServiceChoices.overruled()) out.println(line);
             return 0;
         }
         if (!op.equals("set") && !op.equals("unset")) { err.println("usage: researchzosho settings [list | set <name> <value> | set <name> --file <path> | unset <name>]"); return 2; }
@@ -568,8 +570,9 @@ public final class AccountsCli {
         String why = Settings.refuse(s, value);
         if (!why.isEmpty()) { err.println(why); return 1; }
         Settings.set(s, value);
-        String kept = Config.stored(s.key());
+        String kept = ServiceChoices.routed(s.key()) ? Config.get(s.key()) : Config.stored(s.key());   // the whole service's: as its store keeps it now
         out.println((value.isBlank() ? s.shortName() + " is unset." : s.shortName() + " is set." + (kept == null || kept.isBlank() ? "" : " (" + Settings.shown(s, kept) + ")"))
+                + ServiceChoices.heldSaid()
                 + (given.file().isEmpty() ? "" : " The value was read from " + given.file() + ".")
                 + (s.key().equals(AgentTools.SETTING) && !value.isBlank() && !AgentTools.saidOf(s.shortName(), value).isEmpty() ? " " + AgentTools.saidOf(s.shortName(), value) : ""));   // a name that is no tool, said (2026-12-05)
         return 0;
@@ -586,7 +589,7 @@ public final class AccountsCli {
             String who = e.actor().equals("the command line") || e.actor().equals("the service") ? e.actor() : name(store, names, e.actor());
             AccountStore.Library l = e.library().isEmpty() ? null : store.library(e.library());
             out.println(LocalDateTime.ofInstant(Instant.ofEpochMilli(e.at()), ZoneId.systemDefault()).withNano(0).toString().replace('T', ' ') + "  " + e.act() + "  " + (e.subject().isEmpty() ? "" : name(store, names, e.subject()))
-                    + (l == null ? "" : "  in " + l.title()) + (AccountPages.detailSaid(store, e.detail()).isEmpty() ? "" : ", " + AccountPages.detailSaid(store, e.detail()))
+                    + (l == null ? "" : "  in " + l.title()) + (AccountPages.detailSaid(store, e.detail()).isEmpty() ? "" : (e.subject().isEmpty() && l == null ? "" : ", ") + AccountPages.detailSaid(store, e.detail()))   // an act on the whole service names no one before its detail (0.8.11)
                     + "  by " + (who.isEmpty() ? "an unknown name" : who) + " (" + e.via() + (e.address().isEmpty() ? "" : ", " + e.address()) + ")");
         }
         return 0;
@@ -773,6 +776,11 @@ public final class AccountsCli {
         String elsewhere = notHere(OS_NAME.get());
         if (elsewhere != null) { (log != null ? out : err).println(elsewhere); return 1; }   // in the service's log when it writes one: a service started at logon has no terminal
         AccountStore store = AccountService.openStore();
+        // the whole service's settings (0.8.11): what this machine's file and environment set taken into the store where it has none yet,
+        // then the store's read, before anything reads them (whether the service encrypts, which spending answers, the model)
+        try { ServiceChoices.atStart(store); } catch (IOException e) { (log != null ? out : err).println("The service's settings could not be read from its store; this machine's own hold until it answers: " + e.getMessage()); }
+        String chosenDrive = Config.get(Settings.DRIVE);
+        if (chosenDrive != null && !chosenDrive.isBlank()) drive = chosenDrive;
         String locked = MasterKeyCommand.startRefused(store, false);   // a service that encrypts starts with its master key, or not at all
         if (locked != null) { (log != null ? out : err).println(locked); store.close(); return 1; }
         // the node part runs inside the service on one machine (unless accounts_node is off): it holds each library's lease, puts the idle
@@ -826,9 +834,11 @@ public final class AccountsCli {
         Path root = AccountService.root();
         String issuer = AccountService.issuer(service);
         try { ServiceSettings.read(store); } catch (IOException e) { err.println("The service's settings could not be read from its store: " + e.getMessage()); }   // the prices and the plug-in it counts by (BILL 10)
+        try { ServiceChoices.read(store); } catch (IOException e) { err.println("The service's settings could not be read from its store: " + e.getMessage()); }   // and the whole service's settings, before its own file (0.8.11)
         String locked = MasterKeyCommand.startRefused(store, true);   // a machine of a service that encrypts starts with its copy of the master key
         if (locked != null) { err.println(locked); store.close(); return 1; }
         ServiceSettings.reading(store);
+        ServiceChoices.watching(store);
         ModelsAwake.watchContainers();   // the helpers' containers of this machine stop when idle (round C2)
         Node n = new Node(store, issuer, LibraryRunner.Local.of(store, issuer), Node.idAt(root), root);
         NodeServer ns = NodeServer.start(n, store, issuer, host, port);
@@ -836,6 +846,8 @@ public final class AccountsCli {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> { n.stopAll(); ns.stop(); store.close(); }, "node-stop"));   // its libraries are asked to stop, so each lets its lease go
         out.println("The node " + n.id() + " answers the service's calls at " + ns.url() + "; its libraries are kept under " + root + " and reach the service at " + issuer + ".");
         out.println("  This address and the service's belong on a private network between the service and its machines.");
+        for (String line : ServiceChoices.overruled()) out.println("  " + line);   // what this machine says otherwise than the whole service (0.8.11)
+        for (String line : ServiceChoices.ownOnly()) out.println("  " + line);
         try { Thread.currentThread().join(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         return 0;
     }
@@ -866,6 +878,7 @@ public final class AccountsCli {
         if (!apps.isEmpty()) out.add("  " + apps);
         String set = Config.get(AccountService.ADDRESS);
         if ((set == null || set.isBlank()) && !svc.reachedOnlyHere) out.add("  missing: The address people reach this service at is not set, so the join links are written with " + svc.url() + ". Name it: researchzosho settings set accounts_address https://<your address>");
+        for (String line : ServiceChoices.overruled()) out.add("  " + line);   // what this machine's file or environment says otherwise than the whole service (0.8.11)
         return out;
     }
 }

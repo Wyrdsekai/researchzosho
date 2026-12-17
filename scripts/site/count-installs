@@ -12,6 +12,10 @@ and, when it is installed, when it updates and once a month after that, with a r
 
     GET /v1/latest?v=0.8.8&os=linux&arch=x64&id=<32 hex>&why=install|update|month
 
+The same log holds the fetches of the one-line installers by a command line tool (curl, Wget, PowerShell), with no
+address: the web server writes them there and nothing else of the site. They are counted per day and per script (sh for
+/install, ps1 for /install.ps1), and are never a check or an install.
+
 `digest` reads the web server's log of those requests (JSON lines, as Caddy writes them; a rolled file may be
 gzipped) and keeps, in a small SQLite file, ONE row per id: the id, the version, the system, the country, the
 month it was first seen, the month it was last seen, and why it was last sent. The address of a request is used to
@@ -31,7 +35,7 @@ stopped in it, a line at a time, oldest file first. The file remembers how far i
 a hash of its first line, and a position in it), never a time, so a line is never counted twice, and a line written late
 is not lost, however often the log is read and rolled. A file already read to its end is not read again.
 
-With --data, the digest then writes the page's data file: totals only, its size the same at ten installs or ten
+With --data, the digest then writes the page's data file (the installers' fetches in it too): totals only, its size the same at ten installs or ten
 million (the last 120 days, the last 104 weeks, every month, every year; the 12 largest versions and countries, every
 system, the rest as "other"). The public form, the default, sums a country with fewer than 5 installs in a period into
 "other" for that period and never names it; --private keeps every country as counted.
@@ -70,6 +74,7 @@ ROLLED = re.compile(r"\.\d{1,3}(\.gz)?")
 SYSTEMS = {"linux", "macos", "windows", "other"}
 ARCHES = {"x64", "arm64", "other"}
 WHYS = {"install", "update", "month"}
+SCRIPTS = {"/install": "sh", "/install.ps1": "ps1"}
 KEEP_MONTHS = 12
 OTHER_BELOW = 5
 SYSTEM_NAMES = {"linux": "Linux", "macos": "macOS", "windows": "Windows", "other": "another system"}
@@ -107,6 +112,12 @@ CREATE TABLE IF NOT EXISTS days (
     new INTEGER NOT NULL,
     updates INTEGER NOT NULL,
     PRIMARY KEY (day, kind, key)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS fetches (
+    day TEXT NOT NULL,
+    script TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (day, script)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS months (
     month TEXT NOT NULL,
@@ -223,8 +234,13 @@ def add_months(text, n):
 
 # ── reading the log ──────────────────────────────────────────────────────────────────────────────────────────────
 
+class Fetch(tuple):
+    """A fetch of a one-line installer: (time, script)."""
+
+
 def parse(line):
-    """A request of the check, as (time, address, query) with the query's fields checked; or a word for why it is not counted."""
+    """A request of the check, as (time, address, query) with the query's fields checked; a fetch of an installer, as a Fetch; or a
+    word for why it is not counted."""
     try:
         d = json.loads(line)
     except ValueError:
@@ -235,7 +251,7 @@ def parse(line):
     if r.get("method") != "GET":
         return "not ours"
     uri = urlsplit(str(r.get("uri", "")))
-    if uri.path != "/v1/latest":
+    if uri.path != "/v1/latest" and uri.path not in SCRIPTS:
         return "not ours"
     status = d.get("status", 200)
     if not isinstance(status, int) or not 200 <= status < 300:
@@ -246,6 +262,8 @@ def parse(line):
         return "not ours"
     if not 0 <= ts < 1e11:
         return "not ours"
+    if uri.path in SCRIPTS:
+        return Fetch((ts, SCRIPTS[uri.path]))   # an address on the line, if any, is not read
     pairs = parse_qsl(uri.query, keep_blank_values=True)
     q = dict(pairs)
     if len(q) != len(pairs) or not set(q) <= {"v", "os", "arch", "id", "why"}:
@@ -316,24 +334,34 @@ class Reading:
         self.con = con
         self.countries = countries
         self.tally = {}       # (day, version, os, arch, country, why or None) -> lines
+        self.fetched = {}     # (day, script) -> fetches of an installer
         self.ids = []
         self.days = {}        # epoch day -> 'YYYY-MM-DD'
-        self.said = {"with an id": 0, "without an id": 0, "not ours": 0, "refused": 0}
+        self.said = {"with an id": 0, "without an id": 0, "not ours": 0, "refused": 0, "fetched": 0}
         self.new = 0
         self.closed = 0
         row = con.execute("SELECT value FROM state WHERE name = 'open_month'").fetchone()
         self.open_month = row[0] if row else None
+
+    def day(self, ts):
+        n = int(ts // 86400)
+        day = self.days.get(n)
+        if day is None:
+            day = self.days[n] = (datetime.date(1970, 1, 1) + datetime.timedelta(days=n)).isoformat()
+        return day
 
     def line(self, line):
         p = parse(line)
         if isinstance(p, str):
             self.said[p] += 1
             return
+        if isinstance(p, Fetch):   # a number per day and script, and nothing else: no install, no check, no month
+            k = (self.day(p[0]), p[1])
+            self.fetched[k] = self.fetched.get(k, 0) + 1
+            self.said["fetched"] += 1
+            return
         ts, address, q = p
-        n = int(ts // 86400)
-        day = self.days.get(n)
-        if day is None:
-            day = self.days[n] = (datetime.date(1970, 1, 1) + datetime.timedelta(days=n)).isoformat()
+        day = self.day(ts)
         month = day[:7]
         if self.open_month is None:
             self.set_open(month)
@@ -402,7 +430,10 @@ class Reading:
                              [k + tuple(t) for k, t in days.items()])
         self.con.executemany("INSERT INTO checks (day, version, count) VALUES (?, ?, ?) "
                              "ON CONFLICT (day, version) DO UPDATE SET count = count + excluded.count", [k + (n,) for k, n in checks.items()])
+        self.con.executemany("INSERT INTO fetches (day, script, count) VALUES (?, ?, ?) "
+                             "ON CONFLICT (day, script) DO UPDATE SET count = count + excluded.count", [k + (n,) for k, n in self.fetched.items()])
         self.tally = {}
+        self.fetched = {}
 
 
 def read_logs(con, reading, logs):
@@ -664,6 +695,25 @@ def data_file(con, now, private):
     bars = split(raw, [bar_month], None, TOP, public)
     unique["countries"] = {"month": bar_month, "partial": partial, "keys": bars["keys"], "seen": [r[0] for r in bars["rows"]]}
 
+    fetched = {}
+    first_fetch = con.execute("SELECT MIN(day) FROM fetches").fetchone()[0]
+    if first_fetch is not None and datetime.date.fromisoformat(first_fetch) <= yesterday:
+        first_day = datetime.date.fromisoformat(first_fetch)
+        rows = con.execute("SELECT day, script, count FROM fetches WHERE day <= ?", (yesterday.isoformat(),)).fetchall()
+        week_start = yesterday - datetime.timedelta(days=yesterday.weekday() + 7 * (WEEKS_SHOWN - 1))
+        for g, start, step in (("day", max(first_day, yesterday - datetime.timedelta(days=DAYS_SHOWN - 1)), lambda d: d.isoformat()),
+                               ("week", max(first_day, week_start), iso_week),
+                               ("month", first_day, lambda d: d.isoformat()[:7]),
+                               ("year", first_day, lambda d: d.isoformat()[:4])):
+            ps = periods_of(start, yesterday, step)
+            at = {p[0]: i for i, p in enumerate(ps)}
+            block = {"t": [p[0] for p in ps], "partial": g != "day" and ps[-1][2], "sh": [0] * len(ps), "ps1": [0] * len(ps)}
+            for day, script, n in rows:   # summed per period, as the new installs and the updates are
+                i = at.get(step(datetime.date.fromisoformat(day)))
+                if i is not None and script in block:
+                    block[script][i] += n
+            fetched[g] = block
+
     in_use = con.execute("SELECT checks FROM days WHERE day = ? AND kind = '' AND key = ''", (yesterday.isoformat(),)).fetchone()
     all_time = con.execute("SELECT COALESCE(SUM(new), 0) FROM months WHERE kind = '' AND key = '' AND month < ?", (this_month,)).fetchone()[0] + new_now
     return {"form": "private" if private else "public",
@@ -671,7 +721,7 @@ def data_file(con, now, private):
             "attribution": ATTRIBUTION,
             "numbers": {"yesterday": yesterday.isoformat(), "in_use": in_use[0] if in_use else None, "month": this_month,
                         "unique": seen_now, "new": new_now, "all_time": all_time},
-            "use": use, "unique": unique}
+            "use": use, "unique": unique, "fetched": fetched}
 
 
 def write_data(con, path, now, private, changed):
@@ -734,6 +784,8 @@ def digest(db, logs, countries_path, now, out, data=None, private=False):
     out.write("Read %d new check(s) with an id (%d install(s) seen for the first time) and %d without; %d line(s) were not "
               "checks of the program, and %d carried an id the program does not make. %d install(s) not seen for 12 months were "
               "removed.\n" % (said["with an id"], reading.new, said["without an id"], said["not ours"], said["refused"], removed))
+    if said["fetched"]:
+        out.write("Read %d new fetch(es) of an installer.\n" % said["fetched"])
     if reading.closed:
         out.write("Wrote the totals of %d month(s) that ended.\n" % reading.closed)
     ok = True
@@ -813,6 +865,9 @@ def report(db, now, out):
     since = (now.date() - datetime.timedelta(days=30)).isoformat()
     checks = dict(con.execute("SELECT version, SUM(count) FROM checks WHERE day > ? GROUP BY version", (since,)).fetchall())
     table("Checks without an id in the last 30 days, by version", checks, lambda c: sorted(c, key=version_key, reverse=True))
+    fetched = dict(con.execute("SELECT script, SUM(count) FROM fetches WHERE day > ? GROUP BY script", (since,)).fetchall())
+    table("Installer fetched in the last 30 days (somebody or some robot ran the install line; not yet an install)", fetched,
+          lambda c: sorted(c))
     con.close()
     out.write("\n%s\n" % ATTRIBUTION)
 
@@ -822,7 +877,7 @@ def main(argv=None):
     sub = p.add_subparsers(dest="command", required=True)
     d = sub.add_parser("digest", help="read the log into the count")
     d.add_argument("--db", required=True, help="the count's SQLite file (outside the web folder)")
-    d.add_argument("--log", action="append", required=True, help="the log file of /v1/latest; the rolled files beside it are read too")
+    d.add_argument("--log", action="append", required=True, help="the log file of /v1/latest and the installers' fetches; the rolled files beside it are read too")
     d.add_argument("--countries", help="DB-IP's IP to Country Lite CSV (.csv or .csv.gz)")
     d.add_argument("--data", help="write the page's data file here (JSON, totals only)")
     d.add_argument("--private", action="store_true", help="the data file names every country as counted (the default sums the few as other)")

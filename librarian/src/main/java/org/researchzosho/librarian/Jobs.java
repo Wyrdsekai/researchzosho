@@ -585,6 +585,25 @@ public final class Jobs {
 
     // ---- reading ----
 
+    /**
+     * The record of a job that has ended, when the one in active/ is an older word on it; null when the one in active/ holds. A machine frozen
+     * between its look at the lease and its write, and let go after another machine took the library over and finished the job, still wrote
+     * the job down as running: it then stood as running for ever, and the next start would have run it again (2026-12-16). Each stop and each
+     * taking up adds to a job's interruptions, so of two records the one with more is the later, and of two with as many the ended one.
+     */
+    private ObjectNode endedSince(ObjectNode active) {
+        String id = active.path("job_id").asText();
+        try {
+            for (Path month : months()) {
+                Path p = month.resolve(id + ".json");
+                if (!Files.exists(p)) continue;
+                ObjectNode ended = read(p);
+                return ended.path("interruptions").size() >= active.path("interruptions").size() ? ended : null;
+            }
+        } catch (IOException beingWritten) { /* it ends at this moment: the one in active/ is still its word */ }
+        return null;
+    }
+
     /** One job by id: active first, then the month folders newest-first, then a legacy flat file. */
     public ObjectNode get(String id) throws IOException {
         // a daemon on the old layout may have just finished a job into a flat file while a stale
@@ -593,7 +612,7 @@ public final class Jobs {
         Path a = activeDir().resolve(id + ".json");
         // a worker finishes a job by writing it into its month and then deleting it from active/: a job that finishes between the
         // check and the read is found in its month, where it already is
-        if (Files.exists(a)) { try { return read(a); } catch (NoSuchFileException finishedJustNow) { } }
+        if (Files.exists(a)) { try { ObjectNode j = read(a), ended = endedSince(j); return ended == null ? j : ended; } catch (NoSuchFileException finishedJustNow) { } }
         for (Path month : months()) {
             Path p = month.resolve(id + ".json");
             if (Files.exists(p)) return read(p);
@@ -609,7 +628,7 @@ public final class Jobs {
         try (var s = Files.list(activeDir())) {
             for (Path p : s.sorted().toList()) {
                 if (!p.toString().endsWith(".json")) continue;
-                try { out.add(read(p)); }
+                try { ObjectNode j = read(p); if (endedSince(j) == null) out.add(j); }
                 catch (NoSuchFileException gone) { }   // the job finished between the listing and the read: it is no longer active, which is the truth
             }
         }
@@ -798,7 +817,7 @@ public final class Jobs {
     private synchronized void writeWhereItIs(ObjectNode j) throws IOException {
         String id = j.get("job_id").asText();
         Path a = activeDir().resolve(id + ".json");
-        if (Files.exists(a)) { writeActive(j); return; }
+        if (Files.exists(a) && endedSince(read(a)) == null) { writeActive(j); return; }
         for (Path month : months()) {
             Path p = month.resolve(id + ".json");
             if (Files.exists(p)) { Files.writeString(p, M.writerWithDefaultPrettyPrinter().writeValueAsString(j), StandardCharsets.UTF_8); return; }
@@ -1153,10 +1172,19 @@ public final class Jobs {
         }
     }
 
+    /** The records in active/ of jobs that have ended since ({@link #endedSince}) are removed, at a start: the ended ones hold. */
+    private void sweepOvertaken() throws IOException {
+        if (!Files.isDirectory(activeDir())) return;
+        List<Path> files;
+        try (var s = Files.list(activeDir())) { files = s.filter(p -> p.toString().endsWith(".json")).toList(); }
+        for (Path p : files) { NotHolder.check(p); try { if (endedSince(read(p)) != null) Files.deleteIfExists(p); } catch (NoSuchFileException gone) { } }
+    }
+
     /** What the last service left: the queued jobs join the line, and the ones it left running are interrupted and put back to resume. */
     synchronized void pickUpLeftovers() throws IOException {
         migrate();
         sweepLocks();
+        sweepOvertaken();
         ObjectNode why = null;
         String before = null;
         try { if (Files.isRegularFile(versionFile())) before = Files.readString(versionFile(), StandardCharsets.UTF_8).strip(); } catch (IOException ignored) { }

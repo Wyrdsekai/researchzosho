@@ -25,6 +25,7 @@ import java.util.Locale;
  * The settings a library has, as one list the command line, the web page and the chat all read from (0.5.5): each with its kind, what it is
  * for and an example. A secret is never shown back, only whether it is set and how it ends. Every setting lives in the library's config
  * file ({@link Config}); the service reads the file live, so a change takes effect without a restart, except where a note says otherwise.
+ * With several accounts on, the whole service's settings live in the service's store instead ({@link ServiceChoices}, 0.8.11).
  */
 public final class Settings {
     private Settings() { }
@@ -169,7 +170,7 @@ public final class Settings {
             new Setting("RESEARCHZOSHO_WRITEUP_FETCHES", Kind.number, "How many new pages the write-up of a research run may fetch to verify something doubtful; after that it writes from the evidence the readers gathered. A page a reader already read is not counted. 6 unless set; 0 for none.", "6"),
             new Setting("RESEARCHZOSHO_STALL_MINUTES", Kind.number, "After how many minutes without progress a run is marked as stalled (15 unless set).", "15"),
             new Setting("RESEARCHZOSHO_SUBMIT_CHECK_SECONDS", Kind.number, "How long a program's submit waits for the model's reading of a question before filing anyway (45 unless set).", "45"),
-            new Setting("RESEARCHZOSHO_UPDATE", Kind.choice, "Updates: check and say, update by itself, or neither.", "check", List.of("check", "auto", "off")),
+            new Setting("RESEARCHZOSHO_UPDATE", Kind.choice, "Updates. auto: a new release is installed by itself beside the one that runs, within a day of coming out, and runs from the next start (a service restarts onto it; a version that does not start or answer is gone back from). check: a new release is said, and installed by researchzosho update now. off: neither. Unset: auto; on an account service, its nodes and its libraries: check. Only this setting turns the automatic update off.", "auto", List.of("check", "auto", "off")),
             new Setting(InstallCount.SETTING, Kind.choice, "Whether the check for a newer version counts this install. When it is installed, when it updates, and once a month after that, the check to researchzosho.org carries a random id made for this install (the file install-id in the settings folder), beside the version and the system every check carries, from the first check after the install; at most once a day. The site keeps the id with the country; its web server's log holds a shortened address for 14 days. The count says which versions and systems to keep supporting, how fast a fix reaches people, and which languages and countries' sources to work on. Nothing from a library is sent. DO_NOT_TRACK=1 in the environment turns it off too, for the whole install once any of its commands has seen it, until this is set on. Unset: on.", "", List.of("on", "off")),
             new Setting(AgentTools.SETTING, Kind.text, "The tools an assistant is shown at /mcp, the address for assistants, with commas between, in the order they are listed; /rpc has every tool. Unset: " + String.join(", ", AgentTools.UNSET) + ".", String.join(", ", AgentTools.UNSET)),
             new Setting(ServedSkill.SETTING, Kind.choice, "Whether an assistant that connects over MCP is handed the skill that says when to use each of the assistants' tools, where its app takes skills from the server. Unset: on.", "on", List.of("on", "off")),
@@ -399,12 +400,18 @@ public final class Settings {
 
     /** Writes the value (a blank value unsets it); the value must pass {@link #refuse}. */
     public static void set(Setting s, String value) throws IOException {
+        String v = written(s, value);
+        Config.set(s.key(), v);
+        if (s.key().equals(InstallCount.SETTING)) InstallCount.settingSet(v);   // on takes back what DO_NOT_TRACK wrote down for the install (0.8.8)
+    }
+
+    /** A value as it is written: a choice in lower case, a market in upper case, a report's length as a word, a host's word as its address. */
+    static String written(Setting s, String value) {
         String v = value == null ? "" : value.strip();
         if (s.kind() == Kind.choice) v = v.toLowerCase(Locale.ROOT);
         if (s.key().equals(MARKET)) v = v.toUpperCase(Locale.ROOT);
         if (s.key().equals(ReportOptions.LENGTH_SETTING) && ReportOptions.length(v) != null) v = ReportOptions.length(v);
         if (s.key().equals(DRIVE) && ModelEntries.knownHost(v) != null) v = ModelEntries.knownHost(v);   // written as the address the word names
-        Config.set(s.key(), v);
-        if (s.key().equals(InstallCount.SETTING)) InstallCount.settingSet(v);   // on takes back what DO_NOT_TRACK wrote down for the install (0.8.8)
+        return v;
     }
 }

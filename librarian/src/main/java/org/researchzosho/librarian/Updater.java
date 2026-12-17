@@ -36,7 +36,10 @@ import java.util.List;
 import java.util.Locale;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.OutputStream;
 import java.io.PrintStream;
+import java.time.Instant;
 import java.security.NoSuchAlgorithmException;
 import java.util.Comparator;
 import java.util.concurrent.TimeUnit;
@@ -90,10 +93,217 @@ public final class Updater {
     /** An update the person asks for by hand: the version they went back from is no longer held back. */
     public static void unhold() { try { Files.deleteIfExists(heldMark()); } catch (IOException ignored) { } }
 
-    /** check | auto | off */
+    public static final String SETTING = "RESEARCHZOSHO_UPDATE";
+    /** The command that turns the automatic update off, as every place that tells it says it. */
+    public static final String AUTO_OFF = "researchzosho update auto off";
+
+    /**
+     * check | auto | off. Unset: auto (2026-12-16, the owner's decision: the program updates itself unless the person says no); a person
+     * who set check or off, also through {@code update auto off}, keeps it. An account service with several people and its nodes stay at
+     * check unless set: their operator decides when they are updated; its libraries are started with off.
+     */
     public static String mode() {
-        String m = Config.get("RESEARCHZOSHO_UPDATE", "check").toLowerCase(Locale.ROOT).strip();
+        String set = Config.get(SETTING);
+        if (set == null || set.isBlank()) return severalPeople() ? "check" : "auto";
+        String m = set.toLowerCase(Locale.ROOT).strip();
         return m.equals("auto") || m.equals("off") ? m : "check";
+    }
+
+    /** Whether the person set the update setting; an install that never did has the default. */
+    public static boolean modeSet() { String s = Config.get(SETTING); return s != null && !s.isBlank(); }
+
+    /** An account service, or a node of one: its operator decides when it is updated. */
+    static boolean severalPeople() {
+        if (AccountService.on()) return true;
+        String service = Config.get(AccountService.SERVICE);
+        return service != null && !service.isBlank();
+    }
+
+    /**
+     * Why this copy cannot replace itself, in one line that says how it is updated; null when it can. A run from the source tree, the
+     * container image, the copy the npm launcher fetched for itself, and an install whose folder this user cannot write. Nothing is
+     * done about it but the line.
+     */
+    public static String cannotReplace() {
+        if (!Version.releaseRunning()) return "this is a run from the source tree; it is updated with git";
+        String image = InstallCount.ENV.apply(InstallCount.IMAGE_MARK);
+        if (image != null && image.strip().equals("image"))
+            return "this is the container image: a new release comes as a new image (docker pull ghcr.io/wyrdsekai/researchzosho, then start the container again); the library and the settings stay in its volume";
+        Path root = ROOT.get();
+        if (root == null) return "this install's folder was not found (no lib/ beside the program); the install command updates it: curl -fsSL https://researchzosho.org/install | sh";
+        if (npmCopy(root))
+            return "this copy was fetched by the npm launcher, which starts the release its own version names: a newer one comes with the launcher's next version (npx -y @wyrdsekai/researchzosho-mcp@latest); ResearchZosho installed with curl -fsSL https://researchzosho.org/install | sh updates itself";
+        if (!Files.isWritable(root)) return "this install's folder " + root + " cannot be written by this user, so it is updated the way it was installed";
+        return null;
+    }
+
+    /** The npm launcher's own copy: under ~/.researchzosho/launcher/researchzosho-X.Y.Z/, where the launcher unpacks the release it names. */
+    static boolean npmCopy(Path root) {
+        Path p = root.toAbsolutePath().normalize(), unpacked = p.getParent(), launcher = unpacked == null ? null : unpacked.getParent();
+        return launcher != null && launcher.getFileName() != null && launcher.getFileName().toString().equals("launcher")
+                && launcher.getParent() != null && launcher.getParent().getFileName() != null && launcher.getParent().getFileName().toString().equals(".researchzosho");
+    }
+
+    /** The install root as the update sees it; a test stands in an install of its own. */
+    static volatile Supplier<Path> ROOT = Updater::root;
+    /** Where the releases are fetched from when not GitHub; a test's stand-in server. */
+    static volatile String BASE;
+    /** How the automatic update's own program is started; a test stands in a recorder. */
+    static volatile Starter APART = Updater::startApart;
+
+    /** Where the automatic update's own program writes what it did. */
+    static Path updateLog() { return Config.home().resolve("logs").resolve("update.log"); }
+
+    /**
+     * The update's own turn, after the day's check (2026-12-16): in auto mode a release newer than the installed one, and not the one gone
+     * back from, is installed by a program of its own, started apart from this one: nothing here waits on it or says anything, a program
+     * that ends soon does not end it, and a service it restarts does not end it either, so it can see the new version answer and go back
+     * when it does not. Only the update setting stops it: nights off, research paused, a spending limit, the install count off,
+     * DO_NOT_TRACK, no model and no library change nothing. A copy that cannot replace itself says how it is updated, and that is all.
+     * Returns what it did in a line for a log, "" when there was nothing to do.
+     */
+    public static String autoTurn(String latest) {
+        try {
+            if (!mode().equals("auto") || latest == null) return "";
+            String cannot = cannotReplace();
+            if (cannot != null) return Version.compare(latest, Version.running()) > 0 ? "auto: " + latest + " is out; " + cannot : "";
+            Path root = ROOT.get();
+            String installed = installedVersion(root);
+            String why = whyNot(true, latest, installed, held());
+            if (!why.isEmpty()) return why.startsWith("up to date") ? "" : "auto: " + why;
+            if (updating()) return "auto: another update of ResearchZosho runs now";
+            APART.start(List.of(new Layout(root, Service.os()).launcher().toString(), "update", "now", latest, "--auto"));
+            return "auto: installing " + latest + " beside " + installed + " in a program of its own; what it does is written to " + updateLog();
+        } catch (IOException | RuntimeException e) { return "auto: the update could not be started (" + e.getMessage() + ")"; }
+    }
+
+    /**
+     * Starts {@code command} apart from this program: it outlives it, has no terminal and no pipe of this program's, and is not ended with
+     * the service when the service restarts (under systemd it runs as a unit of its own; on macOS in a session of its own).
+     */
+    static void startApart(List<String> command) throws IOException {
+        Service.Os os = Service.os();
+        if (os == Service.Os.windows) { startDetached(windowsApart(command)); return; }
+        List<String> c = new ArrayList<>();
+        if (os == Service.Os.linux && System.getenv("INVOCATION_ID") != null && onPath("systemd-run")) {
+            // a process the service starts is in the service's group, which systemd ends whole when the update restarts the service
+            c.addAll(List.of("systemd-run", "--user", "--collect", "--quiet", "--unit=researchzosho-update-" + ProcessHandle.current().pid() + "-" + System.currentTimeMillis()));
+            for (String k : passOn()) { String v = System.getenv(k); if (v != null && !v.isBlank()) c.add("--setenv=" + k + "=" + v); }
+            if (System.getenv("JAVA_HOME") == null) c.add("--setenv=JAVA_HOME=" + System.getProperty("java.home"));
+        } else if (os == Service.Os.linux && onPath("setsid")) c.add("setsid");
+        else if (os == Service.Os.macos) c.addAll(List.of("/usr/bin/perl", "-MPOSIX", "-e", "POSIX::setsid(); exec @ARGV or exit 1"));
+        c.addAll(command);
+        ProcessBuilder pb = new ProcessBuilder(c).redirectInput(ProcessBuilder.Redirect.from(new File(os == Service.Os.windows ? "NUL" : "/dev/null")))
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD);
+        if (System.getenv("JAVA_HOME") == null) pb.environment().put("JAVA_HOME", System.getProperty("java.home"));   // the Java this program runs on starts the next
+        pb.start();
+    }
+
+    /** The environment the program apart needs: where the settings are, the Java, and what a service is given. */
+    static List<String> passOn() {
+        List<String> out = new ArrayList<>(List.of("HOME", "PATH", "LANG", "RESEARCHZOSHO_HOME", Service.SERVICE_JAVA_HOME, "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"));
+        out.addAll(List.of(Service.PASSTHROUGH));
+        return out;
+    }
+
+    static boolean onPath(String name) {
+        for (String d : System.getenv().getOrDefault("PATH", "").split(File.pathSeparator)) if (!d.isEmpty() && Files.isExecutable(Path.of(d, name))) return true;
+        return false;
+    }
+
+    /** Windows: the command started hidden by a throwaway PowerShell, with none of this program's handles. */
+    static List<String> windowsApart(List<String> command) {
+        StringBuilder a = new StringBuilder();
+        for (String x : command.subList(1, command.size())) a.append(a.isEmpty() ? "" : ",").append(ps(x));
+        return List.of("powershell", "-NoProfile", "-NonInteractive", "-Command", "Start-Process -FilePath " + ps(command.get(0)) + (a.isEmpty() ? "" : " -ArgumentList " + a) + " -WindowStyle Hidden");
+    }
+
+    /**
+     * {@code researchzosho update now <version> --auto}: the program the automatic update starts apart. It goes on only while the update
+     * setting is auto, this copy can replace itself and the release is not the one gone back from; it restarts the service where one
+     * runs, and writes what it did to the update's log, nothing on stdout or stderr. Returns the exit code.
+     */
+    public static int autoNow(String version, LibraryStore store) {
+        try (PrintStream log = logStream()) {
+            log.println(Instant.now().toString() + "  the automatic update to " + version);
+            String note;
+            Result r;
+            if (!mode().equals("auto")) { note = "the update setting is " + mode() + " now; nothing done"; r = Result.CURRENT; }
+            else if (cannotReplace() != null) { note = cannotReplace(); r = Result.NOT_HERE; }
+            else if (version == null) { note = "no version named; nothing done"; r = Result.FAILED; }
+            else if (held() != null && Version.compare(version, held()) <= 0) { note = whyNot(true, version, "0.0.0", held()); r = Result.CURRENT; }
+            else {
+                Outcome o = now(version, serviceRuns(), log);
+                note = o.note(); r = o.result();
+            }
+            log.println(note);
+            // in the library's log too, where there is a library: none is made for it
+            if (store != null && Files.isRegularFile(store.libraryFile())) { try { Crews.log(store, "update", "auto: " + note, 0); } catch (RuntimeException ignored) { } }
+            return r.code;
+        } catch (RuntimeException e) { return Result.FAILED.code; }
+    }
+
+    /**
+     * At the end of a command (2026-12-16): status, and every command a person types at a terminal but those whose output a program reads
+     * (--json, the stdio MCP server) and those with a turn of their own, makes the day's check when it is due, two seconds at most; then the
+     * update's own turn, which starts apart. A person who uses only the command line is kept up to date too.
+     */
+    public static void atTheEnd(String[] args) {
+        try {
+            List<String> a = List.of(args);
+            String verb = args.length > 0 ? args[0] : "";
+            boolean status = verb.equals("status") && !a.contains("--json");
+            boolean typed = InstallCount.TERMINAL.getAsBoolean() && !a.contains("--json") && !NOT_AT_THE_END.contains(verb) && !InstallCount.mcpServer(args);
+            if (!status && !typed) return;
+            Version.checkAtTheEnd(2_000);
+            String latest = Version.turn();
+            if (latest != null) autoTurn(latest);
+        } catch (RuntimeException ignored) { }
+    }
+
+    /** Verbs with no check at their end: what a script reads whole, and the programs with a turn of their own (serve, chat), or that update by hand. */
+    static final List<String> NOT_AT_THE_END = List.of("", "help", "--help", "-h", "--version", "version", "-V", "serve", "chat", "mcp", "update");
+
+    /** What a person is told, once, where they look: that the program now updates itself, and the one command that turns it off. */
+    public static final String TOLD = "ResearchZosho now updates itself: a new release is installed beside the one that runs, within a day of coming out, and runs "
+            + "from the next start; a service restarts onto it at once. A version that does not start or answer is gone back from by itself. "
+            + "To update only by hand: {0}.";
+
+    /** The words with the command in its place. */
+    public static String told() { return TOLD.replace("{0}", AUTO_OFF); }
+
+    static Path toldMark() { return Config.home().resolve("update-told"); }
+
+    /** Whether a person is still to be told: the default (the setting never set), a copy that updates itself, and not told on this install. */
+    public static boolean tellDue() {
+        try { return !Files.exists(toldMark()) && !modeSet() && mode().equals("auto") && cannotReplace() == null; } catch (RuntimeException e) { return false; }
+    }
+
+    /** Writes down that it was told, and where (terminal, pages); the first time only. */
+    public static void told(String where) {
+        try { if (!Files.exists(toldMark())) AtomicWrite.text(toldMark(), Instant.now() + " " + where + "\n"); } catch (IOException | RuntimeException ignored) { }
+    }
+
+    /**
+     * At the start of a command typed at a terminal: the words, once, on the terminal itself; not before a command that sets the mode. Since
+     * 0.8.11 they are the last of the person's line ({@link PersonNotice#atStart}), after a message from the project and a newer version this
+     * install does not take by itself, and said the same way.
+     */
+    public static void atStart(String[] args) { PersonNotice.atStart(args); }
+
+    /** {@code settings set|unset update …}: the command that sets the mode itself, and says what it did. */
+    static boolean setsTheMode(String[] args) {
+        if (args.length < 3 || !args[0].equals("settings") || !(args[1].equals("set") || args[1].equals("unset"))) return false;
+        Settings.Setting s = Settings.named(args[2]);
+        return s != null && s.key().equals(SETTING);
+    }
+
+    /** The update's log, opened to append; a stream to nowhere when it cannot be written. */
+    static PrintStream logStream() {
+        try {
+            Files.createDirectories(updateLog().getParent());
+            return new PrintStream(Files.newOutputStream(updateLog(), StandardOpenOption.CREATE, StandardOpenOption.APPEND), true, StandardCharsets.UTF_8);
+        } catch (IOException e) { return new PrintStream(OutputStream.nullOutputStream()); }
     }
 
     /** The install root: the folder above {@code versions/<version>/lib} holding this jar, or above a {@code lib/} at the root; null from the source tree. */
@@ -287,8 +497,10 @@ public final class Updater {
         m.put("latest", latest);
         m.put("newer", latest != null && Version.isRelease() && Version.compare(latest, installed) > 0);
         m.put("mode", mode());
+        m.put("modeSet", modeSet());   // false: the default, auto (2026-12-16)
         m.put("root", root == null ? null : root.toString());
-        m.put("canUpdate", Version.isRelease() && root != null);
+        m.put("canUpdate", Version.isRelease() && root != null && cannotReplace() == null);
+        m.put("how", cannotReplace());   // a copy that cannot replace itself: how it is updated
         m.put("updating", updating());
         m.put("versions", l == null ? List.of() : l.installed());   // the versions kept side by side; the one before the current is the way back
         m.put("held", held());
@@ -316,19 +528,24 @@ public final class Updater {
         b.append("installed: ").append(Version.string()).append(root == null ? " (from the source tree; updates are git pull)" : " at " + root).append('\n');
         if (l != null && l.installed().size() > 1) b.append("kept:      ").append(String.join(", ", l.installed())).append(" (researchzosho update back runs the one before)").append('\n');
         b.append("latest:    ").append(latest != null ? latest : !Version.isRelease() ? "not asked from the source tree" : "unknown (neither researchzosho.org nor GitHub answered)").append('\n');
-        b.append("mode:      ").append(mode()).append(" (RESEARCHZOSHO_UPDATE = check | auto | off; researchzosho update auto on|off)").append('\n');
+        b.append("mode:      ").append(modeLine()).append('\n');
+        if (held() != null) b.append("held back: ").append(held()).append(" (gone back from, or it did not start or answer; the automatic update takes the release after it)").append('\n');
+        String cannot = cannotReplace();
+        if (cannot != null && Version.isRelease()) b.append("how:       ").append(cannot).append('\n');
         if (updating()) b.append("an update is running now\n");
         if (latest != null && Version.isRelease() && Version.compare(latest, Version.string()) > 0)
-            b.append(mode().equals("auto") ? "the service installs it after the next housekeeping and restarts; or now: researchzosho update now"
+            b.append(mode().equals("auto") && cannot == null ? "it is installed by itself within a day, beside this one; or now: researchzosho update now"
                                            : "a newer release: researchzosho update now  (the library and settings stay; a running job resumes after the restart)").append('\n');
         return b.toString();
     }
 
     /** Update now, to the latest release (or {@code version}); restart the service at once when one is installed. */
     public static Outcome now(String version, boolean restart, PrintStream out) {
-        String running = Version.string();
-        if (!Version.isRelease()) return new Outcome(false, running, running, "this is a run from the source tree; update it with git", false, Result.NOT_HERE);
-        Path root = root();
+        String running = Version.running();
+        if (!Version.releaseRunning()) return new Outcome(false, running, running, "this is a run from the source tree; update it with git", false, Result.NOT_HERE);
+        String cannot = cannotReplace();   // the container image, the npm launcher's copy, a folder this user cannot write: the line, and nothing else
+        if (cannot != null) return new Outcome(false, running, running, cannot, false, Result.NOT_HERE);
+        Path root = ROOT.get();
         if (root == null) return new Outcome(false, running, running, "cannot find the install root (no lib/ beside this jar)", false, Result.NOT_HERE);
         return guarded(lockFile(), pendingFile(), () -> nowLocked(root, version, restart, out));
     }
@@ -341,7 +558,7 @@ public final class Updater {
         if (Version.compare(target, have) <= 0) return new Outcome(false, have, target, "already " + have, false, Result.CURRENT);
         try {
             out.println("researchzosho: updating " + have + " to " + target);   // "to", not an arrow: a Windows console has no arrow and printed "?"
-            String base = System.getenv("RESEARCHZOSHO_DOWNLOAD_BASE");
+            String base = BASE != null ? BASE : System.getenv("RESEARCHZOSHO_DOWNLOAD_BASE");
             return install(Service.os(), root, have, target, base == null || base.isBlank() ? "https://github.com/" + REPO + "/releases/download/v" + target : base,
                     restart, Places.live(), out, Updater::startDetached);
         } catch (Exception e) {
@@ -394,6 +611,14 @@ public final class Updater {
                 deleteTree(dir);   // a folder an attempt left that did not finish
                 Files.move(fresh, dir, StandardCopyOption.ATOMIC_MOVE);   // beside the install, on the same drive: one rename
             }
+            String fails = STARTS.test(l, target);   // before anything points at it: a version that does not start never runs
+            if (fails != null) {
+                if (work != null) deleteTree(dir);   // fetched now: not kept; a version kept from before stays as it was
+                hold(target);
+                String said = target + " did not start (" + fails + "), so " + from + " runs on as it was; the automatic update does not take " + target + ", and takes the release after it";
+                out.println("researchzosho: " + said);
+                return new Outcome(false, have, have, said, false, Result.FAILED);
+            }
             if (flat && !l.windows()) migrate(l, from, out);   // the first layout's files into versions/<from>, by hard links: the running program keeps its own
             point(l, target);
             if (!l.windows()) launchers(l);
@@ -403,14 +628,96 @@ public final class Updater {
                 String model = modelUpgrade(l, out);   // a machine that serves only the model: its model server brought up to the new version here, since no service start of the library will
                 String note = "updated to " + target + "; " + from + " stays beside it as the way back (researchzosho update back)" + (model.isEmpty() ? "" : "; " + model);
                 String oldImage = Searx.oldImageAtUpdate();   // the search container's image, fetched long ago: its line, with the update's own message
-                return new Outcome(true, have, target, note + (restart ? "; " + restartOnto(target, out) : "; restart the service to run it") + (oldImage.isEmpty() ? "" : "\n" + oldImage));
+                long since = System.currentTimeMillis();
+                String restarted = restart ? restartOnto(target, out) : "restart the service to run it";
+                if (restart && restarted.startsWith(SERVICE_RESTARTED) && !answers(target, since)) return wentBack(l, have, from, target, out);
+                // told once it stands: the automatic update runs in a program of its own, which the restart does not end
+                Version.afterUpdate(target);
+                return new Outcome(true, have, target, note + "; " + restarted + (oldImage.isEmpty() ? "" : "\n" + oldImage));
             }
             Windows w = windows(l, flat, from, target, restart, places, out, starter, work);
             handed = w.handed();
+            Version.afterUpdate(target);   // once the helper that finishes the update has started: an update that went no further is not told
             return new Outcome(true, have, target, w.note(), w.handed());
         } finally {
             if (!handed && work != null) deleteTree(work);
         }
+    }
+
+    /** Whether a version starts: null when it does, else why not, in a few words. A test stands in its own. */
+    interface Starts { String test(Layout l, String version); }
+    static volatile Starts STARTS = Updater::starts;
+    /** How long a new version has to say its version, and how long a restarted service has to answer. */
+    static volatile long START_WAIT_MS = 120_000, ANSWER_WAIT_MS = 600_000;
+
+    /**
+     * Whether the new version starts: its own launcher, asked for its version, says it within two minutes. It asks nothing of the network
+     * (its update setting is off for this run). A layout of another system than this one is a test's, and is not started.
+     */
+    static String starts(Layout l, String version) {
+        if (l.os() != Service.os()) return null;
+        Path launcher = l.versions().resolve(version).resolve("bin").resolve(l.windows() ? "researchzosho.bat" : "researchzosho");
+        if (!Files.isRegularFile(launcher)) return "it has no launcher";
+        Path said = null;
+        try {
+            said = Files.createTempFile("researchzosho-starts", ".txt");
+            ProcessBuilder pb = new ProcessBuilder(l.windows() ? List.of("cmd.exe", "/d", "/c", launcher.toString(), "--version") : List.of("sh", launcher.toString(), "--version"))
+                    .redirectErrorStream(true).redirectOutput(said.toFile()).redirectInput(ProcessBuilder.Redirect.from(new File(l.windows() ? "NUL" : "/dev/null")));
+            pb.environment().put(SETTING, "off");
+            if (System.getenv("JAVA_HOME") == null) pb.environment().put("JAVA_HOME", System.getProperty("java.home"));
+            Process p = pb.start();
+            if (!p.waitFor(START_WAIT_MS, TimeUnit.MILLISECONDS)) { p.destroyForcibly(); return "it did not say its version within " + (START_WAIT_MS / 1000) + " seconds"; }
+            String o = Files.readString(said, StandardCharsets.UTF_8).strip();
+            if (p.exitValue() == 0 && o.contains(version)) return null;
+            String last = o.isEmpty() ? "" : o.lines().reduce((a, b) -> b).orElse("");
+            return "exit " + p.exitValue() + (last.isEmpty() ? "" : ": " + (last.length() > 200 ? last.substring(0, 200) + "…" : last));
+        } catch (IOException e) { return e.getMessage(); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); return "interrupted"; }
+        finally { if (said != null) { try { Files.deleteIfExists(said); } catch (IOException ignored) { } } }
+    }
+
+    /** The mark a service writes once it answers: the version, and when. */
+    static Path answeringMark() { return Config.home().resolve("service-answering"); }
+
+    /** A service that answers says so (2026-12-16): the version that answers, and when, so an update that restarted it sees it come back. */
+    public static void answering() {
+        try { AtomicWrite.text(answeringMark(), Version.running() + " " + System.currentTimeMillis() + "\n"); } catch (IOException | RuntimeException ignored) { }
+    }
+
+    /** Whether the service, restarted at {@code since}, answers as {@code version} within the wait. */
+    static boolean answers(String version, long since) {
+        long until = System.currentTimeMillis() + ANSWER_WAIT_MS;
+        while (true) {
+            try {
+                String[] m = Files.readString(answeringMark(), StandardCharsets.UTF_8).strip().split("\\s+");
+                if (m.length == 2 && m[0].equals(version) && Long.parseLong(m[1]) >= since) return true;
+            } catch (IOException | RuntimeException notYet) { }
+            if (System.currentTimeMillis() >= until) return false;
+            try { Thread.sleep(500); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+        }
+    }
+
+    /**
+     * A new version that did not answer after its restart: the one before runs again, the service restarts onto it, and the new one is held
+     * back, so the automatic update does not take it again; the release after it, it takes.
+     */
+    static Outcome wentBack(Layout l, String have, String from, String target, PrintStream out) {
+        try {
+            point(l, from);
+            launchers(l);
+        } catch (IOException e) {
+            return new Outcome(false, have, target, target + " did not answer after the restart, and the pointer could not be put back to " + from + " (" + e.getMessage() + "): researchzosho update back", false, Result.FAILED);
+        }
+        hold(target);
+        String said = target + " did not answer within " + (ANSWER_WAIT_MS >= 60_000 ? ANSWER_WAIT_MS / 60_000 + " minutes" : ANSWER_WAIT_MS / 1000 + " seconds") + " after the restart, so " + from + " runs again";
+        out.println("researchzosho: " + said);
+        String again = restartOnto(from, out);
+        return new Outcome(false, have, from, said + " (" + again + "); the automatic update does not take " + target + ", and takes the release after it", false, Result.FAILED);
+    }
+
+    /** Holds {@code version} back from the automatic update: it goes back from it, and takes the release after it. */
+    static void hold(String version) {
+        try { Files.createDirectories(heldMark().getParent()); Files.writeString(heldMark(), version + "\n", StandardCharsets.UTF_8); } catch (IOException ignored) { }
     }
 
     /**
@@ -444,6 +751,22 @@ public final class Updater {
     static boolean libraryServiceHere() {
         Path home = Path.of(System.getProperty("user.home"));
         return Service.os() == Service.Os.macos ? Files.isRegularFile(home.resolve("Library").resolve("LaunchAgents").resolve(Service.MAC_LABEL + ".plist")) : libraryUnitInstalled();
+    }
+
+    /**
+     * Whether the library's own service is installed here and runs. The automatic update restarts no other: a service its person stopped
+     * stays stopped, and runs the new version when they start it. Windows looks for the running server itself ({@link #windows}).
+     */
+    static boolean serviceRuns() {
+        if (!libraryServiceHere()) return false;
+        if (Service.os() == Service.Os.windows) return true;
+        try {
+            ByteArrayOutputStream said = new ByteArrayOutputStream();
+            boolean mac = Service.os() == Service.Os.macos;
+            int rc = Service.exec(mac ? List.of("launchctl", "print", "gui/" + Service.uid() + "/" + Service.MAC_LABEL) : List.of("systemctl", "--user", "is-active", Service.NAME), new PrintStream(said, true, StandardCharsets.UTF_8));
+            return rc == 0 && (!mac || said.toString(StandardCharsets.UTF_8).contains("state = running"));   // launchctl names a loaded agent that does not run too
+        } catch (IOException e) { return false; }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
     }
 
     static final String SERVICE_RESTARTED = "the service restarted";
@@ -618,11 +941,13 @@ public final class Updater {
         if (prev == null) return new Outcome(false, have, have, "no version older than " + have + " is kept; nothing was changed", false, Result.FAILED);
         if (Version.compare(prev, READS_ENCRYPTED) < 0 && encryptedHere()) return new Outcome(false, have, have, EncryptionWords.terminal(EncryptionWords.UPDATE_BACK, prev), false, Result.FAILED);   // that version takes an encrypted library for an empty one (stage 4b)
         point(l, prev);
-        try { Files.createDirectories(heldMark().getParent()); Files.writeString(heldMark(), have + "\n", StandardCharsets.UTF_8); } catch (IOException ignored) { }
+        hold(have);
         out.println("researchzosho: " + prev + " runs again; " + have + " stays beside it");
-        String stays = "back to " + prev + "; " + have + " stays beside it, the auto-update does not take it again, and researchzosho update now goes to it again";
-        if (!l.windows()) return new Outcome(true, have, prev, stays + (restart ? "; " + restartOnto(prev, out) : "; restart the service to run it"));
+        String stays = "back to " + prev + "; " + have + " stays beside it, the automatic update leaves " + have + " alone and takes the release after it, and researchzosho update now goes to it again";
+        // a change of version as an update is one: told at once, with the version that now runs (the older one's own first check would tell it a day later)
+        if (!l.windows()) { Version.afterUpdate(prev); return new Outcome(true, have, prev, stays + (restart ? "; " + restartOnto(prev, out) : "; restart the service to run it")); }
         Windows w = windows(l, false, have, prev, restart, places, out, starter, null);
+        Version.afterUpdate(prev);
         return new Outcome(true, have, prev, stays + ". " + w.note(), w.handed());
     }
 
@@ -643,21 +968,44 @@ public final class Updater {
     /** A wait before the night's check: from none to an hour, never more. */
     static long nightWait(Random r) { return r.nextLong(NIGHT_SPREAD_MS + 1); }
 
+    /** How much longer than its own wait a night waits for the last check to be a day old: an hour of summer time, a scheduler that woke early. */
+    static final long NIGHT_SLACK_MS = 2 * 3_600_000L;
     /**
-     * The nightly road, after the housekeeping (0.8.8): unless updates are off, a random wait of up to an hour, then the day's check for a
-     * newer version when it is due (at most one a day, whatever asked before), and in auto mode the update. In check mode too, so that a
-     * service nobody opens a page of still learns of a release, and is counted. Returns what the auto mode did, or "".
+     * How much later than the day a service whose nights are on makes the check on its own ({@link Version#checksOnItsOwn}): its night
+     * makes it, up to the slack above and an hour of summer time after the day, and this only catches a day whose night did not come (a
+     * machine that is off at night).
+     */
+    public static final long NIGHT_GRACE_MS = 3 * 3_600_000L;
+
+    /**
+     * The night's check, the nightly road's and the account service's: this install's own wait (drawn once, the same every night, so the
+     * nights' checks lie a day apart); then, when the last check is less than a day old by a little, until it is a day old; then the day's
+     * check. Before 2026-12-16 each night drew a new wait, and a night whose wait was shorter than the night before's found the day not
+     * over and made no check: the next came a night later, and in auto mode a release was taken a night late. A check made at another
+     * hour of the day (a page, status) is not waited for: that day's check is made.
+     */
+    static String nightCheck() throws InterruptedException {
+        sleeper.sleep(Version.nightWait(NIGHT_SPREAD_MS, () -> nightWait(nightRandom)));
+        long left = Version.dueIn();
+        if (left > 0 && left <= NIGHT_SLACK_MS) sleeper.sleep(left);
+        return Version.checkIfDue();
+    }
+
+    /**
+     * The nightly road, after the housekeeping (0.8.8): unless updates are off, this install's own wait of up to an hour, then the day's
+     * check for a newer version when it is due (at most one a day, whatever asked before), and in auto mode the update. In check mode too,
+     * so that a service nobody opens a page of still learns of a release, and is counted. Returns what the auto mode did, or "".
      */
     public static String nightly(LibraryStore store) {
         if (mode().equals("off")) return "";
-        try { sleeper.sleep(nightWait(nightRandom)); }
+        String latest;
+        try { latest = nightCheck(); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); return ""; }
-        String latest = Version.checkIfDue();
         return maybeAuto(store, latest);
     }
 
     /**
-     * The account service's own daily check (0.8.8): at {@code hour} every day, after the same random wait, when it is due. The libraries
+     * The account service's own daily check (0.8.8): at {@code hour} every day, after this install's own wait, when it is due. The libraries
      * under the service make none; the service checks, with its one id. A daemon thread, which never keeps a program alive.
      */
     public static Thread dailyCheck(int hour) {
@@ -666,8 +1014,7 @@ public final class Updater {
                 try {
                     Thread.sleep(Math.max(60_000, Crews.millisUntil(hour, ZonedDateTime.now())));
                     if (mode().equals("off")) continue;
-                    sleeper.sleep(nightWait(nightRandom));
-                    Version.checkIfDue();
+                    nightCheck();
                 } catch (InterruptedException e) { return; }
                 catch (RuntimeException e) { /* the next day tries again; the check keeps its own record of what failed */ }
             }
@@ -679,26 +1026,29 @@ public final class Updater {
     /** The auto mode's turn: after the housekeeping, at once, whether or not a job runs (the jobs resume after the restart). Returns what it did, or "". */
     static String maybeAuto(LibraryStore store, String latest) {
         if (!mode().equals("auto")) return "";
-        boolean release = Version.isRelease();
-        if (!release) latest = null;
-        Path root = root();
-        String whyNot = whyNot(release, latest, root == null ? Version.string() : installedVersion(root), held());
-        if (!whyNot.isEmpty()) { Crews.log(store, "update", "auto: " + whyNot, 0); return ""; }   // said, so a night that did nothing is never silent
-        var buf = new ByteArrayOutputStream();
-        Outcome o = now(latest, true, new PrintStream(buf, true));
-        Crews.log(store, "update", o.note(), 0);
-        // Windows: the helper starts the service again once this server has ended
-        if (o.finishesAfterExit()) Runtime.getRuntime().exit(0);
-        return o.note();
+        String did = autoTurn(latest);
+        // said, so a night that did nothing is never silent; the update itself runs apart, and restarts this service when it is done
+        if (store != null) Crews.log(store, "update", did.isEmpty() ? "auto: up to date (" + Version.running() + ")" : did, 0);
+        return did;
     }
 
     /** Why the auto mode does nothing tonight, in a line for the log; "" when a newer release should be installed. {@code held}: the version gone back from. */
     static String whyNot(boolean release, String latest, String installed, String held) {
         if (!release) return "this is not an installed release, so nothing is installed";
-        if (latest == null) return "the latest release could not be read from researchzosho.org or GitHub; the next try is tomorrow night";
+        if (latest == null) return "the latest release could not be read from researchzosho.org or GitHub; the next try is a day later";
         if (Version.compare(latest, installed) <= 0) return "up to date (" + installed + ")";
-        if (held != null && Version.compare(latest, held) <= 0) return "you went back from " + held + " with researchzosho update back, so the auto-update waits for a release newer than it; researchzosho update now installs " + latest;
+        if (held != null && Version.compare(latest, held) <= 0)
+            return held + " is held back (gone back from with researchzosho update back, or it did not start or answer), so the automatic update waits for the release after it; researchzosho update now installs " + latest;
         return "";
+    }
+
+    /** The mode in a line for a person: what it does, whether it is the default, and the one command that changes it. */
+    public static String modeLine() {
+        return switch (mode()) {
+            case "auto" -> "auto" + (modeSet() ? "" : " (the default)") + ": a new release is installed by itself beside this one, and runs from the next start; " + AUTO_OFF + " turns it off";
+            case "off" -> "off: no check and no update; researchzosho settings set update check turns the check on again";
+            default -> "check" + (modeSet() ? "" : " (the default of an account service)") + ": a new release is said, and installed by researchzosho update now; researchzosho update auto on installs it by itself";
+        };
     }
 
     /**

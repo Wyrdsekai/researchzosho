@@ -211,7 +211,7 @@ class UpdaterTest {
         assertEquals("0.1.1 now", run(root.resolve("bin").resolve("researchzosho"), "now"));
         assertEquals(List.of("0.1.1", "0.1.2"), l.installed(), "the one gone back from stays beside it");
         assertEquals("0.1.2", Updater.held());
-        assertTrue(Updater.whyNot(true, "0.1.2", "0.1.1", Updater.held()).startsWith("you went back from 0.1.2 with researchzosho update back"), "the auto-update leaves it");
+        assertTrue(Updater.whyNot(true, "0.1.2", "0.1.1", Updater.held()).startsWith("0.1.2 is held back (gone back from with researchzosho update back"), "the auto-update leaves it");
         assertEquals("", Updater.whyNot(true, "0.1.3", "0.1.1", Updater.held()), "a newer one it takes");
         // update now goes to it again, from what is kept: nothing is downloaded (no server answers)
         var out = new ByteArrayOutputStream();
@@ -295,9 +295,9 @@ class UpdaterTest {
     }
 
     @Test
-    void theModeIsCheckUnlessSetAndTheStatusSaysSo() {
-        assertEquals("check", Updater.mode());
-        assertTrue(Updater.status().contains("installed:") && Updater.status().contains("mode:      check"), Updater.status());
+    void theModeIsAutoUnlessSetAndTheStatusSaysSo() {
+        assertEquals("auto", Updater.mode(), "the program updates itself unless the person says no (2026-12-16)");
+        assertTrue(Updater.status().contains("installed:") && Updater.status().contains("mode:      auto (the default): "), Updater.status());
     }
 
     @Test
@@ -356,7 +356,7 @@ class UpdaterTest {
     @Test
     void aNightThatDoesNothingSaysWhy() {
         assertEquals("this is not an installed release, so nothing is installed", Updater.whyNot(false, "0.6.9", "0.6.8-dev", null));
-        assertEquals("the latest release could not be read from researchzosho.org or GitHub; the next try is tomorrow night", Updater.whyNot(true, null, "0.6.8", null));
+        assertEquals("the latest release could not be read from researchzosho.org or GitHub; the next try is a day later", Updater.whyNot(true, null, "0.6.8", null));
         assertEquals("up to date (0.6.8)", Updater.whyNot(true, "0.6.8", "0.6.8", null));
         assertEquals("up to date (0.6.8)", Updater.whyNot(true, "0.6.7", "0.6.8", null));
         assertEquals("", Updater.whyNot(true, "0.6.9", "0.6.8", null), "a newer release: install it, whether or not a job runs");

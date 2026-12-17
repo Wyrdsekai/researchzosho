@@ -33,6 +33,7 @@ public final class NoLiveChecks implements BeforeEachCallback {
     @Override public void beforeEach(ExtensionContext context) {
         SiteList.use(SiteList.bundled());
         Version.refreshes = false;   // no test asks GitHub which release is the latest, whatever home it makes for itself
+        Version.stopOnItsOwn();   // nor does the daily check of a stdio MCP server or a service an earlier test started in this program
         ContentJudge.use(NO);
         CareerCut.NEAR = (city, within, km) -> new CareerCut.Towns("", List.of());   // no test asks Wikidata for the towns near a city, the record's own among them, unless it sets its own
         CareerCut.noSettlementLookUps();   // nor for the town of a remote posting (0.8.5)

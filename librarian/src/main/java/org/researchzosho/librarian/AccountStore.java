@@ -74,7 +74,7 @@ public final class AccountStore implements AutoCloseable {
     public static AccountStore open(String where) throws IOException {
         String w = where == null ? "" : where.strip();
         try {
-            if (w.startsWith("postgresql://") || w.startsWith("postgres://") || w.startsWith("jdbc:postgresql:")) {
+            if (onServer(w)) {
                 Connection c = DriverManager.getConnection(jdbc(w));
                 AccountSchema.apply(c);
                 return new AccountStore(c, false, null);
@@ -113,6 +113,9 @@ public final class AccountStore implements AutoCloseable {
             }
         }
     }
+
+    /** Whether a store is kept by a database server (an address); otherwise it is a file on this machine. */
+    static boolean onServer(String where) { return where.startsWith("postgresql://") || where.startsWith("postgres://") || where.startsWith("jdbc:postgresql:"); }
 
     /** {@code postgresql://user:pw@host/db} as JDBC takes it; a JDBC address as it is. */
     static String jdbc(String w) {
@@ -697,6 +700,60 @@ public final class AccountStore implements AutoCloseable {
         Map<String, String> m = new TreeMap<>();
         for (String[] kv : query("SELECT key, value FROM service_settings ORDER BY key", r -> new String[]{r.getString(1), r.getString(2)})) m.put(kv[0], kv[1]);
         return m;
+    }
+
+    // ---- the service's settings as its owner chose them (0.8.11, ServiceChoices) ----
+
+    /** A setting of the whole service as the store keeps it: its value ("" when it was unset: the default holds), when and by whom it was last changed. */
+    public record Choice(String key, String value, long changedAt, String changedBy) { }
+
+    /** The number counted up with every change of the service's settings: a process reads them again only when it moved (0 before the first). */
+    public long choicesVersion() throws IOException { Long n = one("SELECT n FROM service_choices_version WHERE one = 1", r -> r.getLong(1)); return n == null ? 0 : n; }
+
+    /** Every setting of the service the store keeps, by its key. */
+    public Map<String, Choice> choices() throws IOException {
+        Map<String, Choice> m = new TreeMap<>();
+        for (Choice ch : query("SELECT key, value, changed_at, changed_by FROM service_choices ORDER BY key", r -> new Choice(r.getString(1), r.getString(2), r.getLong(3), r.getString(4)))) m.put(ch.key(), ch);
+        return m;
+    }
+
+    /**
+     * One setting of the service written ("" unsets it), and the number counted up, in one step; the value it had before, null when the
+     * store had none. The number is counted up first: in PostgreSQL that locks its row, so of two changes at once the second waits for
+     * the first and reads its value as the one before (a file store takes its write lock at the start of the step anyway).
+     */
+    public synchronized String choose(String key, String value, String by) throws IOException {
+        return inTransaction(() -> {
+            counted();
+            String before = one("SELECT value FROM service_choices WHERE key = ?", r -> r.getString(1), key);
+            if (before == null) update("INSERT INTO service_choices (key, value, changed_at, changed_by) VALUES (?, ?, ?, ?)", key, value, now(), by);
+            else update("UPDATE service_choices SET value = ?, changed_at = ?, changed_by = ? WHERE key = ?", value, now(), by, key);
+            return before;
+        });
+    }
+
+    /**
+     * The settings a process of the service brings at its start, each written only when the store has no word for it yet, all in one step:
+     * of two processes starting together, the first one's values stand and the second's go in only where the first had none (the number,
+     * counted up first, holds the second back until the first is done, as in {@link #choose}). The keys written, in order.
+     */
+    public synchronized List<String> chooseWhereNone(Map<String, String> values, String by) throws IOException {
+        if (values.isEmpty()) return List.of();
+        return inTransaction(() -> {
+            counted();
+            List<String> written = new ArrayList<>();
+            for (Map.Entry<String, String> e : values.entrySet()) {
+                if (one("SELECT 1 FROM service_choices WHERE key = ?", r -> r.getInt(1), e.getKey()) != null) continue;
+                update("INSERT INTO service_choices (key, value, changed_at, changed_by) VALUES (?, ?, ?, ?)", e.getKey(), e.getValue(), now(), by);
+                written.add(e.getKey());
+            }
+            return written;
+        });
+    }
+
+    /** The number counted up; its row is written by the first change (two first changes at once: one is refused, and its step is tried again). */
+    private void counted() throws IOException {
+        if (update("UPDATE service_choices_version SET n = n + 1 WHERE one = 1") == 0) update("INSERT INTO service_choices_version (one, n) VALUES (1, 1)");
     }
 
     /** What was set aside at this path; null when nothing is written down there. */

@@ -99,13 +99,16 @@ class InstallCountProcessTest {
     long ids() { return site.stream().filter(s -> s.contains("&id=")).count(); }
 
     /** The reader's probe 3, as a test: short commands, hour after hour, and a site slower than the command. */
+    /** The command's limit where the site is slower than it: long enough for a program just started on a busy machine to have asked (half a second was not). */
+    static final String LIMIT = "5000";
+
     @Test
     void aCommandThatEndsSoonStartsNothingAndACheckItsLimitCutOffIsACheckThatFailed() throws Exception {
         run(T0, "short", "0");
         assertEquals(List.of(), site, "status's update line reads the cache and starts no check");
         assertFalse(check().contains("asked = 2"), "and writes no mark");
         delayMs = 30_000; arrived = new CountDownLatch(1); release = new CountDownLatch(1);   // the site answers after the command has ended
-        run(T0 + HOUR, "end", "500");
+        run(T0 + HOUR, "end", LIMIT);
         assertTrue(arrived.await(30, TimeUnit.SECONDS));
         assertEquals(1, site.size());
         assertEquals(1, ids(), "the day's id went with it");
@@ -127,7 +130,7 @@ class InstallCountProcessTest {
     @Test
     void aSlowSiteGetsOneRequestNotOneFromEveryCommand() throws Exception {
         delayMs = 60_000; arrived = new CountDownLatch(1); release = new CountDownLatch(1);
-        for (int i = 0; i < 3; i++) run(T0 + 25 * HOUR + i * MIN, "end", "500");
+        for (int i = 0; i < 3; i++) run(T0 + 25 * HOUR + i * MIN, "end", LIMIT);
         assertTrue(arrived.await(30, TimeUnit.SECONDS));
         assertEquals(1, site.size(), "three commands a minute apart, the site slower than their limit: one request");
         assertTrue(check().contains("failed = " + Instant.ofEpochMilli(T0 + 25 * HOUR)), check());
@@ -137,6 +140,22 @@ class InstallCountProcessTest {
         run(T0 + 26 * HOUR, "end", "20000");
         assertEquals(2, site.size(), "the next, after the back-off");
         assertTrue(check().contains("asked = " + Instant.ofEpochMilli(T0 + 26 * HOUR)) && check().contains("failed = \n"), "answered: the failure forgotten");
+    }
+
+    /** A host that starts the stdio MCP server twice at the same moment (two sessions opened together): one check, not two. */
+    @Test
+    void twoServersStartedAtOnceMakeOneCheck() throws Exception {
+        delayMs = 1_500; arrived = new CountDownLatch(1); release = new CountDownLatch(1);   // a check takes a second and a half: the two overlap
+        Process a = child(T0, "own", "5000"), b = child(T0, "own", "5000");
+        for (Process p : List.of(a, b)) {
+            assertTrue(p.waitFor(120, TimeUnit.SECONDS), "the program ended");
+            assertEquals(0, p.exitValue(), new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+        }
+        assertEquals(1, site.size(), "two servers at one time: one check " + site);
+        assertEquals(1, ids());
+        assertTrue(check().contains("asked = " + Instant.ofEpochMilli(T0)), check());
+        run(T0 + HOUR, "own", "3000");
+        assertEquals(1, site.size(), "a third an hour later: none, the file holds the day");
     }
 
     @Test

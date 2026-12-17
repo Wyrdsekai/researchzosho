@@ -51,7 +51,7 @@ import java.util.regex.Pattern;
 /**
  * The quick answer ({@code library_quick}, {@code researchzosho quick}): a question in, one checked answer out in seconds, nothing kept on
  * the shelves. For an agent that needs an answer it can act on now, where a research run takes many minutes and writes a report for a
- * person (docs/DESIGN_AGENTS_FIRST.md).
+ * person.
  *
  * <ol>
  *   <li><b>Search.</b> The question as typed is searched at once; beside it one small model call proposes up to two more short keyword

@@ -2743,7 +2743,7 @@ public final class Researcher {
      * </ul>
      * Not needs, and not marked: the run's own counts and allowances read in turn order (the paid searches' monthly limits, the writer's
      * fetch allowance, a reader's allowance of Firecrawl and archive lookups, the turns), and the addresses given so far, which an
-     * address the model wrote can only have come from before this turn (docs/DESIGN_AGENTS_FIRST.md §10).
+     * address the model wrote can only have come from before this turn.
      */
     static List<Long> actionNeeds(String name, String how, boolean writer, boolean served, String page, List<Acted> before) {
         List<Long> out = new ArrayList<>();

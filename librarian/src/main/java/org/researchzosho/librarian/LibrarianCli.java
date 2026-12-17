@@ -794,7 +794,12 @@ public final class LibrarianCli {
         System.out.println("  " + Share.statusLine());
         System.out.println("  " + PhoneCli.statusLine());
         InstallCount.atServiceStart(System.out);   // the install count, a line; in the container image the notice itself, once (0.8.8)
-        Version.checksInTheBackground();   // a service: its pages start the day's check in the background, at most once a day (0.8.8)
+        // a service: its pages start the day's check in the background, at most once a day (0.8.8); and it makes the check on its own, so one
+        // whose nights are off, or whose machine is off at night, and whose pages nobody opens, still makes it (2026-12-16)
+        // the update's own turn after each check it makes (2026-12-16): with nights off, or a night that did not come, a release is still taken
+        LibraryStore served = store;
+        Version.checksOnItsOwn(hour < 0 ? 0 : Updater.NIGHT_GRACE_MS, latest -> Updater.maybeAuto(served, latest));
+        Updater.answering();   // it answers: an update that restarted it sees the new version come back
         d.join();
         String gaveUp = d.gaveUpLine();   // another process holds the library: said in one line, and an end that is not a success
         if (gaveUp != null) { System.err.println(gaveUp); return GAVE_UP; }
@@ -868,10 +873,15 @@ public final class LibrarianCli {
             if (Remote.connected()) return Remote.run(args, System.out, System.err);
             // several accounts (0.8.0): the accounts command, and with the setting on, serve is the account service in place of one library's
             // daemon. A library the service starts is told so by a flag (--vouched-by), never by the setting, and goes on below as a library.
-            if (verb.equals("accounts")) return AccountsCli.run(args, System.out, System.err);
+            if (verb.equals("accounts")) { try (ServiceChoices.Held held = ServiceChoices.forCommand(args)) { return AccountsCli.run(args, System.out, System.err); } }   // by the whole service's settings (0.8.11)
             if (verb.equals("node")) return AccountsCli.node(args, System.out, System.err);   // a node of an account service (0.8.0)
             if (verb.equals("serve") && AccountService.on() && !Arrays.asList(args).contains("--vouched-by")) return AccountsCli.serve(args, baseUrl, System.out, System.err);
         } catch (IOException e) { System.err.println(e.getMessage()); return 1; }
+        // with accounts on, settings, models and status read the whole service's settings from its store and write them there (0.8.11)
+        try (ServiceChoices.Held held = ServiceChoices.forCommand(args)) { return dispatchHere(args, baseUrl, model, verb); }
+    }
+
+    private static int dispatchHere(String[] args, String baseUrl, String model, String verb) {
         LibraryStore store = LibraryStore.open();
         if (verb.equals("setup")) {
             boolean yes = false, service = true, claude = true; int port = LibrarianDaemon.DEFAULT_PORT;
@@ -906,7 +916,9 @@ public final class LibrarianCli {
                 } else {
                     System.out.println("no library at " + store.root() + " — run `researchzosho init` to create one");
                     if (verb.equals("status") && AccountService.on() && !AppSignIn.statusLine().isEmpty()) System.out.println("  " + AppSignIn.statusLine());
-                    if (verb.equals("status")) System.out.println("  " + InstallCount.statusLine());   // the count is the machine's, with or without a library (0.8.8)   // a machine that serves accounts alone: whether apps sign in (2026-12-05)
+                    if (verb.equals("status")) for (String line : ServiceChoices.overruled()) System.out.println("  " + line);   // what this machine says otherwise than the whole service (0.8.11)
+                    if (verb.equals("status")) { System.out.println("  " + InstallCount.statusLine()); System.out.println("  updates: " + Updater.modeLine()); }   // the count is the machine's, with or without a library (0.8.8)   // a machine that serves accounts alone: whether apps sign in (2026-12-05)
+                    if (verb.equals("status")) for (String line : PersonNotice.forStatus()) System.out.println("  " + line);   // a message from the project, a newer version not taken by itself (0.8.11)
                     return verb.equals("status") ? 0 : 1;
                 }
             }
@@ -934,7 +946,7 @@ public final class LibrarianCli {
                     System.out.println("library created at " + store.root());
                     System.out.println("Research runs now save their drafts here.");
                 }
-                case "status" -> { status(store); String up = Version.updateNotice(); if (!up.isEmpty()) System.out.println("\n" + up);
+                case "status" -> { status(store); String up = Version.updateNotice(); if (!up.isEmpty() && !PersonNotice.statusSaysTheUpdate()) System.out.println("\n" + up);   // said already, with this install's own step (0.8.11)
                     String again = up.isEmpty() ? "" : Jobs.beginsAgainOnUpdate(store, Chrome.now());   // before an update is taken: what begins again after it (0.8.5)
                     if (!again.isEmpty()) System.out.println(again);
                     // what an upgrade did to the search settings, said once
@@ -1983,6 +1995,7 @@ public final class LibrarianCli {
                         case "now" -> {
                             boolean restart = !Arrays.asList(args).contains("--no-restart");
                             String ver = null; for (int i = 3; i < args.length; i++) if (args[i].matches("\\d+\\.\\d+\\.\\d+")) ver = args[i];
+                            if (Arrays.asList(args).contains("--auto")) return Updater.autoNow(ver, store);   // the automatic update's own program: its words go to its log
                             Updater.unhold();   // asked for by hand: a version gone back from is no longer held back
                             String again = restart ? Jobs.beginsAgainOnUpdate(store, Chrome.now()) : "";   // said before the restart, so nobody is surprised after it (0.8.5)
                             if (!again.isEmpty()) (json ? System.err : System.out).println(again);
@@ -2290,9 +2303,13 @@ public final class LibrarianCli {
         if (waiting > 0) System.out.println("  access requests waiting: " + waiting + "   (researchzosho reader requests)");
         System.out.println("  " + Share.statusLine());
         System.out.println("  " + InstallCount.statusLine());   // on or off, and when the id was last sent (0.8.8)
+        System.out.println("  updates: " + Updater.modeLine() + (Updater.cannotReplace() != null && Version.isRelease() ? "; " + Updater.cannotReplace() : ""));   // 2026-12-16
+        if (Updater.tellDue()) Updater.told("status");
+        for (String line : PersonNotice.forStatus()) System.out.println("  " + line);   // a message from the project while it holds, and a newer version this install does not take by itself, with its step (0.8.11)
         System.out.println("  " + AgentTools.statusLine(ChatShown.address(store)));   // where an assistant connects, and what it is shown there (2026-12-05)
         System.out.println("  " + ServedSkill.statusLine());   // and whether it is handed the skill with the connection (2026-12-05)
         if (AccountService.on() && !AppSignIn.statusLine().isEmpty()) System.out.println("  " + AppSignIn.statusLine());   // and, with accounts on, whether its own app signs in (2026-12-05)
+        for (String line : ServiceChoices.overruled()) System.out.println("  " + line);   // and what this machine says otherwise than the whole service (0.8.11)
         String agents = AgentTools.saidNow();
         if (!agents.isEmpty()) System.out.println("  " + agents);
         String[] pageCheck = ContentJudge.ownPageSeat();   // the page check on a model server of its own: said, since it is not the research model
@@ -2615,6 +2632,7 @@ public final class LibrarianCli {
     static final int CHAT_STATUS_MINUTES = Math.max(1, Config.getInt("RESEARCHZOSHO_CHAT_STATUS_MINUTES", 5));
 
     static int chat(LibraryStore store, String[] args, String baseUrl, String model) throws Exception {
+        if (InstallCount.TERMINAL.getAsBoolean()) Version.checksOnItsOwn(0, Updater::autoTurn);   // a chat that stays open for days is kept up to date too (2026-12-16)
         Librarian.Session session = null;
         for (int i = 2; i < args.length; i++) {
             if (args[i].equals("--new")) session = Librarian.Session.open(store);
@@ -3069,19 +3087,19 @@ public final class LibrarianCli {
                     a.put("op", "add"); a.put("name", args[3]); a.put("drive", args[4]); a.put("model", args[5]);
                     for (int i = 6; i + 1 < args.length; i += 2) switch (args[i]) { case "--prices" -> a.put("prices", args[i + 1]); case "--effort" -> a.put("effort", args[i + 1]); case "--cap" -> a.put("cap", args[i + 1]); case "--note" -> a.put("note", args[i + 1]); case "--sees" -> a.put("sees", args[i + 1]); default -> { System.err.println("unknown flag " + args[i]); return 2; } }
                     JsonNode r = p.models(a);
-                    System.out.println(r.path("note").asText());
+                    System.out.println(r.path("note").asText() + ServiceChoices.heldSaid());
                     return 0;
                 }
                 case "set" -> {
                     if (args.length < 5) { System.err.println("usage: researchzosho models set <name> [--address a] [--model m] [--prices in/out/cache | --prices list] [--effort e] [--cap dollars] [--note text] [--tier A|B|C] [--sees yes|no]"); return 2; }
                     a.put("op", "add"); a.put("name", args[3]);
                     for (int i = 4; i + 1 < args.length; i += 2) switch (args[i]) { case "--tier" -> a.put("tier", args[i + 1]); case "--address", "--drive" -> a.put("drive", args[i + 1]); case "--model" -> a.put("model", args[i + 1]); case "--prices" -> a.put("prices", args[i + 1]); case "--effort" -> a.put("effort", args[i + 1]); case "--cap" -> a.put("cap", args[i + 1]); case "--note" -> a.put("note", args[i + 1]); case "--sees" -> a.put("sees", args[i + 1]); default -> { System.err.println("unknown flag " + args[i]); return 2; } }
-                    System.out.println(p.models(a).path("note").asText());
+                    System.out.println(p.models(a).path("note").asText() + ServiceChoices.heldSaid());
                     return 0;
                 }
                 case "remove" -> {
                     if (args.length < 4) { System.err.println("usage: researchzosho models remove <name>"); return 2; }
-                    System.out.println(p.models(a.put("op", "remove").put("name", args[3])).path("note").asText());
+                    System.out.println(p.models(a.put("op", "remove").put("name", args[3])).path("note").asText() + ServiceChoices.heldSaid());
                     return 0;
                 }
                 case "key" -> {
@@ -3184,7 +3202,8 @@ public final class LibrarianCli {
                 System.out.println("Settings of this library (" + r.path("config_file").asText() + "). A key is shown only as set or not.");
                 for (JsonNode s : r.path("settings")) {
                     String v = s.path("value").asText("");
-                    System.out.println("  " + s.path("name").asText() + (v.isEmpty() ? "  (not set" + (s.hasNonNull("example") && !s.path("example").asText().isEmpty() ? "; for example " + s.path("example").asText() : "") + ")" : "  = " + v));
+                    System.out.println("  " + s.path("name").asText() + (v.isEmpty() ? "  (not set" + (s.hasNonNull("example") && !s.path("example").asText().isEmpty() ? "; for example " + s.path("example").asText() : "") + ")" : "  = " + v)
+                            + ServiceChoices.marker(s.path("key").asText()));
                     System.out.println("      " + s.path("what").asText());
                     if (s.hasNonNull("service")) {   // a key: its service's terms as read on the day, the link, this month's use and the last check
                         System.out.println("      " + Character.toUpperCase(s.path("terms").asText().charAt(0)) + s.path("terms").asText().substring(1) + ". Read on " + s.path("checked_on").asText() + ". A key: " + s.path("link").asText() + ". This month: " + s.path("use_this_month").asText("none") + "." + (s.has("last_check") ? " Last check: " + s.path("last_check").path("said").asText() + "." : ""));
@@ -3193,6 +3212,8 @@ public final class LibrarianCli {
                 String mine = r.path("read_in").asText("");
                 System.out.println(mine.isEmpty() ? "You read every report as it was written. researchzosho settings read-in <language> reads each in that language, translated by the model." : "You read every report in " + ReadIn.name(mine) + ". researchzosho settings read-in with no language reads each as it was written.");
                 System.out.println("researchzosho settings set <name> <value> changes one, settings set <name> --file <path> reads it from a file (for a key); unset <name> removes it. The web page /settings and the chat do the same.");
+                if (ServiceChoices.held()) System.out.println("The settings marked as the whole service's are kept in its store, and a change of one holds in every process of the service; one this machine's file sets for now goes into the store at the service's next start. The others are this machine's own.");
+                for (String line : ServiceChoices.overruled()) System.out.println(line);
                 return 0;
             }
             if (op.equals("read-in") || op.equals("read_in")) {   // the person's own language to read reports in
@@ -3217,6 +3238,7 @@ public final class LibrarianCli {
                 }
                 JsonNode r = p.settings(a);
                 System.out.println(r.path("note").asText() + (r.path("set").asBoolean(false) && !r.path("value").asText().isEmpty() ? " (" + r.path("value").asText() + ")" : "")
+                        + ServiceChoices.heldSaid()
                         + (given != null && !given.file().isEmpty() ? " The value was read from " + given.file() + "." : ""));
                 return 0;
             }

@@ -71,11 +71,50 @@ test('an installed program is started with mcp, found through the installer pref
   const home = tmp(); const prefix = path.join(home, 'prefix');
   if (WIN) fakeInstall(path.join(prefix, TOOL), '0.0.1'); else fakeInstall(path.join(prefix, 'share', TOOL), '0.0.1');
   if (!WIN) { fs.mkdirSync(path.join(prefix, 'bin'), { recursive: true }); const w = path.join(prefix, 'bin', TOOL); fs.writeFileSync(w, `#!/bin/sh\nexec "${path.join(prefix, 'share', TOOL, 'bin', TOOL)}" "$@"\n`); fs.chmodSync(w, 0o755); }
+  fs.mkdirSync(path.join(prefix, 'lib', 'python3'), { recursive: true });   // ~/.local and /usr/local have a lib/ of other programs
   const r = await runLauncher({ ...bareEnv(home), [`${ENV}_PREFIX`]: prefix }, '');
   assert.strictEqual(r.status, 0, r.stderr);
   assert.match(r.stdout, /^FAKE mcp\s*$/, r.stdout);
   assert.match(r.stderr, /starting .*mcp \(.* 0\.0\.1\)/, 'the installed version is read off its lib, through the wrapper: ' + r.stderr);
   assert.match(r.stderr, /installed .* is 0\.0\.1, this launcher starts /, 'an install older than the launcher is said out loud: ' + r.stderr);
+});
+
+/** An install of version v that writes down what it was asked besides mcp; returns a run of the launcher and what was asked. */
+async function oldInstall(v, set) {
+  const home = tmp(), root = WIN ? path.join(home, 'prefix', TOOL) : path.join(home, 'prefix', 'share', TOOL), asked = path.join(home, 'asked');
+  fakeInstall(root, v);
+  if (WIN) fs.writeFileSync(path.join(root, 'bin', `${TOOL}.bat`), `@echo off\r\nif "%1"=="mcp" (echo FAKE %*) else (echo %*>>"${asked}")\r\n`);
+  else fs.writeFileSync(path.join(root, 'bin', TOOL), `#!/bin/sh\nif [ "$1" = mcp ]; then echo "FAKE $*"; else echo "$*" >> "${asked}"; echo noise; echo noise >&2; fi\n`);
+  const env = { ...bareEnv(home), [`${ENV}_PREFIX`]: path.join(home, 'prefix') };
+  if (set && set.config !== undefined) fs.writeFileSync(env[`${ENV}_CONFIG`], set.config);
+  if (set && set.env) env[`${ENV}_UPDATE`] = set.env;
+  if (set && set.held) { fs.mkdirSync(path.join(home, `.${TOOL}`), { recursive: true }); fs.writeFileSync(path.join(home, `.${TOOL}`, 'update-held'), set.held + '\n'); }
+  const go = async () => {
+    const r = await runLauncher(env, '');
+    for (let i = 0; i < 20 && !fs.existsSync(asked); i++) await new Promise((x) => setTimeout(x, 50));
+    return { ...r, asked: fs.existsSync(asked) ? fs.readFileSync(asked, 'utf8').trim().split(/\r?\n/) : [] };
+  };
+  return go;
+}
+
+test('an install from before the program updated itself is asked to update, once a day, and the session is left alone', async () => {
+  const go = await oldInstall('0.8.10');
+  const r = await go();
+  assert.match(r.stdout, /^FAKE mcp\s*$/, 'nothing of the update in the protocol: ' + r.stdout);
+  assert.match(r.stderr, /0\.8\.10; .* is being installed beside it/, r.stderr);
+  assert.strictEqual(r.asked.length, 1, r.asked.join('|'));
+  assert.ok(r.asked[0].startsWith(`update now ${RELEASE}`), r.asked[0]);
+  assert.strictEqual((await go()).asked.length, 1, 'once a day');
+});
+
+test('it is not asked when the person chose otherwise, went back from this version, or the update would replace what runs', async () => {
+  for (const [v, set, why] of [['0.8.10', { config: 'RESEARCHZOSHO_UPDATE=check\n' }, 'check'], ['0.8.10', { config: 'update = off\n' }, 'off, the short name'], ['0.8.10', { env: 'off' }, 'off in the environment'],
+    ['0.8.10', { held: RELEASE }, 'gone back from'], ['0.7.1', {}, 'the first layout'], [RELEASE, {}, 'this version'], ['99.0.0', {}, 'a newer one']]) {
+    const r = await (await oldInstall(v, set))();
+    assert.match(r.stdout, /^FAKE mcp\s*$/, r.stdout);
+    assert.deepStrictEqual(r.asked, [], why);
+  }
+  assert.strictEqual((await (await oldInstall('0.8.10', { config: 'RESEARCHZOSHO_UPDATE = auto\n' }))()).asked.length, 1, 'auto: asked');
 });
 
 test('an install that keeps its versions side by side is read off the version current names', async () => {

@@ -124,6 +124,10 @@ case ":$PATH:" in
               "$PREFIX/bin" "$PREFIX" ;;
 esac
 printf '\nnext:  researchzosho setup      # a few questions, then your first document and your first answer\n'
+# it updates itself unless the person says no (2026-12-16): said where it is installed, with the one command that turns it off
+printf '\nResearchZosho updates itself: a new release is installed beside this one within a day of coming out, and runs\n'
+printf 'from the next start; a version that does not start or answer is gone back from by itself.\n'
+printf 'To update only by hand: researchzosho update auto off\n'
 
 # DO_NOT_TRACK on the install command: the install count is off before the program makes its first check (0.8.8)
 case "${DO_NOT_TRACK:-}" in

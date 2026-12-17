@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
+import org.researchzosho.Config;
 import org.researchzosho.Version;
 
 import java.io.IOException;
@@ -157,7 +158,7 @@ final class AccountPages {
                 }
                 OperatorPages.Result r = OperatorPages.post(svc, who, x, form);   // an act on an account or a library (stage 4): asked on a page of its own first
                 if (r != null && !r.page().isEmpty()) { Pages.send(x, 200, r.page()); return; }
-                String note = r != null ? r.note() : operatorPost(svc, who, form), anchor = r != null ? r.anchor() : "caps";
+                String note = r != null ? r.note() : operatorPost(svc, who, form), anchor = r != null ? r.anchor() : "service-settings".equals(form.get("op")) ? "settings" : "caps";
                 Pages.redirect(x, svc.noted(OPERATOR, note, who.session()) + (anchor == null || anchor.isEmpty() ? "" : "#" + anchor));
             }
             default -> Pages.redirect(x, "/account");
@@ -852,8 +853,113 @@ final class AccountPages {
         for (String name : Caps.DEFAULTS.keySet()) b.append("<option value=\"").append(name).append("\">").append(esc(capName(name))).append("</option>");
         b.append("</select></label><label>").append(t("Value")).append("<br><input name=\"value\" size=\"10\"></label><button>").append(t("Set")).append("</button></form>")
          .append("<p class=\"k\">").append(t("An empty value, or the word default, puts the account back on the service's cap.")).append("</p>");
+        serviceSettings(b);
         OperatorPages.audit(b, svc, q);
         return shell(svc, who, t("Every account"), b.toString());
+    }
+
+    // ---- the service's settings an owner changes often (0.8.11) ----
+
+    /**
+     * The part of the page with the whole service's settings an owner changes often: who may make an account, the free calls, the rate
+     * limits, the assistants' sign-in. Each field holds the value every process goes by now; an empty one is the default. A change is
+     * asked as the page's other acts are (the person shows it is them when their last proof is older than five minutes), checked as
+     * settings set checks it, kept in the store for every process (ServiceChoices.change) and written to the audit log.
+     */
+    static void serviceSettings(StringBuilder b) {
+        b.append("<h2 id=\"settings\">").append(t("The service's settings")).append("</h2><p class=\"k\">")
+         .append(t("They hold for every process of the service, on every machine, within seconds of a change. An empty field is the setting's default.")).append("</p>");
+        b.append("<form method=\"post\" action=\"").append(OPERATOR).append("\" class=\"stack\"><input type=\"hidden\" name=\"op\" value=\"service-settings\"><input type=\"hidden\" name=\"confirm\" value=\"yes\">");
+        String group = "";
+        for (String key : ServiceChoices.ON_THE_PAGE) {
+            Settings.Setting s = Settings.named(key);
+            String g = settingGroup(key);
+            if (!g.equals(group)) {
+                b.append(group.isEmpty() ? "" : "</div>").append("<h3>").append(esc(g)).append("</h3>");
+                if (key.startsWith(RateLimits.PREFIX)) b.append("<p class=\"k\">").append(t("A limit is a number per second, minute, hour or day, with a burst if wanted, as 120 per minute, burst 30; or off.")).append("</p>");
+                b.append("<div class=\"caps\">");
+                group = g;
+            }
+            String now = Config.get(key);
+            now = now == null ? "" : now.strip();
+            b.append("<label>").append(esc(settingLabel(key))).append(" <code>").append(esc(s.shortName())).append("</code><br>");
+            b.append("<input type=\"hidden\" name=\"was.").append(esc(s.shortName())).append("\" value=\"").append(esc(now)).append("\">");   // what the page showed: a field left as it was changes nothing, whatever was changed elsewhere since
+            if (s.kind() == Settings.Kind.choice) {
+                String standard = settingDefault(key);
+                b.append("<select name=\"set.").append(esc(s.shortName())).append("\"><option value=\"\"").append(now.isEmpty() ? " selected" : "").append(">").append(esc(t("the default") + (standard.isEmpty() ? "" : " (" + standard + ")"))).append("</option>");
+                for (String c : s.choices()) b.append("<option value=\"").append(esc(c)).append("\"").append(now.equalsIgnoreCase(c) ? " selected" : "").append(">").append(esc(c)).append("</option>");
+                b.append("</select>");
+            } else {
+                String standard = settingDefault(key);
+                b.append("<input name=\"set.").append(esc(s.shortName())).append("\" size=\"24\" value=\"").append(esc(now)).append("\"").append(standard.isEmpty() ? "" : " placeholder=\"" + esc(standard) + "\"").append(">");
+            }
+            b.append("</label>");
+        }
+        b.append("</div><button>").append(t("Save the service's settings")).append("</button></form>");
+    }
+
+    /** The heading a setting of the page stands under. */
+    private static String settingGroup(String key) {
+        if (key.startsWith(RateLimits.PREFIX)) return t("Rate limits");
+        if (key.equals(FreeCalls.SETTING) || key.equals(FreeCalls.TOOLS)) return t("Callers with no account");
+        if (key.startsWith(AppSignIn.SETTING)) return t("Assistants' own apps");
+        return t("New accounts");
+    }
+
+    /** What a setting of the page is, in a few words. */
+    private static String settingLabel(String key) {
+        return switch (key) {
+            case AccountService.SIGNUP -> t("Who gets an account by signing in");
+            case Oidc.ALLOWED_DOMAIN -> t("The allowed mail domains, with commas between (for the choice domain)");
+            case FreeCalls.SETTING -> t("A few free answers");
+            case FreeCalls.TOOLS -> t("The tools they may use");
+            case AppSignIn.SETTING -> t("An assistant's own app signs in by itself");
+            case AppSignIn.IDLE_DAYS -> t("Days an unused connection lasts (0: until it is removed)");
+            case AppSignIn.SITES -> t("The only sites an app may send a person back to");
+            case AppSignIn.REGISTER -> t("An app may register by asking");
+            default -> limitLabel(key);
+        };
+    }
+
+    private static String limitLabel(String key) {
+        for (RateLimits.Limit l : RateLimits.Limit.values()) if (l.setting().equals(key)) return switch (l) {
+            case SIGNIN -> t("failed sign-ins"); case SIGNUP -> t("new accounts"); case JOIN -> t("join links opened"); case CHANGES -> t("changes to the password and keys");
+            case ADDRESS -> t("requests with no account"); case API -> t("a program's requests"); case PAGES -> t("a browser's requests");
+            case FREE -> t("free calls from one address"); case FREE_TOTAL -> t("free calls from every address"); case REGISTER -> t("new apps from one address"); case OPERATOR -> t("an operator key's requests");
+        };
+        return key;
+    }
+
+    /** What a setting of the page is when it is unset, as a value; "" where that takes more than a value to say (whether apps sign in hangs on the address). */
+    private static String settingDefault(String key) {
+        for (RateLimits.Limit l : RateLimits.Limit.values()) if (l.setting().equals(key)) return l.standard;
+        return switch (key) {
+            case FreeCalls.TOOLS -> String.join(", ", FreeCalls.UNSET_TOOLS);
+            case AppSignIn.IDLE_DAYS -> String.valueOf(AppSignIn.IDLE_DAYS_UNSET);
+            case AccountService.SIGNUP -> "invited";
+            case FreeCalls.SETTING -> "off";
+            case AppSignIn.REGISTER -> "on";
+            default -> "";
+        };
+    }
+
+    /** The form of the service's settings posted: each field that differs from what holds now changed, or refused with its reason. */
+    static String serviceSettingsPosted(AccountStore store, AccountService.Who who, Map<String, String> form) {
+        int changed = 0;
+        List<String> refused = new ArrayList<>();
+        for (String key : ServiceChoices.ON_THE_PAGE) {
+            Settings.Setting s = Settings.named(key);
+            String v = form.get("set." + s.shortName());
+            if (v == null) continue;
+            String now = Config.get(key);
+            String shown = form.get("was." + s.shortName());
+            if (shown != null && v.strip().equalsIgnoreCase(shown.strip())) continue;   // the person left it as the page showed it, so a page opened before somebody else's change does not undo that change
+            if (v.strip().equalsIgnoreCase(now == null ? "" : now.strip())) continue;   // as it was: nothing to change
+            ServiceChoices.Change c = ServiceChoices.change(store, key, v.strip(), AccountActs.By.of(who, null));
+            if (c.done()) changed++; else refused.add(c.said());
+        }
+        String done = changed == 0 && !refused.isEmpty() ? "" : Chrome.now().n(changed, "One of the service's settings is changed.", "{0} of the service's settings are changed.");
+        return String.join(" ", refused) + (refused.isEmpty() || done.isEmpty() ? "" : " ") + done;
     }
 
     /** A cap's name as a person reads it. */
@@ -887,6 +993,7 @@ final class AccountPages {
                 }
                 return Chrome.now().n(changed, "One cap of the service's is changed.", "{0} caps of the service's are changed.");
             }
+            if (op.equals("service-settings")) return serviceSettingsPosted(store, who, form);
             if (op.equals("outbox-retry")) {
                 long seq;
                 try { seq = Long.parseLong(form.getOrDefault("seq", "")); } catch (NumberFormatException e) { return t("That is not an entry of the outbox."); }
@@ -928,6 +1035,7 @@ final class AccountPages {
             case "app_reuse_ended" -> t("an app's connection ended, because a sign-in of it was used twice"); case "app_idle_ended" -> t("an app's connection ended, unused for too long");
             case "app_password_ended" -> t("an app's connection ended, because the password was changed"); case "app_site_ended" -> t("an app's connection ended, because its site is no longer allowed here");
             case "operator_key_made" -> t("an operator key made"); case "operator_key_revoked" -> t("an operator key revoked");
+            case ServiceChoices.ACT -> t("a setting of the whole service changed");
             default -> act;
         };
     }
@@ -945,6 +1053,11 @@ final class AccountPages {
         List<String> said = new ArrayList<>();
         if (d.has("level")) said.add(d.path("level").asText().equals("write") ? t("to read and write") : t("to read only"));
         if (d.has("host")) { OwnKeys.Host h = OwnKeys.host(d.path("host").asText()); said.add(t("for {0}", h == null ? d.path("host").asText() : h.said())); }
+        if (d.has("setting")) {   // one of the whole service's settings (0.8.11): its name, before and after, never a secret (none is among them)
+            String before = d.path("before").asText(""), after = d.path("after").asText("");
+            said.add(t("{0} from {1} to {2}", d.path("setting").asText(), before.isEmpty() ? t("the default") : before, after.isEmpty() ? t("the default") : after));
+            if (d.has("taken_from")) said.add(d.path("taken_from").asText().equals("environment") ? t("taken from a machine's environment") : t("taken from a machine's settings file"));
+        }
         if (d.has("name") && d.has("value")) {
             String name = d.path("name").asText();
             said.add(d.path("value").asText().equals("default") ? t("{0} back to the service's", capName(name)) : t("{0} set to {1}", capName(name), capSaid(name, d.path("value").asLong())));

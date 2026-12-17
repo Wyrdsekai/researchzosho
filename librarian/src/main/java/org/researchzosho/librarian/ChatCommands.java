@@ -560,7 +560,7 @@ final class ChatCommands {
                 }
                 case "/update" -> {
                     String status = Updater.status().strip();
-                    return status + "\n" + t("The update itself is a step at the terminal: researchzosho update now. The service can do it after the nightly housekeeping: researchzosho update auto on.");
+                    return status + "\n" + t("The update itself: researchzosho update now, at the terminal. With the update setting on auto, the default, a new release is installed by itself within a day of coming out; researchzosho update auto off turns that off.");
                 }
                 default -> { return null; }
             }

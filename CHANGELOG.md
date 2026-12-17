@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.8.11
+
+What's new: ResearchZosho now updates itself, and the nightly review of your findings works again.
+
+### New
+
+- **ResearchZosho updates itself.** Until now it only told you that a new version was out. Now it installs new versions by itself, within a day. Your library and your settings stay as they are, and research that is running continues after the restart.
+- If a new version does not start, ResearchZosho goes back to the one before by itself.
+- This works however you use it: as a service, only through an AI assistant, or from the terminal. Turning off the nightly work does not turn off updates.
+- If your AI assistant starts ResearchZosho through npm, an older version installed on the same computer is updated as well.
+- When there is something to update, ResearchZosho now tells you where you look: at the top of every page, the chat too, on the phone page, in the terminal, and through your AI assistant. Before, it said so only in small print at the foot of some pages.
+- The ResearchZosho project can now send you a short message, such as a reminder to update. It is signed, so no one else can send it, and only the person who keeps the library sees it.
+- To turn it off: `researchzosho update auto off`. If you had already chosen a setting for updates, it stays as you set it.
+- If you run ResearchZosho for several people on more than one server: a setting you change on one server now applies to all of them. After the first start, change these settings with `researchzosho settings set` or on the operator's page, not in the settings file.
+
+### Bug fixes
+
+- The nightly review of new findings failed in some libraries, mostly those with texts in several languages, so new findings were not accepted or disputed. The reports it missed are reviewed the next night.
+- Searching for a long text, such as a whole paragraph, could end in an error.
+- The daily check for a new version was skipped on some nights, and was almost never made when ResearchZosho was used only through an AI assistant.
+- On several servers, a job that had finished could show as still running.
+- On Windows, if the folder you started ResearchZosho from contained a file named like a system program, such as `java.exe` or `powershell.exe`, that file was run instead of the real program.
+
 ## 0.8.10
 
 What's new: when you look for a home to buy or rent, you can now see which prices are confirmed and which you should check yourself.

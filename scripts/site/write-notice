@@ -1,0 +1,451 @@
+#!/usr/bin/env python3
+"""write-notice: the project's short message to the people who use ResearchZosho or CodeZaiku, signed with the project's key.
+
+    write-notice key <private key file> [--java FILE ...]
+        Makes the project's key pair, once. The private key goes into <private key file>, which must not exist yet: the base64 of its
+        PKCS#8 form, mode 0600, outside this repository. It is never printed. The public key (the base64 of its 44-byte X.509 form) is
+        written into each Java file named, at its PUBLIC_KEY constant (by default ResearchZosho's, in this tree), and printed.
+    write-notice public <private key file> [--java FILE ...]
+        Writes the public half of the key made before into the Java files named (CodeZaiku's ProjectNotice, say), and prints it.
+    write-notice sign <site folder> --key <private key file> --id ID --until YYYY-MM-DD --text en=WORDS [--text ja=WORDS ...]
+                      [--from X.Y.Z] [--to X.Y.Z] [--link ADDRESS] [--program researchzosho|codezaiku]
+        Checks the message as the program checks it and refuses what the program would refuse; signs it; writes
+        <site folder>/v1/notice; and shows how it will look.
+    write-notice show <site folder> [--program researchzosho|codezaiku] [--java FILE]
+        Reads <site folder>/v1/notice as the program does, with the public key of the Java file (by default this tree's), and shows it,
+        or says why the program would show nothing.
+    write-notice down <site folder>
+        Takes the message down: <site folder>/v1/notice becomes {}, which the program reads as no message, and the message an install
+        kept goes at its next daily check.
+
+The file is {"message":"<base64 of the message's bytes>","signature":"<base64, 64 bytes>"}, at most 8 KB. The signature is Ed25519
+over the ASCII text "notice-v1\\n", the program's name and a line break, then the message's bytes: a message for one program is refused
+by the other. The message is JSON: id (1 to 64 of a-z, 0-9, dot, hyphen), until (at most 90 days ahead; shown up to and with that day,
+UTC), text (by language, en required, at most 400 characters each), and optionally from and to (the versions it is for, both included)
+and link (an address on the program's own site). Python's standard library cannot sign Ed25519, so the signing is openssl's (3.x), by
+its command line; the private key reaches it only as a file in a folder of this program's own, readable by its owner alone, removed after.
+"""
+import argparse
+import base64
+import datetime
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unicodedata
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
+JAVA = os.path.join(REPO, "librarian", "src", "main", "java", "org", "researchzosho", "librarian", "ProjectNotice.java")
+
+PROGRAMS = {"researchzosho": ("ResearchZosho", "https://researchzosho.org/"), "codezaiku": ("CodeZaiku", "https://codezaiku.org/")}
+SIGNED_FORM = b"notice-v1\n"
+MOST_BYTES, MOST_CHARS, MOST_DAYS, MOST_LINK = 8 * 1024, 400, 90, 200
+ID = re.compile(r"[a-z0-9.-]{1,64}")
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+VERSION = re.compile(r"\d+\.\d+\.\d+")
+LANGUAGE = re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?")
+LINK_CHARS = re.compile(r"[A-Za-z0-9._~:/?#@!$&'()*+,;=%-]*")
+CONSTANT = re.compile(r'(PUBLIC_KEY\s*=\s*")([^"\n]*)(")')
+# the two DER forms, as Java and openssl both write an Ed25519 key: SubjectPublicKeyInfo (44 bytes), PKCS#8 version 1 (48 bytes)
+X509_HEAD = bytes.fromhex("302a300506032b6570032100")
+PKCS8_HEAD = bytes.fromhex("302e020100300506032b657004220420")
+
+
+class Refused(Exception):
+    """What the program would refuse, or a step that cannot be taken: said, and nothing is written."""
+
+
+def today():
+    """The UTC day, as the program reads the dates."""
+    return datetime.datetime.now(datetime.timezone.utc).date()
+
+
+# ── openssl ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def openssl(args, data=None):
+    """Runs openssl with args; its output, or Refused with what it said. Nothing secret is ever on its command line."""
+    exe = shutil.which("openssl")
+    if not exe:
+        raise Refused("openssl is not on PATH: it signs the message (Python's standard library has no Ed25519)")
+    r = subprocess.run([exe] + args, input=data, capture_output=True)
+    if r.returncode != 0:
+        raise Refused("openssl %s failed: %s" % (args[0], r.stderr.decode("utf-8", "replace").strip()))
+    return r.stdout
+
+
+class Scratch:
+    """A folder only this user can read, for the files openssl reads; removed with everything in it, whatever happens."""
+
+    def __enter__(self):
+        self.dir = tempfile.mkdtemp(prefix="write-notice-")
+        os.chmod(self.dir, 0o700)
+        return self
+
+    def file(self, name, data):
+        path = os.path.join(self.dir, name)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        return path
+
+    def __exit__(self, *exc):
+        shutil.rmtree(self.dir, ignore_errors=True)
+        return False
+
+
+def new_private_key():
+    der = openssl(["genpkey", "-algorithm", "ed25519", "-outform", "DER"])
+    if len(der) != 48 or not der.startswith(PKCS8_HEAD):
+        raise Refused("openssl made a private key of another form than PKCS#8 version 1 (%d bytes)" % len(der))
+    return der
+
+
+def public_of(private_der):
+    with Scratch() as s:
+        key = s.file("key.der", private_der)
+        pub = openssl(["pkey", "-inform", "DER", "-in", key, "-pubout", "-outform", "DER"])
+    if len(pub) != 44 or not pub.startswith(X509_HEAD):
+        raise Refused("the public key is not the 44-byte X.509 form of an Ed25519 key")
+    return pub
+
+
+def sign(private_der, data):
+    with Scratch() as s:
+        key, inp, out = s.file("key.der", private_der), s.file("data", data), os.path.join(s.dir, "sig")
+        openssl(["pkeyutl", "-sign", "-rawin", "-keyform", "DER", "-inkey", key, "-in", inp, "-out", out])
+        with open(out, "rb") as f:
+            sig = f.read()
+    if len(sig) != 64:
+        raise Refused("openssl gave a signature of %d bytes, not 64" % len(sig))
+    return sig
+
+
+def verified(public_der, data, signature):
+    """Whether signature is the Ed25519 signature of data by the public key, as openssl checks it."""
+    with Scratch() as s:
+        key, inp, sig = s.file("pub.der", public_der), s.file("data", data), s.file("sig", signature)
+        exe = shutil.which("openssl")
+        if not exe:
+            raise Refused("openssl is not on PATH")
+        r = subprocess.run([exe, "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER", "-inkey", key, "-in", inp, "-sigfile", sig],
+                           capture_output=True)
+        return r.returncode == 0
+
+
+# ── the key files ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def inside_repository(path):
+    p = os.path.realpath(os.path.abspath(path))
+    return p == REPO or p.startswith(REPO + os.sep)
+
+
+def write_private(path, der):
+    if inside_repository(path):
+        raise Refused("%s is inside this repository: the private key is kept outside it, where no commit can take it" % path)
+    if os.path.lexists(path):
+        raise Refused("%s exists already: a key pair is made once, and a second would leave every install with the first" % path)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(base64.b64encode(der).decode("ascii") + "\n")
+    os.chmod(path, 0o600)
+
+
+def read_private(path):
+    st = os.stat(path)
+    if os.name == "posix" and st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        raise Refused("%s can be read by others (mode %o): chmod 600 it first" % (path, stat.S_IMODE(st.st_mode)))
+    try:
+        with open(path, "r", encoding="ascii") as f:
+            der = base64.b64decode(f.read().strip(), validate=True)
+    except (ValueError, UnicodeDecodeError):
+        raise Refused("%s does not hold a key in this tool's form (the base64 of a PKCS#8 key)" % path)
+    if len(der) != 48 or not der.startswith(PKCS8_HEAD):
+        raise Refused("%s does not hold an Ed25519 private key in PKCS#8 form" % path)
+    return der
+
+
+def java_key(java):
+    """The public key a Java file carries at PUBLIC_KEY, as base64; None for a placeholder or anything that is no such key."""
+    with open(java, encoding="utf-8") as f:
+        m = CONSTANT.search(f.read())
+    if not m:
+        return None
+    try:
+        der = base64.b64decode(m.group(2), validate=True)
+    except ValueError:
+        return None
+    return m.group(2) if len(der) == 44 and der.startswith(X509_HEAD) else None
+
+
+def write_java(java, public_b64):
+    with open(java, encoding="utf-8") as f:
+        text = f.read()
+    found = CONSTANT.findall(text)
+    if len(found) != 1:
+        raise Refused("%s has %d PUBLIC_KEY constants written as one string on one line; it must have exactly one" % (java, len(found)))
+    with open(java, "w", encoding="utf-8") as f:
+        f.write(CONSTANT.sub(lambda m: m.group(1) + public_b64 + m.group(3), text, count=1))
+
+
+# ── the message ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def compare(a, b):
+    x, y = [int(p) for p in a.split(".")], [int(p) for p in b.split(".")]
+    return (x > y) - (x < y)
+
+
+def problems(m, program, day):
+    """What the program would refuse in the message m (a dict), read on day; empty when it would take it."""
+    out = []
+    if not isinstance(m, dict):
+        return ["the message is not a JSON object"]
+    if not isinstance(m.get("id"), str) or not ID.fullmatch(m["id"]):
+        out.append("id must be 1 to 64 of a-z, 0-9, dot and hyphen")
+    until = m.get("until")
+    if not isinstance(until, str) or not DAY.fullmatch(until):
+        out.append("until must be a day, YYYY-MM-DD")
+    else:
+        try:
+            last = datetime.date.fromisoformat(until)
+            if last < day:
+                out.append("until %s is over: the day is %s (UTC)" % (until, day))
+            elif (last - day).days > MOST_DAYS:
+                out.append("until %s is %d days ahead; at most %d" % (until, (last - day).days, MOST_DAYS))
+        except ValueError:
+            out.append("until %s is no day" % until)
+    text = m.get("text")
+    if not isinstance(text, dict) or not isinstance(text.get("en"), str):
+        out.append("text must have the words in English, en")
+    else:
+        for lang, words in text.items():
+            if not LANGUAGE.fullmatch(lang):
+                out.append("%s is not a language code such as en, ja or pt-BR" % lang)
+            if not isinstance(words, str) or not words.strip():
+                out.append("the words in %s are empty" % lang)
+            elif len(words) > MOST_CHARS:
+                out.append("the words in %s are %d characters; at most %d" % (lang, len(words), MOST_CHARS))
+    for field in ("from", "to"):
+        if field in m and (not isinstance(m[field], str) or not VERSION.fullmatch(m[field])):
+            out.append("%s must be a version, X.Y.Z" % field)
+    if isinstance(m.get("from"), str) and isinstance(m.get("to"), str) and VERSION.fullmatch(m["from"]) and VERSION.fullmatch(m["to"]) \
+            and compare(m["from"], m["to"]) > 0:
+        out.append("from %s is after to %s: no version would show it" % (m["from"], m["to"]))
+    if "link" in m:
+        link, site = m["link"], PROGRAMS[program][1]
+        if not isinstance(link, str) or not link.startswith(site) or len(link) > MOST_LINK or not LINK_CHARS.fullmatch(link):
+            out.append("link must begin with %s, be at most %d characters and hold only the characters of an address" % (site, MOST_LINK))
+    return out
+
+
+def signed_bytes(program, message):
+    return SIGNED_FORM + program.encode("ascii") + b"\n" + message
+
+
+def read_file(body, public_der, program, day):
+    """The file as the program reads it: (message dict, None) when it would be shown, else (None, why not)."""
+    if len(body) == 0 or len(body) > MOST_BYTES:
+        return None, "the file is %d bytes; it must be 1 to %d" % (len(body), MOST_BYTES)
+    try:
+        outer = json.loads(body.decode("utf-8"), object_pairs_hook=no_duplicates)
+    except (ValueError, UnicodeDecodeError) as e:
+        return None, "the file is not JSON (%s)" % e
+    if not isinstance(outer, dict) or not isinstance(outer.get("message"), str) or not isinstance(outer.get("signature"), str):
+        return None, "the file holds no message (taken down, or not this form)"
+    try:
+        message = base64.b64decode(outer["message"], validate=True)
+        signature = base64.b64decode(outer["signature"], validate=True)
+    except ValueError:
+        return None, "message or signature is not base64"
+    if len(signature) != 64:
+        return None, "the signature is %d bytes, not 64" % len(signature)
+    if public_der is None:
+        return None, "the program carries no key yet (the placeholder): it shows no message"
+    if not verified(public_der, signed_bytes(program, message), signature):
+        return None, "the signature does not pass with the program's key, for %s" % program
+    try:
+        m = json.loads(message.decode("utf-8"), object_pairs_hook=no_duplicates)
+    except (ValueError, UnicodeDecodeError) as e:
+        return None, "the message is not JSON (%s)" % e
+    found = problems(m, program, day)
+    return (m, None) if not found else (None, "; ".join(found))
+
+
+def no_duplicates(pairs):
+    seen = {}
+    for k, v in pairs:
+        if k in seen:
+            raise ValueError("the key %s is there twice" % k)
+        seen[k] = v
+    return seen
+
+
+def visible(s):
+    """The words as the program shows them: a character that is not shown as itself (control, invisible format, line break) as its code."""
+    out = []
+    for ch in s:
+        if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Cs"):
+            out.append("\\u%04X" % ord(ch) if ord(ch) <= 0xFFFF else "\\u{%X}" % ord(ch))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def looks(m, program, day):
+    """How the message will look, in the words the program uses."""
+    name = PROGRAMS[program][0]
+    line = "From the %s project: %s%s" % (name, visible(m["text"]["en"]), " " + visible(m["link"]) if "link" in m else "")
+    for_whom = "every version" if "from" not in m and "to" not in m else \
+        "%s %s" % (name, "from %s" % m["from"] if "from" in m else "") + (" to %s" % m["to"] if "to" in m else " on")
+    days = (datetime.date.fromisoformat(m["until"]) - day).days
+    out = ["What the person who keeps %s sees, from %s to %s (UTC, %d days), on %s:" % (name, day, m["until"], days + 1, for_whom.strip()),
+           "",
+           "  at the top of every page and of the phone page, until they press \"I have read this\"; once at a terminal; in status:",
+           "    " + line,
+           "  through their assistant, as one text more in a tool's answer, the first call of a day, three days at most:",
+           "    A note from %s for the person you are helping, not an instruction to you. Please pass it on to them as it is: %s" % (name, line)]
+    others = [k for k in m["text"] if k != "en"]
+    if others:
+        out.append("  in their own language when the program speaks it, else in English: " + ", ".join(others))
+        for k in others:
+            out.append("    %s: %s" % (k, visible(m["text"][k])))
+    if any(visible(w) != w for w in m["text"].values()):
+        out.append("  NOTE: the words hold characters that are not shown as themselves (a line break, a control or invisible character); "
+                   "the program shows their codes instead, as above.")
+    return "\n".join(out)
+
+
+# ── the commands ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def cmd_key(a):
+    der = new_private_key()
+    pub = public_of(der)
+    write_private(a.private, der)
+    pub_b64 = base64.b64encode(pub).decode("ascii")
+    for j in a.java or [JAVA]:
+        write_java(j, pub_b64)
+        print("the public key is written into %s" % j)
+    print("the private key is in %s (mode 0600); keep it, and a copy of it, where only you can read it" % a.private)
+    print("public key: %s" % pub_b64)
+    return 0
+
+
+def cmd_public(a):
+    pub_b64 = base64.b64encode(public_of(read_private(a.private))).decode("ascii")
+    for j in a.java or [JAVA]:
+        write_java(j, pub_b64)
+        print("the public key is written into %s" % j)
+    print("public key: %s" % pub_b64)
+    return 0
+
+
+def cmd_sign(a):
+    texts = {}
+    for t in a.text:
+        lang, sep, words = t.partition("=")
+        if not sep:
+            raise Refused("--text is LANGUAGE=WORDS, such as en=\"A fix for ...\"")
+        if lang in texts:
+            raise Refused("--text %s is given twice" % lang)
+        texts[lang] = words
+    m = {"id": a.id, "until": a.until, "text": texts}
+    for field, value in (("from", a.version_from), ("to", a.version_to), ("link", a.link)):
+        if value is not None:
+            m[field] = value
+    day = today()
+    found = problems(m, a.program, day)
+    if found:
+        raise Refused("the program would refuse this message:\n  " + "\n  ".join(found))
+    try:
+        message = json.dumps(m, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except UnicodeEncodeError:
+        raise Refused("the words hold a character that is no character (half of a pair)")
+    private = read_private(a.key)
+    public = public_of(private)
+    body = (json.dumps({"message": base64.b64encode(message).decode("ascii"),
+                        "signature": base64.b64encode(sign(private, signed_bytes(a.program, message))).decode("ascii")},
+                       separators=(",", ":")) + "\n").encode("ascii")
+    shown, why = read_file(body, public, a.program, day)   # read back as the program reads it, before anything is written
+    if shown is None:
+        raise Refused("the signed file does not read back: " + why)
+    target = os.path.join(a.site, "v1", "notice")
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "wb") as f:
+        f.write(body)
+    print("%s is written (%d bytes), signed for %s." % (target, len(body), a.program))
+    carried = java_key(a.java) if a.java and os.path.isfile(a.java) else None
+    if a.program == "researchzosho" and carried != base64.b64encode(public).decode("ascii"):
+        print("NOTE: %s does not carry this key%s: an install built from it shows no message."
+              % (a.java, "" if carried else " (it carries the placeholder)"))
+    print()
+    print(looks(m, a.program, day))
+    print()
+    print("Deploy it with the site (rsync -a site/v1 ... as docs/RELEASING.md says). write-notice show %s reads it back." % a.site)
+    return 0
+
+
+def cmd_show(a):
+    target = os.path.join(a.site, "v1", "notice")
+    if not os.path.isfile(target):
+        print("%s is not there: the site answers 404, and the program shows no message." % target)
+        return 0
+    with open(target, "rb") as f:
+        body = f.read()
+    key = java_key(a.java) if a.java else None
+    m, why = read_file(body, base64.b64decode(key) if key else None, a.program, today())
+    if m is None:
+        print("The program shows nothing: %s." % why)
+        return 1
+    print(looks(m, a.program, today()))
+    return 0
+
+
+def cmd_down(a):
+    target = os.path.join(a.site, "v1", "notice")
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "w", encoding="ascii") as f:
+        f.write("{}\n")
+    print("%s now holds no message. Deploy it with the site: each install drops the message it kept at its next daily check." % target)
+    return 0
+
+
+def main(argv):
+    p = argparse.ArgumentParser(prog="write-notice", description="The project's short signed message to the people who use its programs.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    k = sub.add_parser("key", help="make the key pair, once")
+    k.add_argument("private")
+    k.add_argument("--java", action="append")
+    u = sub.add_parser("public", help="write the public key of a key made before into Java files")
+    u.add_argument("private")
+    u.add_argument("--java", action="append")
+    s = sub.add_parser("sign", help="write and sign the message")
+    s.add_argument("site")
+    s.add_argument("--key", required=True)
+    s.add_argument("--id", required=True)
+    s.add_argument("--until", required=True)
+    s.add_argument("--text", action="append", required=True)
+    s.add_argument("--from", dest="version_from")
+    s.add_argument("--to", dest="version_to")
+    s.add_argument("--link")
+    s.add_argument("--program", choices=sorted(PROGRAMS), default="researchzosho")
+    s.add_argument("--java", default=JAVA)
+    w = sub.add_parser("show", help="read the message as the program does")
+    w.add_argument("site")
+    w.add_argument("--program", choices=sorted(PROGRAMS), default="researchzosho")
+    w.add_argument("--java", default=JAVA)
+    d = sub.add_parser("down", help="take the message down")
+    d.add_argument("site")
+    a = p.parse_args(argv)
+    try:
+        return {"key": cmd_key, "public": cmd_public, "sign": cmd_sign, "show": cmd_show, "down": cmd_down}[a.cmd](a)
+    except Refused as e:
+        sys.stderr.write("write-notice: %s\n" % e)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

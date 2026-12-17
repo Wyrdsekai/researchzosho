@@ -148,6 +148,7 @@ public final class AccountService {
         a.notices = UseNotices.start(store, a.issuer, at + "/" + ProcessHandle.current().pid());   // each use's end, to the address accounts_notices names (2026-12-09)
         a.sweeper = Thread.ofPlatform().daemon().name("uses-sweep").start(() -> a.sweepUses(at + "/" + ProcessHandle.current().pid()));
         a.settings = ServiceSettings.publishing(store);   // what the nodes count and cap by, from this service's settings (BILL 10)
+        a.choices = ServiceChoices.watching(store);   // the whole service's settings, read again within seconds of a change made anywhere (0.8.11)
         return a;
     }
 
@@ -195,6 +196,7 @@ public final class AccountService {
         UseNotices.stop(notices);
         if (sweeper != null) sweeper.interrupt();
         if (settings != null) settings.interrupt();
+        if (choices != null) { choices.interrupt(); ServiceChoices.stopped(store); }
         server.stop(0); runner.stopAll(); client.close();
         limits.stop();
         if (Oidc.SHARED == pending) Oidc.SHARED = null;   // what this service put in place, taken away with it
@@ -204,7 +206,7 @@ public final class AccountService {
     private Oidc.Shared pending;
     private PluginSpending.Sender outbox;
     private UseNotices.Sender notices;
-    private Thread sweeper, settings;
+    private Thread sweeper, settings, choices;
 
     /** Every few minutes, in one process of the service: the uses nobody will end closed, and what was counted late told ({@link Uses#sweep}). */
     private void sweepUses(String holder) {

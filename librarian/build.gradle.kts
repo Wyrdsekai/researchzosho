@@ -74,6 +74,9 @@ fun Test.suite(home: String, emptied: TaskProvider<Delete>) {
     if (providers.gradleProperty("tier").orNull == "one") {
         val gatesOnly = file("gates-only-tests.txt").readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
         filter { gatesOnly.forEach { excludeTestsMatching(it) }; isFailOnNoMatchingTests = false }
+        // the encrypting layer against a plain folder: 2,000 random sequences took 464 s of the public Mac's 990 (2026-12-15). 200 there;
+        // all 2,000 with every commit and at the release checks, on Linux and macOS.
+        systemProperty("seal.sequences", "200")
     }
     // a failed test's own message and where it was raised go into the log: the public CI keeps no report, and "at X.java:131" alone was a
     // failure nobody could read (0.8.1's first runs there)
@@ -302,6 +305,11 @@ fun CreateStartScripts.readsTheServicesJavaOpts() = doLast {
             + "set RESEARCHZOSHO_LAUNCH_OPTS=%RESEARCHZOSHO_JAVA_OPTS%$nl"
             + "if not defined RESEARCHZOSHO_LAUNCH_OPTS set RESEARCHZOSHO_LAUNCH_OPTS=%CODEZAIKU_JAVA_OPTS%$nl$nl@rem Execute ")
     edit(bat, "%DEFAULT_JVM_OPTS% %JAVA_OPTS% ", "%DEFAULT_JVM_OPTS% %RESEARCHZOSHO_LAUNCH_OPTS% %JAVA_OPTS% ")
+    // Windows looks for a program named without its folder (java, powershell, schtasks, docker) in the folder it is started from before its
+    // own: a project a person or an agent works in could hold one. With this set, cmd and everything started from it leave that folder out.
+    edit(bat, "if \"%OS%\"==\"Windows_NT\" setlocal$nl", "if \"%OS%\"==\"Windows_NT\" setlocal$nl$nl"
+            + "@rem A program is never taken from the folder this is started from, only from the PATH$nl"
+            + "set NoDefaultCurrentDirectoryInExePath=1$nl")
 }
 
 tasks.named<CreateStartScripts>("startScripts") { readsTheServicesJavaOpts() }

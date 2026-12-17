@@ -125,6 +125,14 @@ Check 'the server records its pid in the work folder' ($jpid -gt 0 -and (Get-Pro
 if ($jpid -gt 0) { Stop-Process -Id $jpid -Force -ErrorAction SilentlyContinue }
 Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
 Check 'the pages server stopped' (Within 15 { -not (Get-Process -Id $jpid -ErrorAction SilentlyContinue) -and -not (Answers $port2) }) "java pid $jpid or port $port2 still there"
+Write-Output "== a program planted in the folder it is started from is not run"
+$Plant = "$W\project"; New-Item -ItemType Directory -Path $Plant | Out-Null
+foreach ($n in 'java', 'powershell', 'schtasks', 'cmd', 'tar') { Copy-Item "$env:SystemRoot\System32\hostname.exe" "$Plant\$n.exe" }
+Push-Location $Plant
+$o = (& $Z --version 2>&1 | Out-String); Check 'started in a project with its own java.exe, it runs the real one' ($o -match [regex]::Escape($Ver)) $o
+$o = (& $Z service status 2>&1 | Out-String); Check 'started in a project with its own schtasks.exe, it asks the real one' ($o -notmatch "(?m)^\s*$env:COMPUTERNAME\s*$") $o
+Pop-Location
+
 Write-Output "== the service (scheduled task), and the update path with a restart"
 $skip = if (schtasks /query /tn ResearchZosho 2>$null) { 'a ResearchZosho task already exists on this box' } elseif (Answers 4649) { "something already answers on the service's port 4649" } else { '' }
 if ($skip) { Write-Output "  skip service: $skip" } else {

@@ -53,6 +53,14 @@ def full_entry(when, address, uri):
                        "status": 200}) + "\n"
 
 
+def fetch_entry(when, path, status=200, method="GET"):
+    """A fetch of a one-line installer by a command line tool, as the site's Caddy writes it (site/Caddyfile.snippet, the installers'
+    logger): no address at all, no header."""
+    return json.dumps({"level": "info", "ts": at(when), "logger": "http.log.access.installers", "msg": "handled request",
+                       "request": {"proto": "HTTP/1.1", "method": method, "host": "site.example", "uri": path},
+                       "bytes_read": 0, "user_id": "", "duration": 0.0003, "size": 4120, "status": status}) + "\n"
+
+
 def shortened(address):
     """The address as the site's log keeps it: an IPv4 address to its /24, an IPv6 one to its /48."""
     import ipaddress
@@ -133,11 +141,11 @@ class CountInstallsTest(Base):
         day, no address, no float, and no number as large as a moment's (seconds since 1970)."""
         shapes = [r"[0-9a-f]{32}", r"[0-9a-f]{64}", r"\d{1,4}\.\d{1,4}\.\d{1,4}", r"linux|macos|windows|other|x64|arm64",
                   r"install|update|month", r"[A-Z]{2}", r"\d{4}", r"\d{4}-\d{2}", r"\d{4}-\d{2}-\d{2}",
-                  r"", r"version|system|country", r"(linux|macos|windows|other)/(x64|arm64|other)", r"open_month|history_since"]
+                  r"", r"version|system|country", r"(linux|macos|windows|other)/(x64|arm64|other)", r"open_month|history_since", r"sh|ps1"]
         con = sqlite3.connect(self.db)
         try:
             tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
-            self.assertEqual({"installs", "checks", "positions", "days", "months", "years", "state"}, set(tables))
+            self.assertEqual({"installs", "checks", "positions", "days", "months", "years", "state", "fetches"}, set(tables))
             ids_only_in = {"installs"}
             n = 0
             for t in tables:
@@ -166,7 +174,7 @@ class CountInstallsTest(Base):
 
     def test_lines_that_are_not_ours_and_forged_ids_are_not_counted(self):
         self.write("not json at all\n",
-                   entry("2026-12-01T08:00:00", "192.0.2.1", "/install"),
+                   entry("2026-12-01T08:00:00", "192.0.2.1", "/index.html"),
                    entry("2026-12-01T08:00:00", "192.0.2.1", check(id_=ONE, why="install"), method="POST"),
                    entry("2026-12-01T08:00:00", "192.0.2.1", check(id_=ONE, why="install"), status=404),
                    entry("2026-12-01T08:00:00", "192.0.2.1", check(id_=ONE, why="install") + "&name=someone"),
@@ -787,6 +795,97 @@ class DataFileTest(Base):
         self.assertEqual(counts[1], counts[2])
         self.assertLess(sizes[2], 130000, "five years at a million installs and more: %d bytes" % sizes[2])
         self.assertLess(sizes[2] / sizes[0], 3.5, "%r: the bytes grow with the digits only" % sizes)
+
+
+class InstallerFetchTest(Base):
+    """The fetches of the one-line installers (2026-12-16): a number per day and script, never a check or an install."""
+
+    def fetches(self):
+        con = sqlite3.connect(self.db)
+        try:
+            return {(r[0], r[1]): r[2] for r in con.execute("SELECT day, script, count FROM fetches")}
+        finally:
+            con.close()
+
+    def test_fetches_are_counted_per_day_and_script_and_never_as_a_check_or_an_install(self):
+        self.write(fetch_entry("2026-12-01T08:00:00", "/install"),
+                   fetch_entry("2026-12-01T09:00:00", "/install"),
+                   fetch_entry("2026-12-01T10:00:00", "/install.ps1"),
+                   entry("2026-12-01T11:00:00", "192.0.2.0", check(id_=ONE, why="install")),
+                   entry("2026-12-01T12:00:00", "192.0.2.0", "/install"),       # a line of a log written with the address: counted, the address not read
+                   fetch_entry("2026-12-02T07:00:00", "/install"),
+                   fetch_entry("2026-12-02T07:00:00", "/install", method="HEAD"),
+                   fetch_entry("2026-12-02T07:00:00", "/install.ps1", status=404),
+                   fetch_entry("2026-12-02T07:00:00", "/install.sh"))
+        said = self.digest("2026-12-03T04:00:00")
+        self.assertEqual({("2026-12-01", "sh"): 3, ("2026-12-01", "ps1"): 1, ("2026-12-02", "sh"): 1}, self.fetches())
+        self.assertEqual({ONE: ("0.8.8", "linux", "x64", "JP", "2026-12", "2026-12", "install")}, self.rows(), "one install, from its check")
+        self.assertEqual((1, 1, 0), self.table("days", ("checks", "new", "updates"))[("2026-12-01", "", "")], "the day's checks: the check alone")
+        self.assertNotIn(("2026-12-02", "", ""), self.table("days", ("checks", "new", "updates")), "a day of fetches only has no checks")
+        self.assertIn("Read 5 new fetch(es) of an installer.", said)
+        self.assertIn("3 line(s) were not checks of the program", said, "a HEAD, a 404 and another path")
+        self.assert_no_time_of_day()
+
+    def test_a_fetch_is_counted_once_however_often_the_log_is_read_and_rolled(self):
+        self.write(*[fetch_entry("2026-12-01T0%d:00:00" % h, "/install") for h in range(3)])
+        self.digest("2026-12-01T04:00:00")
+        self.digest("2026-12-01T05:00:00")
+        self.write(fetch_entry("2026-12-01T06:00:00", "/install.ps1"), fetch_entry("2026-12-01T07:00:00", "/install"))
+        self.roll()
+        self.write(fetch_entry("2026-12-01T08:00:00", "/install"))
+        self.digest("2026-12-01T09:00:00")
+        self.roll()
+        self.digest("2026-12-01T10:00:00")
+        self.assertEqual({("2026-12-01", "sh"): 5, ("2026-12-01", "ps1"): 1}, self.fetches(), "each line once")
+
+    def test_a_database_and_a_log_from_before_take_the_fetches_and_keep_what_they_held(self):
+        # the log as the configuration before wrote it (the checks alone), read by the digest before: its database had no fetches table
+        self.write(entry("2026-11-30T08:00:00", "192.0.2.0", check(id_=ONE, why="install")),
+                   entry("2026-12-01T08:00:00", "192.0.2.0", check()),
+                   entry("2026-12-01T09:00:00", "198.51.100.0", check("0.8.9", id_=TWO, why="install")))
+        self.digest("2026-12-02T04:00:00")
+        con = sqlite3.connect(self.db)
+        con.execute("DROP TABLE fetches")
+        con.commit()
+        before = {t: set(con.execute("SELECT * FROM %s" % t).fetchall()) for t in ("installs", "checks", "days", "months", "years", "state")}
+        con.close()
+        self.write(fetch_entry("2026-12-02T08:00:00", "/install"), entry("2026-12-02T09:00:00", "192.0.2.0", check()))
+        said = self.digest("2026-12-03T04:00:00")
+        con = sqlite3.connect(self.db)
+        try:
+            for t, rows in before.items():
+                after = set(con.execute("SELECT * FROM %s" % t).fetchall())
+                self.assertTrue(rows <= after, "%s kept every row it held: %s" % (t, rows - after))
+        finally:
+            con.close()
+        self.assertEqual({("2026-12-02", "sh"): 1}, self.fetches(), "the table made by itself, and the new line in it")
+        self.assertEqual(2, len(self.rows()))
+        self.assertIn("Read 0 new check(s) with an id (0 install(s) seen for the first time) and 1 without", said, "the lines read before, not again")
+
+    def test_the_page_s_data_holds_the_fetches_by_day_week_month_and_year(self):
+        self.write(entry("2026-11-28T08:00:00", "192.0.2.0", check(id_=ONE, why="install")))
+        for day, sh, ps1 in (("2026-11-29", 2, 0), ("2026-11-30", 1, 1), ("2026-12-01", 0, 3), ("2026-12-02", 4, 0), ("2026-12-03", 9, 9)):
+            self.write(*([fetch_entry(day + "T08:00:00", "/install")] * sh + [fetch_entry(day + "T09:00:00", "/install.ps1")] * ps1))
+        self.digest("2026-12-03T05:00:00")
+        doc = self.data("2026-12-03T05:00:00", True)
+        f = doc["fetched"]
+        self.assertEqual({"t": ["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02"], "partial": False, "sh": [2, 1, 0, 4], "ps1": [0, 1, 3, 0]},
+                         f["day"], "to yesterday, as the other graphs")
+        self.assertEqual({"t": ["2026-W48", "2026-W49"], "partial": True, "sh": [2, 5], "ps1": [0, 4]}, f["week"], "summed per week")
+        self.assertEqual({"t": ["2026-11", "2026-12"], "partial": True, "sh": [3, 4], "ps1": [1, 3]}, f["month"])
+        self.assertEqual({"t": ["2026"], "partial": True, "sh": [7], "ps1": [4]}, f["year"])
+        self.assertEqual(doc["fetched"], self.data("2026-12-03T05:00:00", False)["fetched"], "the same in both forms: no country in it")
+        DataFileTest.assert_totals_only(self, doc)
+        self.dir.cleanup(); self.setUp()
+        self.write(entry("2026-11-28T08:00:00", "192.0.2.0", check(id_=ONE, why="install")))
+        self.digest("2026-12-03T05:00:00")
+        self.assertEqual({}, self.data("2026-12-03T05:00:00")["fetched"], "no fetch counted: none in the data")
+
+    def data(self, now, private=False):
+        return DataFileTest.data(self, now, private)
+
+    def values(self, doc, path=""):
+        return DataFileTest.values(self, doc, path)
 
 
 if __name__ == "__main__":

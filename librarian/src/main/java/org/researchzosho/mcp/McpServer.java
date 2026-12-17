@@ -37,6 +37,8 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import org.researchzosho.Version;
 import org.researchzosho.librarian.LibraryStore;
+import org.researchzosho.librarian.Hosted;
+import org.researchzosho.librarian.PersonNotice;
 import org.researchzosho.librarian.StepAside;
 import org.researchzosho.drive.Declined;
 /**
@@ -290,7 +292,7 @@ public final class McpServer {
                 case "resources/list" -> Modern.complete(ServedSkill.resources(skillHere(), params.path("cursor").asText(null)));
                 case "resources/templates/list" -> Modern.complete(ServedSkill.templates(params.path("cursor").asText(null)));
                 case "resources/read" -> Modern.complete(ServedSkill.read(params.path("uri").asText(""), skillHere()));
-                default -> RunTasks.files(params.path("name").asText("")) && Modern.declares(req, Modern.TASKS) ? asTask(params, Modern.asksPerson(req)) : Modern.complete((ObjectNode) toolsCall(params));
+                default -> RunTasks.files(params.path("name").asText("")) && Modern.declares(req, Modern.TASKS) ? asTask(params, Modern.asksPerson(req)) : Modern.complete((ObjectNode) withNote(toolsCall(params), params));
             };
             ObjectNode env = M.createObjectNode();
             env.put("jsonrpc", "2.0");
@@ -402,7 +404,7 @@ public final class McpServer {
             case "tools/list":
                 return toolsList();
             case "tools/call":
-                return toolsCall(params);
+                return withNote(toolsCall(params), params);
             case "resources/list":
                 return library(p -> p.resourcesList(params.path("cursor").asText(null), resourcePatron(params)));
             case "resources/templates/list":
@@ -1568,6 +1570,33 @@ public final class McpServer {
             case "library_sharpen" -> p.sharpen(args);
             default -> throw new RpcError(-32601, "unknown tool: " + name);
         }, true);
+    }
+
+    /**
+     * A tool's answer with the person's line for their assistant (0.8.11, {@link PersonNotice#forAssistant}): one text item more, after the
+     * tool's own, which stays as it was, and structuredContent with it. Only in an answer to the keeper's own call ({@link #keepersCall}),
+     * never at a door for callers with no account, never in a hosted library; the first call of a day, three days at most for one line.
+     */
+    static JsonNode withNote(JsonNode result, JsonNode params) {
+        try {
+            if (!(result instanceof ObjectNode r) || !r.path("content").isArray() || r.path("isError").asBoolean(false)) return result;
+            if (ONLY.get() != null || !keepersCall(params.path("arguments").path("patron"))) return result;
+            LibraryStore bound = BOUND.get();
+            if (bound != null && Hosted.on(bound)) return result;
+            String note = PersonNotice.forAssistant();
+            if (note != null) ((ArrayNode) r.get("content")).addObject().put("type", "text").put("text", note);
+        } catch (RuntimeException noNote) { /* the tool's answer as it was */ }
+        return result;
+    }
+
+    /**
+     * Whether a call is the keeper's own. Over stdio every call is: the server runs as the keeper, on their machine, started by their own
+     * assistant's host. Over /rpc and /mcp only a caller the daemon proved to be the keeper (the keeper's key or session); a reader's
+     * token, someone let in, an app and anyone unproven are not.
+     */
+    static boolean keepersCall(JsonNode patron) {
+        if (!trustProven) return true;
+        return "person".equals(patron.path("did").asText("")) && patron.path(PROVEN).asBoolean(false);
     }
 
     private interface LibraryCall { ObjectNode apply(LibraryProtocol p) throws Exception; }

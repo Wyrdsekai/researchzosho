@@ -212,7 +212,14 @@ final class AccountSchema {
             new Step(23, List.of(
                     "ALTER TABLE libraries ADD COLUMN encryption_choice TEXT NOT NULL DEFAULT ''",
                     "ALTER TABLE library_keys ADD COLUMN opened_at BIGINT NOT NULL DEFAULT 0",
-                    "CREATE TABLE conversions (library_id TEXT PRIMARY KEY, direction TEXT NOT NULL, node TEXT NOT NULL, files_done BIGINT NOT NULL, files BIGINT NOT NULL, bytes_done BIGINT NOT NULL, bytes BIGINT NOT NULL, began_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, stopped TEXT NOT NULL DEFAULT '')")));
+                    "CREATE TABLE conversions (library_id TEXT PRIMARY KEY, direction TEXT NOT NULL, node TEXT NOT NULL, files_done BIGINT NOT NULL, files BIGINT NOT NULL, bytes_done BIGINT NOT NULL, bytes BIGINT NOT NULL, began_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, stopped TEXT NOT NULL DEFAULT '')")),
+            // 0.8.11, the service's settings in the store (ServiceChoices): each value the owner chose for the whole service, '' for one
+            // unset (the default holds, whatever a machine's file says), with when and by whom; and one number in a row of its own (one = 1,
+            // written by the first change), counted up with every change, that each process looks at every few seconds to know whether to
+            // read them again. Not service_settings, which a process of an earlier version rewrites whole every minute from its own file.
+            new Step(24, List.of(
+                    "CREATE TABLE service_choices (key TEXT PRIMARY KEY, value TEXT NOT NULL, changed_at BIGINT NOT NULL, changed_by TEXT NOT NULL DEFAULT '')",
+                    "CREATE TABLE service_choices_version (one INTEGER PRIMARY KEY, n BIGINT NOT NULL)")));
 
     /** Applies every step not yet applied; how many it applied. */
     static int apply(Connection c) throws SQLException {

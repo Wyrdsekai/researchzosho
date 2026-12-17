@@ -68,9 +68,9 @@ public one. A new library is made on the node with the fewest libraries. The sec
 `node-data/docker`, as the first's does, and has no port on that server either.
 
 The node counts and caps by the service's settings, not by its own file: the spending plug-in's address, the paid search places'
-prices, the model entries with their prices, and the model the libraries use. The service writes them into the store every minute
-and the node reads them from there, so set them on the service (`docker compose exec service researchzosho …`). Keys are not
-among them: the keys of the model's host and of the paid search places are set on each machine that runs libraries.
+prices, the model entries with their prices, and the model the libraries use. They are kept in the store ([Changing the service's
+settings](#changing-the-services-settings)), and the node reads them from there within seconds of a change. Keys are not among them:
+the keys of the model's host and of the paid search places are set on each machine that runs libraries.
 
 **Updating.** In the folder:
 
@@ -87,6 +87,41 @@ run the image its `.env` names, unless `accounts.image` in its `node-data/config
 work it kept. Nothing is changed when the image can be found nowhere. When the service cannot be made again from the new image, or
 does not answer within three minutes, `.env` and both settings files are put back as they were and the service is made again from
 the image it ran before; the command says which.
+
+## Changing the service's settings
+
+Since 0.8.11 the settings that belong to the whole service are kept in its store, not in each machine's settings file. On a
+machine of the service (one with `accounts` on), `researchzosho settings set <name> <value>` writes the store, says that it holds
+for the whole service, and every process of the service and every node goes by the new value within a few seconds, with no
+restart. `settings unset <name>` puts the default back for the whole service. `researchzosho settings` marks them as the whole
+service's. The operator's page has the ones changed most often under "The service's settings": who may make an account, the free
+calls and their tools, the rate limits, and the assistants' own apps. Each change is written to the audit log with the value
+before and after, who made it and how.
+
+These are the whole service's: `accounts_signup`, `oidc_allowed_domain`, `accounts_address`, `session_days`, `accounts_free`,
+`accounts_free_tools`, every `limit.*`, `accounts_oauth` with `accounts_oauth_idle_days`, `accounts_oauth_sites` and
+`accounts_oauth_register`, `accounts_sleep_after`, `accounts_nights`, `accounts_nights_at_once`, `accounts_takeover_after`,
+`accounts_copy_after`, `accounts_delete_days`, `accounts_audit_days`, `log_words`, `mcp_agent_tools`, `accounts_spending`,
+`accounts_notices`, `accounts_encryption`, the model the libraries use (`drive`, `model`), the model entries with their prices
+(`models add`, `models set` and `models remove` write them to the store too), and `search_price.<place>`.
+
+Everything else stays in each machine's own file: its folders, addresses and ports, `accounts_store`, `accounts_service`, the
+key files, `accounts_runner` and `accounts_image`, memory and processors, `trusted_proxy`, the identity provider (`oidc_issuer`,
+`oidc_client_id`, `oidc_client_secret`, `oidc_name`), and every key. A key is never written to the store, and neither is a value
+with a password in it: an address such as `https://user:password@…` is refused.
+
+**The first start.** When a process of the service starts, each of these settings that its file or its environment sets is
+copied into the store, unless the store already has it, and the log names each one copied. When two processes start together,
+the first one's values stand. From then on the store decides: a value in a machine's file or environment that differs from the
+store's is not used, and the service's first lines and `researchzosho status` name each one. An environment variable counts as
+the file does: a compose file's value is copied at the first start, and a later `settings set` overrules it. A node copies
+nothing into the store; its first lines name each of these settings that it goes by from its own file because the store has none.
+
+A library is given `log_words`, `mcp_agent_tools` and the model when it starts, so a change reaches a running library at its next
+start. A change of `accounts_spending` between the plug-in and the built-in caps takes effect when the service starts again. When
+the store cannot be reached, `settings set` of one of these settings is refused and nothing is written to the file; a running
+process goes on with the values it read last. A process of an earlier version does not read these from the store and goes by its
+own file until it is updated.
 
 ## Accounts
 
@@ -850,8 +885,8 @@ of a lease (20 seconds) after it last heard from its node that it is still its o
 sleeps too, so it has stopped before another machine may take it over; a node says so only after the store renewed the lease.
 
 With two processes of the service (behind a router, both on one PostgreSQL store), give both the same `accounts_service`. A sign-in
-begun at one ends at the other, a sign-out at one holds at the other, failed sign-ins are counted across both, and one of them
-runs the nights.
+begun at one ends at the other, a sign-out at one holds at the other, failed sign-ins are counted across both, one of them
+runs the nights, and a setting of the whole service changed at one holds at the other within seconds.
 
 **What the service stops.** It stops a process only when it has proved the process is one of its own starts of that library, from
 the process's command line: read from `/proc` on Linux, from `ps` on macOS and from the system's process list on Windows. Where
@@ -1243,7 +1278,8 @@ spend, nothing starts.
 - The person who keeps a library sets its language and report settings with `settings` (the API or MCP); the Settings and Keep
   pages of a library under the service are not for them yet. People and keys are on the account page.
 - Passkeys and one-time codes are for a single library's own sign-in, not for the account service.
-- The setup runs one process of the service. More than one, behind one router, are set up by hand (the same store and the same
-  `accounts_service` for each).
+- The setup runs one process of the service. More than one, behind one router, are set up by hand: each machine's file names the
+  same `accounts_store` and `accounts_service`, and holds its own keys. The whole service's settings come from the store
+  ([Changing the service's settings](#changing-the-services-settings)).
 - The setup's files are for Linux with Docker Engine. The second machine is set up by copying its files there and starting it;
   the setup does not reach another machine.

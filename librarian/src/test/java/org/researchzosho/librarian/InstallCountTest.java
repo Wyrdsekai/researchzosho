@@ -526,12 +526,14 @@ class InstallCountTest {
             String base = "http://127.0.0.1:" + URI.create(d.url()).getPort();
             String page = c.send(HttpRequest.newBuilder(URI.create(base + "/keep")).build(), HttpResponse.BodyHandlers.ofString()).body();
             assertTrue(page.contains("action=\"/install-count\""), "the keeper's own computer: the band");
-            WebAccess.OVERRIDE = false;   // the pages open to anyone: a visitor is someone in the browser
+            // the sign-in on for this computer too (web local signin): a browser that has not signed in is someone in the browser. With the
+            // pages open, a browser on this computer counts as the person, as everywhere on the pages (0.8.11: PersonNoticeTest)
+            WebAccess.LOCAL_OVERRIDE = false;
             HttpResponse<String> refused = c.send(HttpRequest.newBuilder(URI.create(base + "/install-count")).header("Content-Type", "application/x-www-form-urlencoded")
                     .POST(HttpRequest.BodyPublishers.ofString("op=read&back=%2Fkeep")).build(), HttpResponse.BodyHandlers.ofString());
             assertEquals(403, refused.statusCode(), refused.body());
             assertFalse(InstallCount.told(), "someone in the browser cannot put the person's band away");
-            WebAccess.OVERRIDE = true;
+            WebAccess.LOCAL_OVERRIDE = true;
             // a form posted from a page of another site is refused before it is read, as every form of the pages (OwnPage): no page a
             // person merely visits can write the notice down as read
             for (String[] from : new String[][]{{"Sec-Fetch-Site", "cross-site"}, {"Origin", "https://another.example"}, {"Referer", "https://another.example/page"}}) {

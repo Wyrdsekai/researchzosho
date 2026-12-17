@@ -403,6 +403,8 @@ public final class LibrarianReview {
                     store.circulate("review-corroborated", title + " ≈ " + conflictId + (waited ? " → accepted" : ""));
                     continue;
                 }
+                // the claim this same report filed in a review that ended before the report did: it is this report's, and listed with it
+                if (filedBy(existing, inv.id()) && !findingIds.contains(existing.id())) findingIds.add(existing.id());
                 dupes.add(conflictId);
                 store.circulate("review-duplicate", title + " ≈ " + conflictId);
                 continue;
@@ -501,6 +503,12 @@ public final class LibrarianReview {
         store.circulate("review", inv.id() + " → " + accepted.size() + " accepted, "
                 + kept.size() + " draft, " + disputed.size() + " disputed");
         return new Outcome(inv.id(), accepted, kept, disputed, dupes, problems);
+    }
+
+    /** Whether the review of report {@code reportId} filed {@code f}: a source of it was cited by that report. */
+    static boolean filedBy(Finding f, String reportId) {
+        for (Finding.Source s : f.sources()) if (("cited by " + reportId).equals(s.whyItMatters())) return true;
+        return false;
     }
 
     /** What the review says of a report that waits for the keeper's eye: that it is not accepted, why, and the command that accepts it as it stands. */

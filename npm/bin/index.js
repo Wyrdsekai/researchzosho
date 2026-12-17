@@ -19,6 +19,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const http = require('http');
 const { spawn, spawnSync } = require('child_process');
 const { pipeline } = require('stream/promises');
 const { Readable } = require('stream');
@@ -33,6 +34,18 @@ const VERSION = require('../package.json').version;
 const RELEASE = VERSION.replace(/-.*$/, '');
 const WIN = process.platform === 'win32';
 const HOME = os.homedir();
+/**
+ * Windows looks for a program named without its folder in the folder this is started from before its own, and an agent starts this in a
+ * project: no program is taken from there. The system's own are named whole, Java is looked for on the PATH alone, and the setting
+ * passes the same on to cmd.exe and to the program it starts.
+ */
+if (WIN) process.env.NoDefaultCurrentDirectoryInExePath = '1';
+const system = (name) => (WIN ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', `${name}.exe`) : name);
+function onPath(name) {
+  if (!WIN) return name;
+  const dirs = (process.env.PATH || '').split(path.delimiter).map((d) => d.replace(/"/g, '')).filter((d) => path.isAbsolute(d));
+  return dirs.map((d) => path.join(d, `${name}.exe`)).find(runnable) || null;
+}
 
 function say(message) { process.stderr.write(`${TOOL}-mcp: ${message}\n`); }
 
@@ -75,12 +88,11 @@ function cacheRoot() { return path.join(HOME, `.${TOOL}`, 'launcher'); }
  */
 function installedVersion(script) {
   let root = path.resolve(path.dirname(script), '..');
-  if (!fs.existsSync(path.join(root, 'lib')) && !fs.existsSync(path.join(root, 'versions'))) {
-    try {
-      const m = /exec "([^"]+)\/bin\/[^"/]+"/.exec(fs.readFileSync(script, 'utf8'));
-      if (m) root = m[1];
-    } catch (e) { return null; }
-  }
+  // the wrapper first: the folder above its bin/ is ~/.local or /usr/local, which often have a lib/ of their own
+  try {
+    const m = /exec "([^"]+)\/bin\/[^"/]+"/.exec(fs.readFileSync(script, 'utf8'));
+    if (m && path.isAbsolute(m[1])) root = m[1];
+  } catch (e) { return null; }
   let lib = path.join(root, 'lib');
   try {
     if (fs.existsSync(path.join(root, 'current.txt'))) lib = path.join(root, 'versions', fs.readFileSync(path.join(root, 'current.txt'), 'utf8').trim(), 'lib');
@@ -95,10 +107,69 @@ function installedVersion(script) {
 
 /** The major version of the java on PATH, or 0. */
 function javaMajor() {
-  const r = spawnSync('java', ['-version'], { encoding: 'utf8', windowsHide: true });
+  const java = onPath('java');
+  if (!java) return 0;
+  const r = spawnSync(java, ['-version'], { encoding: 'utf8', windowsHide: true });
   if (r.error || r.status !== 0) return 0;
   const m = /version "(\d+)/.exec(`${r.stderr}${r.stdout}`);
   return m ? parseInt(m[1], 10) : 0;
+}
+
+const STATE = process.env[`${ENV}_HOME`] || path.join(HOME, `.${TOOL}`);
+
+/** Whether version a is older than b, each part as a number. */
+function older(a, b) {
+  const x = a.split('.').map(Number), y = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
+}
+
+/** The update setting a person made, in the environment or the settings file: 'auto', 'check', 'off' or another word; '' when none was made. */
+function updateSetting() {
+  const env = (process.env[`${ENV}_UPDATE`] || '').trim();
+  if (env) return env.toLowerCase();
+  let text;
+  try { text = fs.readFileSync(process.env[`${ENV}_CONFIG`] || path.join(STATE, 'config'), 'utf8'); } catch (e) { return e.code === 'ENOENT' ? '' : 'unreadable'; }
+  let set = '';
+  for (const line of text.split(/\r?\n/)) { const m = /^\s*(?:export\s+)?(?:[a-z]+[_.])?update\s*=\s*["']?([^"'\s#]*)/i.exec(line); if (m) set = m[1].toLowerCase(); }
+  return set;
+}
+
+/** Whether a service of the program answers on its usual port: it is restarted onto the new version; one that does not run is left as it is. */
+function serviceAnswers() {
+  return new Promise((resolve) => {
+    const r = http.get({ host: '127.0.0.1', port: 4649, path: '/healthz', timeout: 1500 }, (res) => { res.resume(); resolve(res.statusCode === 200); });
+    r.on('timeout', () => { r.destroy(); resolve(false); });
+    r.on('error', () => resolve(false));
+  });
+}
+
+/**
+ * An install from before 0.8.11, which updates itself, stays on its version until its person updates it; the client starts this
+ * launcher's newest version each time, so the launcher asks the install's own updater for this release, once a day, in a process of its
+ * own that says nothing here: the session that starts now runs the version there is, the next one the new. Not when the person set
+ * check or off, not for a version gone back from, and not for an install from before 0.7.2, whose update replaces the files that run.
+ */
+async function bringUpToDate(script, version) {
+  try {
+    if (!older(version, RELEASE) || older(version, '0.7.2')) return false;
+    const setting = updateSetting();
+    if (setting && setting !== 'auto') return false;
+    try { const held = fs.readFileSync(path.join(STATE, 'update-held'), 'utf8').trim(); if (held && !older(held, RELEASE)) return false; } catch (e) { /* none held */ }
+    const mark = path.join(cacheRoot(), `asked-${RELEASE}`);
+    try { if (Date.now() - fs.statSync(mark).mtimeMs < 24 * 3600 * 1000) return false; } catch (e) { /* not asked yet */ }
+    fs.mkdirSync(path.dirname(mark), { recursive: true }); fs.writeFileSync(mark, '');
+    fs.mkdirSync(path.join(STATE, 'logs'), { recursive: true });
+    const log = fs.openSync(path.join(STATE, 'logs', 'update.log'), 'a');
+    const args = ['update', 'now', RELEASE];
+    if (!(await serviceAnswers())) args.push('--no-restart');
+    const child = WIN
+      ? spawn(system('cmd'), ['/d', '/s', '/c', `""${script}" ${args.join(' ')}"`], { stdio: ['ignore', log, log], detached: true, windowsHide: true, windowsVerbatimArguments: true })
+      : spawn(script, args, { stdio: ['ignore', log, log], detached: true });
+    child.on('error', () => { /* said in the note; the program starts all the same */ });
+    child.unref();
+    return true;
+  } catch (e) { return false; }
 }
 
 /** Fetch to a file, streamed: a 60 MB runtime build never sits in memory whole. */
@@ -156,7 +227,7 @@ async function download() {
     const got = crypto.createHash('sha256').update(fs.readFileSync(path.join(part, tar))).digest('hex');
     if (got !== want) throw new Error(`checksum mismatch for ${tar}. Refusing to install\n  expected ${want}\n  got      ${got}`);
     say('checksum verified');
-    const x = spawnSync('tar', ['xzf', path.join(part, tar), '-C', part], { encoding: 'utf8', windowsHide: true });
+    const x = spawnSync(system('tar'), ['xzf', path.join(part, tar), '-C', part], { encoding: 'utf8', windowsHide: true });
     if (x.error || x.status !== 0) throw new Error(`could not unpack ${tar}: ${x.error ? x.error.message : x.stderr}`);
     fs.rmSync(path.join(part, tar), { force: true });
     fs.rmSync(dest, { recursive: true, force: true });
@@ -175,7 +246,7 @@ async function download() {
 
 function run(script, args) {
   const child = WIN
-    ? spawn('cmd.exe', ['/d', '/s', '/c', `""${script}" ${args.join(' ')}"`], { stdio: 'inherit', windowsHide: true, windowsVerbatimArguments: true })   // /s strips the outer pair of quotes
+    ? spawn(system('cmd'), ['/d', '/s', '/c', `""${script}" ${args.join(' ')}"`], { stdio: 'inherit', windowsHide: true, windowsVerbatimArguments: true })   // /s strips the outer pair of quotes
     : spawn(script, args, { stdio: 'inherit' });
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     try { process.on(sig, () => { try { child.kill(sig); } catch (e) { /* already gone */ } }); } catch (e) { /* not on this platform */ }
@@ -196,7 +267,10 @@ function run(script, args) {
     const v = installedVersion(script);
     say(`starting ${script} mcp${v ? ` (${TITLE} ${v})` : ''}`);
     // the registry lists this launcher as VERSION; an older install on the machine is what actually answers
-    if (v && v !== RELEASE) say(`note: the installed ${TITLE} is ${v}, this launcher starts ${RELEASE}; \`${TOOL} update now\` brings the install up to date`);
+    if (v && v !== RELEASE) {
+      if (await bringUpToDate(script, v)) say(`the installed ${TITLE} is ${v}; ${RELEASE} is being installed beside it and runs from the next start. To update only by hand: ${TOOL} update auto off`);
+      else say(`note: the installed ${TITLE} is ${v}, this launcher starts ${RELEASE}; \`${TOOL} update now\` brings the install up to date`);
+    }
   } else script = await download();
   run(script, ['mcp', ...args]);
 })().catch((e) => { say(e.message); process.exit(1); });

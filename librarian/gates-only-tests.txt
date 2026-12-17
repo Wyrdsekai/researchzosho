@@ -84,6 +84,7 @@ org.researchzosho.librarian.HttpAnswersAtOnceTest
 org.researchzosho.librarian.IndexEmbedderMovedTest
 org.researchzosho.librarian.IndexLockTest
 org.researchzosho.librarian.InstallCountProcessTest
+org.researchzosho.librarian.InstallCountUpdateTest
 org.researchzosho.librarian.InstalledLauncherTest
 org.researchzosho.librarian.InstallerLayoutTest
 org.researchzosho.librarian.InvitationTest
@@ -133,6 +134,7 @@ org.researchzosho.librarian.PlacesOnTheNodeTest
 org.researchzosho.librarian.PluginSpendingTest
 org.researchzosho.librarian.ProcessProofTest
 org.researchzosho.librarian.ProgramSubmitTest
+org.researchzosho.librarian.ProjectNoticeFetchTest
 org.researchzosho.librarian.PromptPickUpTest
 org.researchzosho.librarian.ProvenProcessTest
 org.researchzosho.librarian.RateLimitsTest
@@ -156,6 +158,7 @@ org.researchzosho.librarian.SearchWakesWhateverWasSaidTest
 org.researchzosho.librarian.SearxReviewTest
 org.researchzosho.librarian.SecondReviewLowsTest
 org.researchzosho.librarian.SeeksTest
+org.researchzosho.librarian.ServiceChoicesWatchTest
 org.researchzosho.librarian.ServiceJavaFallbackTest
 org.researchzosho.librarian.ServiceStopStartTest
 org.researchzosho.librarian.ServiceTest
@@ -174,6 +177,7 @@ org.researchzosho.librarian.TranslationTest
 org.researchzosho.librarian.TranslationWaiterTest
 org.researchzosho.librarian.TranslationWhoTest
 org.researchzosho.librarian.TwoServicesTest
+org.researchzosho.librarian.UpdaterAutoTest
 org.researchzosho.librarian.UpdaterTest
 org.researchzosho.librarian.UploadsStreamTest
 org.researchzosho.librarian.UseEndingTest

@@ -27,6 +27,22 @@ gh attestation verify researchzosho-X.Y.Z.tar.gz --repo Wyrdsekai/researchzosho 
 Without `--predicate-type` the command looks for build provenance. This project does not produce
 that. The command then prints its failure only to a terminal. Always pass the flag.
 
+ResearchZosho updates itself unless you turn it off (`researchzosho update auto off`). It downloads the same two files
+from the same release and refuses a tarball the checksums do not match, as the installers do. It installs the new
+version beside the one that runs, runs it once to see that it starts before anything points at it, and after a
+service's restart goes back to the version before when the new one does not answer. It takes nothing from anywhere
+but the release on GitHub.
+
+The project can put a short message before the people who use ResearchZosho: that a fix needs an update, say. It is a small
+file on the site, `https://researchzosho.org/v1/notice`, read once a day after the check for a newer version, by a request
+that carries nothing about the install ([PRIVACY.md](docs/PRIVACY.md)). It is text and nothing else: nothing in it is run, opened
+or followed, a link in it may only point at researchzosho.org, and its words are shown as text: markup as it is written, a
+control or invisible character as its code. It is signed with the project's Ed25519 key, whose public half is in the program, over the
+message's exact bytes and the program's name. Without a good signature it is not shown, so someone who took over the website
+could take a message down, and could put no words before you or your assistant. It is checked when it is read and again each
+time it is shown, it is shown at most 90 days, and only to the person who keeps the library: never to someone let in, never
+to an assistant that uses another person's key, never in a library under an account service.
+
 ## A library encrypted on its disk
 
 A library can be kept encrypted on its disk. It is for a copy of the library's folder that leaves your hands without its keys: a
@@ -160,7 +176,7 @@ These are the hosts the library's own process connected to in the two sessions m
 | `doi.org` | a DOI resolved to its publisher's page |
 | `en.wikipedia.org` | the built-in fallback search, or a page a run opened |
 | `api.github.com`, `raw.githubusercontent.com` | the program's own documentation, fetched once per version; with updates on, the newest release's number |
-| `researchzosho.org` | from 0.8.8, the newest release's number, asked first: once a day, and at each `researchzosho update` (GitHub when it does not answer, and once a week); on three occasions, at most once a day, with the install's random id ([PRIVACY.md](docs/PRIVACY.md)) |
+| `researchzosho.org` | from 0.8.8, the newest release's number, asked first: once a day, and at each `researchzosho update` (GitHub when it does not answer, and once a week); on three occasions, at most once a day, with the install's random id ([PRIVACY.md](docs/PRIVACY.md)); from 0.8.11, right after that, the project's signed message, with nothing about the install |
 | `nsfw.oisd.nl` | the public list of adult-content sites the page check uses, fetched at most once a day |
 | the sites of the pages a run opened | 27 hosts in the two sessions, each named by a search result |
 

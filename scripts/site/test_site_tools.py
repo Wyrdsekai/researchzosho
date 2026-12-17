@@ -142,15 +142,27 @@ class SiteFilesTest(unittest.TestCase):
         block = caddy[caddy.index("researchzosho.org {"):caddy.index("www.researchzosho.org")]
         self.assertIn("@latest path /v1/latest", block)
         self.assertRegex(block, r'header @latest \{\s*Content-Type "application/json; charset=utf-8"\s*Cache-Control "no-cache"\s*\}')
-        self.assertIn("@notlatest not path /v1/latest", block)
-        self.assertIn("log_skip @notlatest", block)
+        # every request is skipped but the checks and the installers fetched by a command line tool (2026-12-16)
+        tool = r"path /install /install\.ps1\s*header_regexp tool User-Agent \(\?i\)\^\(curl\|wget\)/\|powershell/"
+        self.assertRegex(block, r"@notcounted \{\s*not path /v1/latest\s*not \{\s*" + tool + r"\s*\}\s*\}")
+        self.assertRegex(block, r"@installer_fetch \{\s*" + tool + r"\s*\}")
+        self.assertIn("log_skip @notcounted", block)
+        self.assertIn("log_name @installer_fetch installers", block)
         self.assertRegex(block, r"log \{\s*output file /var/log/caddy/researchzosho-latest\.log \{\s*roll_disabled\s*\}\s*format filter \{\s*wrap json")
-        # the address shortened before anything is written, and the port, the headers, the TLS details and the response's headers dropped
+        # the checks' address shortened before anything is written, and the port, the headers, the TLS details and the response's headers dropped
+        checks = block[block.index("\tlog {"):block.index("\tlog installers {")]
         for field in ("remote_ip", "client_ip"):
-            self.assertRegex(block, r"request>%s ip_mask \{\s*ipv4 24\s*ipv6 48\s*\}" % field)
+            self.assertRegex(checks, r"request>%s ip_mask \{\s*ipv4 24\s*ipv6 48\s*\}" % field)
         for field in ("request>remote_port", "request>headers", "request>tls", "resp_headers"):
-            self.assertRegex(block, r"(?m)^\s*%s delete\s*$" % re.escape(field))
-        self.assertEqual(1, len(re.findall(r"(?m)^\s*log \{", block)), "one log, of these requests")
+            self.assertRegex(checks, r"(?m)^\s*%s delete\s*$" % re.escape(field))
+        # the installers' fetches: the same file, no address at all, and no other request (no_hostname)
+        fetches = block[block.index("\tlog installers {"):block.index("# The install count's page")]
+        self.assertRegex(fetches, r"log installers \{\s*no_hostname\s*output file /var/log/caddy/researchzosho-latest\.log \{\s*roll_disabled\s*\}")
+        for field in ("request>remote_ip", "request>client_ip", "request>remote_port", "request>headers", "request>tls", "resp_headers"):
+            self.assertRegex(fetches, r"(?m)^\s*%s delete\s*$" % re.escape(field))
+        self.assertNotIn("ip_mask", fetches)
+        self.assertEqual(1, len(re.findall(r"(?m)^\s*log \{", block)), "one log of the checks")
+        self.assertEqual(1, len(re.findall(r"(?m)^\s*log installers \{", block)), "and one of the installers' fetches")
         self.assertEqual('{"latest":"%s"}\n' % re.search(r"Install (\d+\.\d+\.\d+)", self.read("index.html")).group(1), self.read("v1/latest"),
                          "the file says the version the front page does")
 
@@ -223,7 +235,7 @@ class SiteFilesTest(unittest.TestCase):
             self.assertIn(name, sheet)
         # caddy validate as the server's own user: as root it makes the log file root's, which the server cannot write
         self.assertNotRegex(sheet, r"sudo caddy validate")
-        self.assertEqual(4, sheet.count("sudo runuser -u caddy -- caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile"))
+        self.assertEqual(6, sheet.count("sudo runuser -u caddy -- caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile"))
         public = sheet[sheet.index("## 8. Making the page public"):sheet.index("## 9.")]
         self.assertLess(public.index('delete " --private"'), public.index("basic_auth"), "the public form is written before the password goes")
 

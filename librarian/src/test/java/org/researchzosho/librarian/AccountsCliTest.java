@@ -92,13 +92,14 @@ class AccountsCliTest {
             Ran on = cli("settings", "set", "accounts", "on");
             assertEquals("accounts is set. (on)\n", on.out()); assertEquals("", on.err()); assertEquals(0, on.code());
             assertTrue(AccountService.on());
-            assertEquals("accounts_signup is set. (anyone)\n", cli("settings", "set", "accounts_signup", "anyone").out());
-            assertEquals("accounts_signup is unset.\n", cli("settings", "unset", "accounts_signup").out());
-            assertEquals("drive is set. (http://127.0.0.1:9)\n", cli("settings", "set", "drive", "http://127.0.0.1:9").out(), "with accounts on, every setting of the service is set with no library");
-            assertEquals("drive is unset.\n", cli("settings", "unset", "drive").out());
+            assertEquals("accounts_signup is set. (anyone) This holds for the whole service: every process of it goes by it within seconds.\n", cli("settings", "set", "accounts_signup", "anyone").out(), "the whole service's setting, kept in its store (0.8.11)");
+            assertEquals("accounts_signup is unset. This holds for the whole service: every process of it goes by it within seconds.\n", cli("settings", "unset", "accounts_signup").out());
+            assertEquals("drive is set. (http://127.0.0.1:9) This holds for the whole service: every process of it goes by it within seconds.\n", cli("settings", "set", "drive", "http://127.0.0.1:9").out(), "with accounts on, every setting of the service is set with no library");
+            assertEquals("drive is unset. This holds for the whole service: every process of it goes by it within seconds.\n", cli("settings", "unset", "drive").out());
             assertEquals("accounts_signup is one of invited, anyone, domain.\n", cli("settings", "set", "accounts_signup", "everybody").err());
             Ran list = cli("settings");
-            assertTrue(list.out().startsWith("Settings of this service (") && list.out().contains("\n  accounts  = on\n") && list.out().endsWith("researchzosho settings set <name> <value> changes one, settings set <name> --file <path> reads it from a file (for a key); unset <name> removes it.\n"), list.out().substring(0, Math.min(300, list.out().length())));
+            assertTrue(list.out().startsWith("Settings of this service (") && list.out().contains("\n  accounts  = on\n") && list.out().endsWith("researchzosho settings set <name> <value> changes one, settings set <name> --file <path> reads it from a file (for a key); unset <name> removes it.\n"
+                    + "The settings marked as the whole service's are kept in its store, and a change of one holds in every process of the service; one this machine's file sets for now goes into the store at the service's next start. The others are this machine's own.\n"), list.out().substring(0, Math.min(300, list.out().length())));
             assertEquals("No account yet. Make the first one with: researchzosho accounts add \"<your name>\" --admin\n", cli("accounts").out());
             Ran ann = cli("accounts", "add", "Ann Example", "--admin");
             assertTrue(ann.out().startsWith("An account is made for Ann Example, with a library of its own (ann-example).\nSend them this link. It works once, for 7 days; there they choose their password:\nhttp://127.0.0.1:4649/join?code="), ann.out());

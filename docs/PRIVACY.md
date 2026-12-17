@@ -31,9 +31,12 @@ other). The request carries nothing else: no cookie, no name, no language.
 
 It is asked:
 
-- once a day: by the service (behind its pages, or on its nightly round), by the MCP server an agent host starts, or at
-  the end of `researchzosho status` (two seconds at most) when the day's check has not been made yet;
+- once a day: by the service (on its nightly round, behind its pages, or on its own when no night came), by the MCP
+  server an agent host starts, or at the end of `researchzosho status` or a command typed at a terminal (two seconds at
+  most) when the day's check has not been made yet;
 - each time you run `researchzosho update`, or a program runs it for you;
+- once when an update has put another version in place (`researchzosho update now`, the automatic update, or
+  `researchzosho update back`), from the version that now runs, to carry the id when it may go that day;
 - after a check that nobody answered well, again after an hour, then two, four and eight hours, then once a day, until
   one is answered.
 
@@ -49,6 +52,19 @@ Accept: application/vnd.github+json
 
 GitHub gets the version you run, in the user agent. It does not get your system, and never the id.
 
+**The project's message.** From 0.8.11, right after researchzosho.org has answered the day's check, or a check you asked
+for with `researchzosho update`, the program asks the site once for a short message from the project. This is the whole
+request:
+
+```
+GET /v1/notice HTTP/1.1
+Host: researchzosho.org
+User-Agent: ResearchZosho
+```
+
+It carries nothing about you or the install: no version, no system, no id, no cookie, no language. The user agent is the
+same word from every install. The site keeps no log of it. With updates off it is not asked.
+
 **The id.** On three occasions the check to researchzosho.org also carries a random id made for this install, and why:
 
 ```
@@ -56,7 +72,8 @@ GET /v1/latest?v=0.8.8&os=linux&arch=x64&id=<32 letters and digits>&why=install 
 ```
 
 - `install`: the first check after ResearchZosho is installed;
-- `update`: the first check after ResearchZosho updates to another version;
+- `update`: when ResearchZosho moves to another version: sent by the update as soon as that version is in place, or
+  with the first check after it;
 - `month`: the first check once 30 days have passed since the site last received the id.
 
 The id is sent from the first check after ResearchZosho is installed, whether or not anyone has read the notice yet: the
@@ -84,14 +101,15 @@ nothing about you, your machine or your library.
 
 A library under an account service never asks for the latest version and never sends an id: the service asks, with its
 one id. A node of an account service asks nothing either. A copy of ResearchZosho run from its source code never asks.
-With `researchzosho settings set update off`, nothing is asked unless you run `researchzosho update`.
+With `researchzosho settings set update off`, nothing is asked unless you run `researchzosho update`, and the project's
+message is never asked.
 
 ## What is kept, and for how long
 
-- The web server writes these requests, and no other request of the site, to a log of their own: the request with what
-  it carries, the time, and a shortened address: the first three numbers of an IPv4 address, or the first 48 bits of an
-  IPv6 one. That is enough for the country and not for a household. The full address, the port and the request's headers
-  are never written. The log is deleted after 14 days.
+- The web server writes these requests, and no other request of the site but the installers' fetches below, to a log of
+  their own: the request with what it carries, the time, and a shortened address: the first three numbers of an IPv4
+  address, or the first 48 bits of an IPv6 one. That is enough for the country and not for a household. The full
+  address, the port and the request's headers are never written. The log is deleted after 14 days.
 - Every hour the log is read into the count. For each id the count keeps one row: the id, the version, the system, the
   country, the month the id was first seen, the month it was last seen, and why it was last sent. The country is looked up
   in a copy of DB-IP's free database (IP to Country Lite) on the site's own server, so no address is sent anywhere to be
@@ -101,6 +119,8 @@ With `researchzosho settings set update off`, nothing is asked unless you run `r
 - Every request, with an id or without, is also counted in totals per day: how many, by version, by system and by
   country. From the rows of the ids come totals per month and per year: how many installs were seen, how many were new,
   how many were not seen again. These totals are kept. They hold no id, no address and no time of day.
+- The site also counts how often the installer (`/install`, `/install.ps1`) is fetched each day by curl, Wget or
+  PowerShell, without keeping who: the log keeps no address for these, and the count only a number per day.
 
 The ResearchZosho project keeps the count, on the server of researchzosho.org.
 
@@ -131,7 +151,8 @@ At any time:
   whole install keeps to it, the service too, until `researchzosho settings set install_count on`.
   `researchzosho service install` passes it on to the service.
 - `researchzosho settings set update off` stops the check for a newer version, except when you run
-  `researchzosho update` yourself. ResearchZosho then does not tell you when a new version is out.
+  `researchzosho update` yourself. ResearchZosho then does not tell you when a new version is out, and does not
+  update itself.
 - `researchzosho status` says whether the count is on, why, and when the id was last sent.
 
 Deleting the file `install-id` does not stop the count: a new id is made and sent, as a new install's, at a later check.

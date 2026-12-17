@@ -417,7 +417,7 @@ final class OperatorPages {
 
     /** The page's sections, as a line of links at its top. */
     static String nav() {
-        return "<p class=\"k\"><a href=\"#accounts\">" + t("Accounts") + "</a> · <a href=\"#libraries\">" + t("Libraries") + "</a> · <a href=\"#nodes\">" + t("Machines") + "</a> · <a href=\"#caps\">" + t("The caps") + "</a> · <a href=\"#audit\">" + t("The audit log") + "</a></p>";
+        return "<p class=\"k\"><a href=\"#accounts\">" + t("Accounts") + "</a> · <a href=\"#libraries\">" + t("Libraries") + "</a> · <a href=\"#nodes\">" + t("Machines") + "</a> · <a href=\"#caps\">" + t("The caps") + "</a> · <a href=\"#settings\">" + t("The service's settings") + "</a> · <a href=\"#audit\">" + t("The audit log") + "</a></p>";
     }
 
     /** Where a note sends the browser back to: the section. */

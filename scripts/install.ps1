@@ -109,6 +109,10 @@ try {
     # DO_NOT_TRACK on the install command: the install count is off before the program makes its first check (0.8.8)
     if ($env:DO_NOT_TRACK -and $env:DO_NOT_TRACK -ne '0') { & "$bin\researchzosho.bat" settings set install_count off }
     Write-Host "`nnext:  researchzosho setup      # a few questions, then your first document and your first answer"
+    # it updates itself unless the person says no (2026-12-16): said where it is installed, with the one command that turns it off
+    Write-Host "`nResearchZosho updates itself: a new release is installed beside this one within a day of coming out, and runs"
+    Write-Host "from the next start; a version that does not start or answer is gone back from by itself."
+    Write-Host "To update only by hand: researchzosho update auto off"
     # what the program's check for a newer version sends, and why: said here, and by the program itself before it sends anything (0.8.8)
     Write-Host ""
     Write-Host 'ResearchZosho checks researchzosho.org for a newer version once a day (sooner only to try again after a check'

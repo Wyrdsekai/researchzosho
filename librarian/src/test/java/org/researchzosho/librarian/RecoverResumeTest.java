@@ -49,6 +49,12 @@ class RecoverResumeTest {
         fail(id + " did not come to " + state + ": " + jobs.get(id));
     }
 
+    /** A job's kept work goes just after its record says done, so a look right then can still find it: it is gone within ten seconds. */
+    static void gone(Path dir, String why) throws Exception {
+        for (long end = System.currentTimeMillis() + 10_000; Files.exists(dir) && System.currentTimeMillis() < end; ) Thread.sleep(10);
+        assertFalse(Files.exists(dir), why);
+    }
+
     /** A finished run written as the ledger keeps one, with its kept work saying where it stood; {@code keptUntil} null for a run of an earlier version. */
     static String finished(LibraryStore store, String kind, String state, String result, Instant keptUntil, String said) throws Exception {
         Jobs idle = new Jobs(store, x -> { throw new IllegalStateException("must not run"); });
@@ -114,7 +120,7 @@ class RecoverResumeTest {
                 assertEquals(1, firstCalls.get(), "what it had done was given back from its kept work, not asked again");
                 assertEquals("Resumed after it failed, at turn 1.", Jobs.view(done).path("resumed").asText());
                 assertFalse(done.has("kept_until"), "a run that ended done keeps nothing");
-                assertFalse(Files.exists(Checkpoint.dir(store, id)), "and its kept work goes");
+                gone(Checkpoint.dir(store, id), "and its kept work goes");
             } finally { jobs.stop(); }
         }
     }

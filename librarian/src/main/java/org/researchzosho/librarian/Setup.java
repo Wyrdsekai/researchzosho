@@ -656,6 +656,8 @@ public final class Setup {
         }
 
         out.println("Done. Your settings are in " + Config.userConfigPath() + "; run setup again any time to change one.");
+        out.println("Updates: " + Updater.modeLine() + ".");   // the default is auto (2026-12-16): said where the person sets things up
+        if (Updater.tellDue()) Updater.told("setup");
         out.println("Next:  researchzosho ask \"…\"        what the library holds");
         out.println("       researchzosho add <file>      shelve a document, or a folder with --collection");
         out.println("       researchzosho status           what is there, and what is waiting for you");

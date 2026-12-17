@@ -45,9 +45,10 @@ toFile	librarian/PdfReading.java	1	a page drawn by pdftoppm, in a scratch folder
 toFile	librarian/Removal.java	1	a nightly backup's zip read from a plain copy (PlainCopies)
 toFile	librarian/Searx.java	2	the search container's settings (the program's)
 toFile	librarian/Share.java	1	the tunnel program (the program's)
-toFile	librarian/Updater.java	1	the update's own output (the program's)
+toFile	librarian/Updater.java	2	the update's own output, and what a new version says when it is asked whether it starts (the program's)
 toFile	librarian/Video.java	2	the video tools' folder (the program's)
 toFile	librarian/dna/EpubText.java	2	an epub read from a plain copy (PlainCopies)
+java.io	librarian/Updater.java	2	the null device, as the input of a program the update starts; no file
 java.io	files/LayerPath.java	1	the plain world's own File for a plain path, as Java's own path gives it (a path of the layer refuses toFile())
 java.io	librarian/Brain.java	1	the brain's own File record (a question to look into), not java.io.File
 java.io	librarian/ChildLibraries.java	1	the null device, as a library process's input
@@ -75,7 +76,7 @@ stream	librarian/ModelServer.java	1	a print stream over bytes in memory or a nul
 stream	librarian/Node.java	2	a print stream over bytes in memory or a null stream; no file
 stream	librarian/OperatorPages.java	1	a print stream over bytes in memory or a null stream; no file
 stream	librarian/Service.java	4	a print stream over bytes in memory or a null stream; no file
-stream	librarian/Updater.java	3	a print stream over bytes in memory or a null stream; no file
+stream	librarian/Updater.java	5	a print stream over bytes in memory or a null stream, and over the update's log in the settings folder (the program's)
 image	files/ImageFiles.java	1	a picture read from a stream the layer opened (the layer's own helper); written from bytes encoded in memory
 image	librarian/DocPictures.java	1	a picture encoded into bytes in memory, no file
 image	librarian/ExportDocx.java	1	a picture decoded from bytes in memory, no file
@@ -119,7 +120,7 @@ program	librarian/Service.java	5	the service manager of the machine (the program
 program	librarian/Setup.java	1	the setup (the program's)
 program	librarian/Share.java	2	the tunnel (the program's)
 program	librarian/TranslationScores.java	3	the scoring helpers and their containers, given text on their input, no file
-program	librarian/Updater.java	6	the update, and the service manager through Service.exec (the program's)
+program	librarian/Updater.java	9	the update, the new version asked whether it starts, the update's own program started apart, and the service manager through Service.exec (the program's)
 program	librarian/Video.java	2	the video tools (the program's)
 program	librarian/VideoRecall.java	1	ffmpeg on a video in the video tools' folder (the program's)
 program	librarian/profiles/GenealogyProfile.java	1	the person's own editor on a transcript in a scratch file, plain by design while they edit it

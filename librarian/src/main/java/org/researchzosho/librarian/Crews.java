@@ -432,7 +432,7 @@ public final class Crews {
 
     /** The nightly review of every draft report, what it did in a line. A draft the model declined to review, unchanged since, is left. */
     static String reviewDrafts(LibraryStore store, LibrarianReview review) throws Exception {
-        int reviewed = 0, accepted = 0, disputed = 0, leftDeclined = 0, waiting = 0;
+        int reviewed = 0, accepted = 0, disputed = 0, leftDeclined = 0, waiting = 0, failed = 0;
         try (var files = Files.list(store.investigationsDir())) {
             for (var p : files.sorted().toList()) {
                 if (!p.toString().endsWith(".md")) continue;
@@ -443,11 +443,21 @@ public final class Crews {
                 if (Declines.declinedBefore(store, "review", inv.id(), Conversations.hash8(inv.body()))) { leftDeclined++; continue; }
                 // the report waits for the keeper's eye, its claims are read out already, and it has not changed: it is not read again
                 if (ReportStanding.reviewedWhileHeld(store, inv)) { waiting++; continue; }
-                var out = review.review(inv);
+                // one report whose review fails is said with its id and stays a draft, which the next night's review takes again; the
+                // reports after it are reviewed. A stop, or a cap or gate that refused the model's call, ends the review as before
+                LibrarianReview.Outcome out;
+                try { out = review.review(inv); }
+                catch (Stopping.Requested | Gated.Refused | InterruptedException stop) { throw stop; }
+                catch (Exception e) {
+                    failed++;
+                    log(store, "review", inv.id() + ": FAILED: " + e + "; it stays a draft for the next review, and the review goes on with the next report", 0);
+                    continue;
+                }
                 reviewed++; accepted += out.accepted().size(); disputed += out.disputed().size();
             }
         }
         return reviewed + " draft investigation(s) reviewed: " + accepted + " finding(s) accepted, " + disputed + " disputed"
+                + (failed == 0 ? "" : "; " + failed + (failed == 1 ? " failed and stays a draft" : " failed and stay drafts") + " (the review lines above say why)")
                 + (leftDeclined == 0 ? "" : "; " + leftDeclined + " left as drafts because " + Declines.notAskedAgain("to review them"))
                 + (waiting == 0 ? "" : "; " + waiting + " left as " + (waiting == 1 ? "a draft that waits" : "drafts that wait") + " for the keeper's eye (researchzosho inbox lists " + (waiting == 1 ? "it" : "them") + ")");
     }

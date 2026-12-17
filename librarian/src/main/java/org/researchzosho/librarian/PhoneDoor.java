@@ -176,6 +176,7 @@ final class PhoneDoor implements Closeable {
                 case "/m/stop" -> "stop";
                 case "/m/new" -> "new";
                 case "/m/seen" -> "seen";
+                case "/m/noted" -> "noted";   // the band's "I have read this": the person's line, or the install count's notice (0.8.11)
                 case "/m/runs/stop" -> "runstop";
                 case "/m/runs/takeup" -> "runtakeup";   // a failed run of the phone's own, taken up again under the phone's monthly cap (0.8.5)
                 default -> null;
@@ -192,7 +193,7 @@ final class PhoneDoor implements Closeable {
             Map.entry("conv", new String[]{"paired", "read"}), Map.entry("live", new String[]{"paired", "read"}), Map.entry("runs", new String[]{"paired", "read"}),
             Map.entry("reads", new String[]{"paired", "read"}), Map.entry("read", new String[]{"paired", "read"}), Map.entry("image", new String[]{"paired", "read"}),
             Map.entry("ask", new String[]{"paired", "change"}), Map.entry("stop", new String[]{"paired", "change"}), Map.entry("new", new String[]{"paired", "change"}),
-            Map.entry("seen", new String[]{"paired", "change"}), Map.entry("runstop", new String[]{"paired", "change"}), Map.entry("runtakeup", new String[]{"paired", "change"}),
+            Map.entry("seen", new String[]{"paired", "change"}), Map.entry("noted", new String[]{"paired", "change"}), Map.entry("runstop", new String[]{"paired", "change"}), Map.entry("runtakeup", new String[]{"paired", "change"}),
             Map.entry("back", new String[]{"anyone", "read"}));
 
     // ---------------------------------------------------------------- one request

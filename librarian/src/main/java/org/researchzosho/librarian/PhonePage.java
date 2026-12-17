@@ -87,6 +87,7 @@ final class PhonePage {
             case "stop" -> { Map<String, String> f = PhoneDoor.form(door.small(x, PhoneDoor.SMALL_BYTES)); Librarian.Session s = Pages.chatSession(store, patron, f); Pages.Live live = s == null ? null : Pages.LIVE.get(s.id); if (live != null && !live.done) live.stop = true; PhoneDoor.json(x, 200, M.createObjectNode().put("stopping", live != null && !live.done)); }
             case "new" -> { door.small(x, PhoneDoor.SMALL_BYTES); Librarian.Session s = Librarian.Session.open(store, patron); PhoneDoor.json(x, 200, M.createObjectNode().put("session", s == null ? "" : s.id)); }
             case "seen" -> { door.small(x, PhoneDoor.SMALL_BYTES); Phones.seen(phone.id()); PhoneDoor.json(x, 200, M.createObjectNode().put("seen", true)); }
+            case "noted" -> PhoneDoor.json(x, 200, M.createObjectNode().put("noted", noted(store, patron, PhoneDoor.form(door.small(x, PhoneDoor.SMALL_BYTES)).getOrDefault("key", ""))));
             case "runstop" -> {
                 String id = PhoneDoor.form(door.small(x, PhoneDoor.SMALL_BYTES)).getOrDefault("job_id", "").strip();
                 if (!PhoneRules.ownRun(store, id, phone.id())) { PhoneDoor.json(x, 403, M.createObjectNode().put("error", t(NOT_OURS))); return; }
@@ -116,7 +117,36 @@ final class PhonePage {
         ObjectNode r = runs(store, phone);
         o.put("going", r.path("going").size()).put("new", r.path("since").size());
         o.put("month", PhoneRules.monthSaid(store, phone));   // what this phone spent on paid models this month, against its own cap
+        ObjectNode band = band(store, PhoneRules.patron(phone));
+        if (band != null) o.set("band", band);
         PhoneDoor.json(x, 200, o);
+    }
+
+    /** The key the install count's notice is put away under from the phone; the person's line has keys of its own ({@link PersonNotice#KEY}). */
+    static final String COUNT = "count";
+
+    /**
+     * The band at the top of the phone page (0.8.11), as at the top of the library's own pages: the install count's notice while it is due,
+     * else the person's line ({@link PersonNotice}); to the person who keeps the library (a paired phone is theirs), never in a hosted
+     * library. Its words and link go to the page as data, which the page's script writes as text: nothing in them is ever markup there.
+     */
+    static ObjectNode band(LibraryStore store, Patrons.Patron patron) {
+        if (patron == null || !patron.person() || Hosted.on(store)) return null;
+        ObjectNode b = M.createObjectNode().put("read", t("I have read this"));
+        if (InstallCount.bandDue())
+            return b.put("text", t(InstallCount.NOTICE, InstallCount.OFF_COMMAND, InstallCount.OFF_ENV)).put("link", InstallCount.PRIVACY).put("key", COUNT);
+        PersonNotice.Line l = PersonNotice.due();
+        if (l == null) return null;
+        b.put("text", l.plain()).put("key", l.key());
+        if (l.link() != null) b.put("link", l.link());
+        return b;
+    }
+
+    /** The band's button: only the person who keeps the library puts it away, for the install, as on its own pages. */
+    static boolean noted(LibraryStore store, Patrons.Patron patron, String key) {
+        if (patron == null || !patron.person() || Hosted.on(store)) throw ProtocolError.forbidden(t("Only the person who keeps this library can say they have read this."));
+        if (COUNT.equals(key)) { InstallCount.bandRead(); return true; }
+        return PersonNotice.markRead(key, "phone");
     }
 
     static void pair(PhoneDoor door, LibraryStore store, HttpExchange x, String sender) throws IOException {
@@ -413,7 +443,7 @@ final class PhonePage {
                 + "<body data-words=\"" + Pages.esc(words()) + "\">"
                 + "<header><b id=\"lib\">ResearchZosho</b><span class=\"look\"><button type=\"button\" data-look=\"dark\">" + Pages.esc(t("dark")) + "</button>·<button type=\"button\" data-look=\"light\">"
                 + Pages.esc(t("light")) + "</button></span><button id=\"new\" class=\"quiet\" hidden></button></header>"
-                + "<main><section id=\"out\" hidden><h1></h1><p id=\"out-how\"></p><p id=\"out-first\" class=\"k\" hidden></p><button id=\"pair\" class=\"primary\" hidden></button><p id=\"pair-said\" class=\"err\"></p></section>"
+                + "<main><div id=\"band\" class=\"band\" role=\"note\" hidden><p></p><button type=\"button\" class=\"quiet\"></button></div><section id=\"out\" hidden><h1></h1><p id=\"out-how\"></p><p id=\"out-first\" class=\"k\" hidden></p><button id=\"pair\" class=\"primary\" hidden></button><p id=\"pair-said\" class=\"err\"></p></section>"
                 + "<section id=\"t-ask\" class=\"tab\" hidden><div id=\"conv\"></div><p id=\"ask-said\" class=\"err\"></p>"
                 + "<form id=\"say\"><textarea name=\"say\" rows=\"2\"></textarea><div class=\"row\"><label class=\"btn quiet\"><span id=\"pic-word\"></span><input type=\"file\" name=\"file\" accept=\"image/*\" multiple hidden></label>"
                 + "<span id=\"pics\" class=\"k\"></span><button class=\"quiet\" id=\"check\" name=\"check\" value=\"1\" hidden></button>"
@@ -463,7 +493,10 @@ final class PhonePage {
             + ".wait{display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:var(--k);font-size:.9em;margin:8px 0}.wait.failed{color:var(--err)}"
             + ".spin{flex:none;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--acc);border-radius:50%;animation:rz-turn .8s linear 25}"
             + "@keyframes rz-turn{to{transform:rotate(360deg)}}@media (prefers-reduced-motion:reduce){.spin{animation:none}}"
-            + ".busy{opacity:.6;pointer-events:none}";
+            + ".busy{opacity:.6;pointer-events:none}"
+            // the band of the library's own pages, small: its words scroll inside it when they are long, so the page under it stays in view
+            + ".band{border:1px solid var(--line);border-left:3px solid var(--acc);background:var(--box);border-radius:10px;padding:8px 12px;margin:4px 0 12px;font-size:.88em}"
+            + ".band p{margin:0 0 6px;max-height:7.5em;overflow:auto;overflow-wrap:anywhere}.band a{word-break:break-all}.band button{min-height:40px;padding:4px 12px}";
 
     /**
      * The page's script: what the page shows comes from /m/state; a pairing code in the address (/m/pair?c=…) is spent only by this
@@ -510,7 +543,10 @@ final class PhonePage {
             + "function pair(c){$('pair').disabled=true;post('/m/pair',{c:c.code}).then(function(){if(location.pathname==='/m/pair'){location.replace('/m');return}start()}).catch(function(e){$('pair-said').textContent=e.message;$('pair').disabled=false;out()})}"
             + "function start(){get('/m/state').then(function(s){if(!s.paired){out();return}"
             + "$('out').hidden=true;$('lib').textContent=s.library||'ResearchZosho';$('tabs').hidden=false;$('new').hidden=false;if(location.pathname==='/m/pair'){location.replace('/m');return}"
-            + "var standalone=window.navigator.standalone||window.matchMedia('(display-mode: standalone)').matches;$('homebox').hidden=standalone;badge(s['new']);show(tab);conv('')}).catch(function(){out()})}"
+            + "var standalone=window.navigator.standalone||window.matchMedia('(display-mode: standalone)').matches;$('homebox').hidden=standalone;badge(s['new']);band(s.band);show(tab);conv('')}).catch(function(){out()})}"
+            // the band: its words and its link written as text, never as markup; its button puts it away for the install, then the page asks again
+            + "function band(b){var d=$('band');if(!b||!b.text){d.hidden=true;return}var p=d.querySelector('p');p.textContent=b.text;if(b.link){p.appendChild(document.createTextNode(' '));var a=el('a','',b.link);a.href=b.link;a.rel='noreferrer';a.target='_blank';p.appendChild(a)}"
+            + "var k=d.querySelector('button');k.textContent=b.read;k.onclick=function(){waitOn(k,W.loading,after(d),function(){return post('/m/noted',{key:b.key}).then(function(){return get('/m/state')}).then(function(s){band(s.band)})})};d.hidden=false}"
             + "function show(t){tab=t;['ask','runs','read'].forEach(function(n){$('t-'+n).hidden=n!==t});var b=document.querySelectorAll('nav button');for(var i=0;i<b.length;i++)b[i].classList.toggle('on',b[i].getAttribute('data-tab')===t);"
             + "if(t==='runs')runs(true,true);if(t==='read')reads(true)}"
             + "function badge(n){$('badge').hidden=!n;$('badge').textContent=n||'';document.title=(n?'('+n+') ':'')+'ResearchZosho'}"
