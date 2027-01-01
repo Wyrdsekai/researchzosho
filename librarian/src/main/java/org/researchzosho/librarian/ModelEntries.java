@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.researchzosho.Config;
 import org.researchzosho.drive.DriveClient;
 import org.researchzosho.drive.anthropic.Anthropic;
+import org.researchzosho.drive.aws.Bedrock;
 import org.researchzosho.drive.openai.OpenAI;
 
 import java.io.IOException;
@@ -35,16 +36,18 @@ public final class ModelEntries {
      * One named model: where, which, what it costs. {@code prices} are dollars per million tokens — in, out, cache read — or null when
      * unknown. {@code sees}: whether it reads pictures as the probe found ({@link Vision}); null until probed.
      */
-    public record Entry(String name, String drive, String model, double[] prices, String effort, double cap, String note, String tierSet, Boolean sees) {
-        public Entry(String name, String drive, String model, double[] prices, String effort, double cap, String note) { this(name, drive, model, prices, effort, cap, note, null, null); }
-        public Entry(String name, String drive, String model, double[] prices, String effort, double cap, String note, String tierSet) { this(name, drive, model, prices, effort, cap, note, tierSet, null); }
+    public record Entry(String name, String drive, String model, double[] prices, String effort, double cap, String note, String tierSet, Boolean sees, List<String> fallbacks) {
+        public Entry { fallbacks = fallbacks == null ? List.of() : List.copyOf(fallbacks); }
+        public Entry(String name, String drive, String model, double[] prices, String effort, double cap, String note) { this(name, drive, model, prices, effort, cap, note, null, null, List.of()); }
+        public Entry(String name, String drive, String model, double[] prices, String effort, double cap, String note, String tierSet) { this(name, drive, model, prices, effort, cap, note, tierSet, null, List.of()); }
+        public Entry(String name, String drive, String model, double[] prices, String effort, double cap, String note, String tierSet, Boolean sees) { this(name, drive, model, prices, effort, cap, note, tierSet, sees, List.of()); }
         /** "sees images", "does not see images" or "not probed for pictures". */
         public String seesText() { return Vision.Probe.word(sees); }
-        public Entry withSees(Boolean s) { return new Entry(name, drive, model, prices, effort, cap, note, tierSet, s); }
+        public Entry withSees(Boolean s) { return new Entry(name, drive, model, prices, effort, cap, note, tierSet, s, fallbacks); }
         /** The model's tier for best judgement: set by hand, else the measured default for its family, else C. */
         public String tier() { return tierSet != null && !tierSet.isBlank() ? tierSet.toUpperCase(Locale.ROOT) : ModelTiers.of(model); }
         public String host() { String h = DriveClient.hostOf(drive); return h == null ? (drive == null ? "" : drive) : h; }
-        public boolean hosted() { return DriveClient.hostedApi(drive) || Anthropic.is(drive) || OpenAI.is(drive); }
+        public boolean hosted() { return DriveClient.hostedApi(drive) || Anthropic.is(drive) || OpenAI.is(drive) || Bedrock.is(drive); }
         /** What tokens cost on this entry, in dollars; 0 when no prices are known. */
         public double cost(long promptTokens, long cachedTokens, long completionTokens) { return cost(promptTokens, cachedTokens, completionTokens, 0); }
 
@@ -63,7 +66,9 @@ public final class ModelEntries {
         public String line() { return line(Chrome.ENGLISH); }
         public String line(Chrome c) {
             return name + ": " + c.t("{0} via {1}", model, host()) + (prices == null ? "" : " — " + c.t("${0} per M", pricesText())) + (effort == null || effort.isBlank() ? "" : ", " + c.t("effort {0}", effort))
-                    + (cap > 0 ? ", " + c.t("cap ${0} a month", trim(cap)) : "") + ", " + c.t("tier {0}", tier()) + (note == null || note.isBlank() ? "" : " (" + note + ")");
+                    + (cap > 0 ? ", " + c.t("cap ${0} a month", trim(cap)) : "") + ", " + c.t("tier {0}", tier())
+                    + (fallbacks.isEmpty() ? "" : ", " + c.t("fallbacks {0}", String.join(", ", fallbacks)))
+                    + (note == null || note.isBlank() ? "" : " (" + note + ")");
         }
     }
 
@@ -87,7 +92,7 @@ public final class ModelEntries {
             int cut = rest.lastIndexOf('_');
             if (cut <= 0) continue;
             String field = rest.substring(cut + 1);
-            if (!List.of("DRIVE", "MODEL", "PRICES", "PRICED", "EFFORT", "CAP", "NOTE", "TIER", "SEES").contains(field)) continue;
+            if (!List.of("DRIVE", "MODEL", "PRICES", "PRICED", "EFFORT", "CAP", "NOTE", "TIER", "SEES", "FALLBACKS").contains(field)) continue;
             names.add(rest.substring(0, cut).toLowerCase(Locale.ROOT).replace('_', '-'));
         }
         for (String n : names) { if (n.equals(DEFAULT)) continue; Entry e = get(n); if (e != null) out.put(n, e); }
@@ -97,7 +102,7 @@ public final class ModelEntries {
     /** The entry called {@code default}: the drive and model settings, with the prices and cap kept under the name default when any are. */
     public static Entry defaultEntry() {
         String drive = Config.get("RESEARCHZOSHO_DRIVE", "http://localhost:8080"), model = Config.get("RESEARCHZOSHO_MODEL", "local-model");
-        return new Entry(DEFAULT, drive, model, prices(Config.get(key(DEFAULT, "PRICES"))), effortOf(drive, Config.get(key(DEFAULT, "EFFORT"))), capOf(Config.get(key(DEFAULT, "CAP"))), Config.get(key(DEFAULT, "NOTE"), ""), Config.get(key(DEFAULT, "TIER")), seesOf(Config.get(SEES)));
+        return new Entry(DEFAULT, drive, model, prices(Config.get(key(DEFAULT, "PRICES"))), effortOf(drive, Config.get(key(DEFAULT, "EFFORT"))), capOf(Config.get(key(DEFAULT, "CAP"))), Config.get(key(DEFAULT, "NOTE"), ""), Config.get(key(DEFAULT, "TIER")), seesOf(Config.get(SEES)), parseFallbacks(Config.get(key(DEFAULT, "FALLBACKS"))));
     }
 
     /** The setting that says whether the default entry sees pictures; a named entry's is {@code entry.<name>.sees}. */
@@ -223,12 +228,12 @@ public final class ModelEntries {
     public static String where(Entry e) { return where(e, Chrome.ENGLISH); }
     public static String where(Entry e, Chrome c) { return c.t("{0} on {1} at {2}", e.model(), e.host(), e.drive()); }
 
-    /** The entry's key in one word for the protocol: {@code kept}, {@code missing}, or {@code not needed} for a local server. */
-    public static String keyWord(Entry e) { return !e.hosted() ? "not needed" : keyKept(e) ? "kept" : "missing"; }
+    /** The entry's key in one word for the protocol: {@code kept}, {@code missing}, or {@code not needed} for a local server or AWS Bedrock. */
+    public static String keyWord(Entry e) { return !e.hosted() || Bedrock.is(e.drive()) ? "not needed" : keyKept(e) ? "kept" : "missing"; }
 
-    /** The entry's key as a person reads it: "a local server, no key needed", "a key for openrouter.ai is kept", "no key is kept for openrouter.ai". */
+    /** The entry's key as a person reads it: "a local server, no key needed", "uses your AWS sign-in", "a key for openrouter.ai is kept", "no key is kept for openrouter.ai". */
     public static String keyText(Entry e) { return keyText(e, Chrome.ENGLISH); }
-    public static String keyText(Entry e, Chrome c) { return !e.hosted() ? c.t("a local server, no key needed") : keyKept(e) ? c.t("a key for {0} is kept", e.host()) : c.t("no key is kept for {0}", e.host()); }
+    public static String keyText(Entry e, Chrome c) { return !e.hosted() ? c.t("a local server, no key needed") : Bedrock.is(e.drive()) ? c.t("uses your AWS sign-in") : keyKept(e) ? c.t("a key for {0} is kept", e.host()) : c.t("no key is kept for {0}", e.host()); }
 
     /**
      * Makes an entry the default: the drive and model settings become its address and model, the one operation behind
@@ -270,9 +275,9 @@ public final class ModelEntries {
         return String.join(", ", ns.subList(0, ns.size() - 1)) + " and " + ns.get(ns.size() - 1);
     }
 
-    /** Whether the entry can run now: a local one always; a hosted one when its host's key is kept (the default's through RESEARCHZOSHO_API_KEY). */
+    /** Whether the entry can run now: a local one or AWS Bedrock always; a hosted API one when its host's key is kept (the default's through RESEARCHZOSHO_API_KEY). */
     public static boolean keyKept(Entry e) {
-        if (e == null || !e.hosted()) return true;
+        if (e == null || !e.hosted() || Bedrock.is(e.drive())) return true;
         if (DriveClient.hostKey(e.host()) != null) return true;
         return e.name().equals(DEFAULT) && Config.get("RESEARCHZOSHO_API_KEY") != null;
     }
@@ -358,33 +363,55 @@ public final class ModelEntries {
         String n = name.strip().toLowerCase(Locale.ROOT);
         String drive = Config.get(key(n, "DRIVE")), model = Config.get(key(n, "MODEL"));
         if (drive == null || drive.isBlank()) return null;
-        return new Entry(n, Config.driveBase(drive), model == null ? "" : model.strip(), prices(Config.get(key(n, "PRICES"))), effortOf(drive, Config.get(key(n, "EFFORT"))), capOf(Config.get(key(n, "CAP"))), Config.get(key(n, "NOTE"), ""), Config.get(key(n, "TIER")), seesOf(Config.get(key(n, "SEES"))));
+        return new Entry(n, Config.driveBase(drive), model == null ? "" : model.strip(), prices(Config.get(key(n, "PRICES"))), effortOf(drive, Config.get(key(n, "EFFORT"))), capOf(Config.get(key(n, "CAP"))), Config.get(key(n, "NOTE"), ""), Config.get(key(n, "TIER")), seesOf(Config.get(key(n, "SEES"))), parseFallbacks(Config.get(key(n, "FALLBACKS"))));
+    }
+
+    /** Parse a comma-separated list of fallback entry names into a deduplicated, lowercase list. */
+    public static List<String> parseFallbacks(String raw) {
+        if (raw == null || raw.isBlank()) return List.of();
+        List<String> out = new ArrayList<>();
+        for (String part : raw.split("[,\\s]+")) {
+            String n = part.strip().toLowerCase(Locale.ROOT);
+            if (!n.isEmpty() && !out.contains(n)) out.add(n);
+        }
+        return List.copyOf(out);
     }
 
     /** Adds or changes an entry; a null field is left as it is. The name must pass {@link #nameOk}; {@code default} is the settings themselves. */
-    public static Entry put(String name, String drive, String model, String prices, String effort, String cap, String note) throws IOException { return put(name, drive, model, prices, effort, cap, note, null); }
+    public static Entry put(String name, String drive, String model, String prices, String effort, String cap, String note) throws IOException { return put(name, drive, model, prices, effort, cap, note, null, null, null); }
 
     /** As above, with the tier (A, B or C; blank goes back to the measured default). */
-    public static Entry put(String name, String drive, String model, String prices, String effort, String cap, String note, String tier) throws IOException { return put(name, drive, model, prices, effort, cap, note, tier, null); }
+    public static Entry put(String name, String drive, String model, String prices, String effort, String cap, String note, String tier) throws IOException { return put(name, drive, model, prices, effort, cap, note, tier, null, null); }
 
     /** As above, with whether it sees pictures (yes, no; blank forgets the probe's answer). */
-    public static Entry put(String name, String drive, String model, String prices, String effort, String cap, String note, String tier, String sees) throws IOException {
+    public static Entry put(String name, String drive, String model, String prices, String effort, String cap, String note, String tier, String sees) throws IOException { return put(name, drive, model, prices, effort, cap, note, tier, sees, null); }
+
+    /** As above, with opt-in availability fallback entry names (comma-separated; blank clears). */
+    public static Entry put(String name, String drive, String model, String prices, String effort, String cap, String note, String tier, String sees, String fallbacks) throws IOException {
         String why = nameOk(name);
         if (name != null && name.strip().equalsIgnoreCase(Auto.NAME)) throw new IllegalArgumentException("The name auto is best judgement itself: researchzosho research ask … --model auto.");
         if (!why.isEmpty()) throw new IllegalArgumentException(why);
         String n = name.strip().toLowerCase(Locale.ROOT);
         if (n.equals(DEFAULT)) {
             if (drive != null) {
-                String address = hostAddress(drive.strip());
-                if (!address.matches("^https?://\\S+$")) throw new IllegalArgumentException("The address must start with http:// or https://, or be a host word: anthropic, openai, openrouter, gemini, nebius, huggingface, deepseek, moonshot.");
-                Config.set("RESEARCHZOSHO_DRIVE", Config.driveBase(address));
+                String raw = drive.strip();
+                if (Bedrock.is(raw) && Settings.BEDROCK.matcher(raw).matches()) Config.set("RESEARCHZOSHO_DRIVE", raw.toLowerCase(Locale.ROOT));
+                else {
+                    String address = hostAddress(raw);
+                    if (!address.matches("^https?://\\S+$")) throw new IllegalArgumentException("The address must start with http:// or https://, or be bedrock:<region>, or a host word: anthropic, openai, openrouter, gemini, nebius, huggingface, deepseek, moonshot.");
+                    Config.set("RESEARCHZOSHO_DRIVE", Config.driveBase(address));
+                }
             }
             if (model != null) Config.set("RESEARCHZOSHO_MODEL", model.strip());
         } else {
             if (drive != null) {
-                String address = hostAddress(drive.strip());
-                if (!address.matches("^https?://\\S+$")) throw new IllegalArgumentException("The address must start with http:// or https://, or be a host word: anthropic, openai, openrouter, gemini, nebius, huggingface, deepseek, moonshot.");
-                Config.set(key(n, "DRIVE"), Config.driveBase(address));
+                String raw = drive.strip();
+                if (Bedrock.is(raw) && Settings.BEDROCK.matcher(raw).matches()) Config.set(key(n, "DRIVE"), raw.toLowerCase(Locale.ROOT));
+                else {
+                    String address = hostAddress(raw);
+                    if (!address.matches("^https?://\\S+$")) throw new IllegalArgumentException("The address must start with http:// or https://, or be bedrock:<region>, or a host word: anthropic, openai, openrouter, gemini, nebius, huggingface, deepseek, moonshot.");
+                    Config.set(key(n, "DRIVE"), Config.driveBase(address));
+                }
             }
             if (model != null) Config.set(key(n, "MODEL"), model.strip());
         }
@@ -395,6 +422,19 @@ public final class ModelEntries {
         if (note != null) Config.set(key(n, "NOTE"), note.strip());
         if (tier != null) { String t = tier.strip().toUpperCase(Locale.ROOT); if (!t.isEmpty() && !t.matches("[ABC]")) throw new IllegalArgumentException("A tier is A, B or C."); Config.set(key(n, "TIER"), t); }
         if (sees != null) { if (!sees.isBlank() && seesOf(sees) == null) throw new IllegalArgumentException("--sees is yes or no: whether the model reads pictures."); sees(n, seesOf(sees)); }
+        if (fallbacks != null) {
+            if (fallbacks.isBlank() || fallbacks.strip().equalsIgnoreCase("none") || fallbacks.strip().equalsIgnoreCase("off")) {
+                Config.set(key(n, "FALLBACKS"), "");
+            } else {
+                List<String> parsed = parseFallbacks(fallbacks);
+                for (String fb : parsed) {
+                    String fbWhy = nameOk(fb);
+                    if (!fbWhy.isEmpty()) throw new IllegalArgumentException("Invalid fallback name \"" + fb + "\": " + fbWhy);
+                    if (fb.equals(n)) throw new IllegalArgumentException("Entry \"" + n + "\" cannot list itself as a fallback.");
+                }
+                Config.set(key(n, "FALLBACKS"), String.join(",", parsed));
+            }
+        }
         Entry e = get(n);
         if (e != null && !n.equals(DEFAULT) && (e.model() == null || e.model().isBlank())) throw new IllegalArgumentException("The entry needs a model id as well: researchzosho models add " + n + " <address> <model>.");
         return e;
@@ -425,7 +465,7 @@ public final class ModelEntries {
     public static void remove(String name) throws IOException {
         String n = name == null ? "" : name.strip().toLowerCase(Locale.ROOT);
         if (n.isEmpty() || n.equals(DEFAULT)) throw new IllegalArgumentException("The default entry is the drive and model settings; change those instead.");
-        for (String f : new String[]{"DRIVE", "MODEL", "PRICES", "PRICED", "EFFORT", "CAP", "NOTE", "TIER", "SEES"}) Config.set(key(n, f), "");
+        for (String f : new String[]{"DRIVE", "MODEL", "PRICES", "PRICED", "EFFORT", "CAP", "NOTE", "TIER", "SEES", "FALLBACKS"}) Config.set(key(n, f), "");
     }
 
     /** The words setup takes for a host, as an address. */
@@ -484,6 +524,7 @@ public final class ModelEntries {
             o.put("tier", e.tier());
             if (e.sees() != null) o.put("sees", e.sees());
             o.put("sees_text", e.seesText());
+            if (!e.fallbacks().isEmpty()) { ArrayNode fb = o.putArray("fallbacks"); for (String f : e.fallbacks()) fb.add(f); }
             if (e.note() != null && !e.note().isBlank()) o.put("note", e.note());
             o.put("key", keyWord(e));
             o.put("line", e.line());

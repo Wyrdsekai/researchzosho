@@ -181,6 +181,16 @@ The same choice is the dropdown on the web page's research form, `/model deepsee
 session; `/model` alone lists them), and `model` on the MCP research tool. A key is kept once per host and goes to that
 host only. The library's own drive and model are the entry called `default`.
 
+On a personal (single-user) library, you can also ask the chat in plain words to look up available models, switch the
+default model or server address, add or remove a hosted or Bedrock entry, test a model, or download and install a local
+model on this computer (the chat asks for your confirmation before changing anything, and downloads run in the
+background). The same actions work directly without a running model via `/model lookup [local|gguf|<host>|<address>]
+[query]`, `/model use <name|address|host|bedrock:region> [<model>] [--save <name>]`, `/model add`, `/model key`,
+`/model test`, `/model remove`, `/model install [<name>|repo file] --yes`, `/model status`, `/model stop`,
+`/model uninstall`, and `/model prune`, from the command line (`researchzosho models lookup`, `researchzosho models use`,
+`researchzosho model install [<name>]`), and from the web Settings page. An API key typed directly in chat or `/model key`
+is saved locally and masked before it is recorded; it is never sent to any model.
+
 Each report says under its question who researched it and what it cost at the entry's prices, from the tokens the server
 counted. `researchzosho spend` adds the runs up by host and by model, this month and in all, and says apart what the calls
 outside a run came to: a chat turn, the nightly work, the steps of a job around its run. It also adds everything up by use:
@@ -1818,6 +1828,43 @@ researchzosho survey --from I-0042 --top 10 --do "how does it read a GEDCOM file
 
 Each is cloned into the library and read the same way as one given by hand, in the order the report's
 table puts them, and `--do` files that research question about each one.
+
+If [CodeZaiku](https://codezaiku.org) is installed on a personal (single-user) machine, ResearchZosho finds it
+automatically (override the path or turn it off with `researchzosho settings set codezaiku <path|auto|off>`):
+
+- Surveying a repository appends CodeZaiku's $0 static architectural map to the survey.
+- Research runs about a repository receive CodeZaiku's $0 `repo_map` and `repo_impact` tools alongside `read_code`.
+- You can ask the chat, the command line, or MCP (`library_repo` / `library_survey`) for instant map queries,
+  blast-radius checks, deep codebase analysis, Focus Lenses, clean-room rebuild specifications, cross-repo product
+  topology, or native headless Chromium UI audits:
+  - Any analysis that calls a model shows CodeZaiku's $0 preflight estimate and active spend cap first (default `$5.00`
+    via `codezaiku_max_usd`; override with `--max-usd` or `researchzosho settings set codezaiku_max_usd <amount|off>`),
+    refuses to ask for a blind yes if preflight fails, and runs in the background once you confirm — shelving the
+    searchable Markdown and actual spend under collection `repos`, and exporting CodeZaiku's standalone zero-JS
+    **Interactive HTML Explorer** (served sandboxed at `/exports/<name>.html`).
+  - **Clean-room rebuild handoff:** `repo spec` shelves the specification and packages `REBUILD_SPEC.md` +
+    `milestones/*.md` as a downloadable ZIP under `/exports/` (or writes them directly to `--out <dir>`) with the exact
+    `codezaiku analyze build` command so you can hand off straight to CodeZaiku to build.
+  - **Cross-repo product topology ($0):** `repo products list` / `stitch` / `link` discovers and stitches separately
+    analyzed repos into one shelved system map and interactive HTML Explorer at `$0`.
+  - **Native headless Chromium UI audit ($0):** `survey ui-audit <url|html-file>` captures desktop-light, desktop-dark,
+    and mobile screenshots into the library's `/images/` store alongside a deterministic 0–20 layout, WCAG contrast,
+    dark-mode, responsiveness, and craft scorecard.
+- **Controlling cost on large repositories:** start with `$0` tools (`survey`, `repo map`, `repo impact`, or
+  `repo analyze --depth static`). When you do run an LLM pass on a big project, narrow the scope with `--subpath`
+  and `--exclude`, prefer `--optimize local-only` ($0 on local models) or `--optimize hybrid` (set a default with
+  `researchzosho settings set codezaiku_optimize hybrid`), start with `--depth quick` or a single Focus Lens, and pass
+  `--catch-up` on repeat runs so unchanged modules are not re-analyzed:
+
+```
+researchzosho repo map ~/src/project                                  # $0 module overview
+researchzosho repo impact ~/src/project src/Main.java                 # $0 blast radius and couplings
+researchzosho repo analyze ~/src/project --subpath services/auth --exclude vendor/ --optimize hybrid --depth standard --focus security --preflight
+researchzosho repo analyze ~/src/project --subpath services/auth --exclude vendor/ --optimize hybrid --depth standard --focus security --max-usd 3 --yes
+researchzosho repo spec ~/src/project --depth static --out ~/specs/project   # $0 rebuild spec ready for `codezaiku analyze build`
+researchzosho repo products stitch api web worker --name acme         # $0 cross-repo topology + HTML Explorer
+researchzosho survey ui-audit http://127.0.0.1:3000                   # $0 headless Chromium UI audit + screenshots
+```
 
 ## 8b. Translating a document
 
@@ -4432,7 +4479,10 @@ researchzosho mcp add docs https://docs.example.org/mcp --header-key mcp_docs_ke
 The second asks for the key the server wants and keeps it in the setting `mcp_docs_key`. The library
 never prints a key. Two search engines need no address: `researchzosho mcp add exa` and
 `researchzosho mcp add tavily`. Both work without a key, slower and with a limit, and use yours once
-you set `exa_key` or `tavily_key` with `researchzosho settings set exa_key --file <file>`.
+you set `exa_key` or `tavily_key` with `researchzosho settings set exa_key --file <file>`. If CodeZaiku is installed on this computer, `researchzosho mcp add codezaiku` adds it with only its strictly $0
+read-only tools enabled (`query_repo_map`, `impact_of`, `analyze_products`, `show_conventions`, `job_status`);
+coding, editing, and spend-capable analysis tools stay off research tables unless you allow one (LLM-backed analysis
+runs through `researchzosho repo analyze` / `library_repo` with preflight and explicit confirmation).
 
 `researchzosho mcp list` shows each server, whether it answers, and which of its tools research may
 call. `researchzosho mcp tools <name>` goes through a server's tools one by one. The Keep page has the

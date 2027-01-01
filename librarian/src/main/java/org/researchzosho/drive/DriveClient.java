@@ -2087,7 +2087,7 @@ public final class DriveClient {
      */
     public static final class ErrorStatus extends ConnectException {
         public final int status;
-        ErrorStatus(int status, String message) { super(message); this.status = status; }
+        public ErrorStatus(int status, String message) { super(message); this.status = status; }
     }
 
     /**

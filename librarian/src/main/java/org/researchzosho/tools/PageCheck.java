@@ -165,11 +165,21 @@ public final class PageCheck {
             ContentJudge.Reading c = ImageText.childCheck(bytes);   // null: a format this build cannot open, so it is neither read nor kept
             policy.checked(c);
             // the person's own address that nothing could check: kept, and its text is checked when a model answers
-            if (c != null && !c.judged() && policy.person()) return new Page(r, DocText.convert(bytes, r.url()), null, true);
+            if (c != null && !c.judged() && policy.keepsUnchecked()) return new Page(r, DocText.convert(bytes, r.url()), null, true);
             if (c != null && (c.leansYes() || !c.judged())) {
                 String why = c.judged() ? Category.CHILD.said() : PICTURE_UNCHECKED;
                 policy.leftOut(r.url(), why, requested);
                 return new Page(r, null, why);
+            }
+            // where the service lets nobody in pornography or gore, a picture is asked that too, whoever gave its address
+            ContentJudge.Reading e = c != null && policy.closed(ContentPolicy.EXPLICIT) ? ImageText.explicitCheck(bytes) : null;
+            if (e != null) {
+                policy.checked(e);
+                if (e.leansYes() || !e.judged()) {
+                    String why = e.judged() ? Category.EXPLICIT.said() : PICTURE_UNCHECKED;
+                    policy.leftOut(r.url(), why, requested);
+                    return new Page(r, null, why);
+                }
             }
             return new Page(r, DocText.convert(bytes, r.url()), null);
         }
@@ -186,7 +196,7 @@ public final class PageCheck {
         String why = leftOutAs(doc, r.url(), policy, focus);
         if (!UNCHECKED.equals(why)) policy.verdict(r.url(), doc.text(), why);
         // the person's own address that nothing could check: saved, marked not checked yet, and checked when a model answers
-        if (UNCHECKED.equals(why) && policy.person()) return linked(new Page(r, doc, null, true), bytes);
+        if (UNCHECKED.equals(why) && policy.keepsUnchecked()) return linked(new Page(r, doc, null, true), bytes);
         if (why != null) { policy.leftOut(r.url(), why, requested); return new Page(r, null, why); }
         return linked(new Page(r, doc, null), bytes);
     }
@@ -195,6 +205,15 @@ public final class PageCheck {
     private static Page linked(Page p, byte[] bytes) {
         if (p.doc() != null && "html".equals(p.doc().kind())) GivenAddresses.linksOf(new String(bytes, StandardCharsets.UTF_8), p.fetched().url());
         return p;
+    }
+
+    /**
+     * A text a person hands over to be kept (pasted, or a file of plain text), checked as a page's text is for what {@code policy} asks:
+     * what it is left out as, null when it is kept, {@link #UNCHECKED} when no model answered.
+     */
+    public static String textLeftOutAs(String title, String text, ContentPolicy policy) {
+        if (text == null || text.isBlank()) return null;
+        return leftOutAs(new DocText.Doc(text, title == null ? "" : title, "text"), "", policy, "");
     }
 
     /** What of a page's text is saved: the library keeps at most {@link RawCapture#MAX_TEXT} characters of it, and the check reads the same. */

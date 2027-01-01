@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import org.researchzosho.Stopping;
+import org.researchzosho.drive.aws.Bedrock;
 import java.io.UncheckedIOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -281,16 +282,42 @@ final class Pages {
                         String note = p.settings(a).path("note").asText(), back = form.getOrDefault("back", "");
                         if (back.startsWith("/entry/")) redirect(x, back); else send(x, 200, settings(store, p, patron, Map.of("note", note)));
                     }
-                    else if ("POST".equals(method) && (op.equals("model_add") || op.equals("model_key"))) {   // the Settings page's Models section: an entry added, a host's key kept
+                    else if ("POST".equals(method) && (op.equals("model_add") || op.equals("model_key") || op.equals("model_use") || op.equals("model_remove") || op.equals("model_test") || op.equals("model_install") || op.equals("model_lookup"))) {   // the Settings page's Models section
                         Patrons.check(store, patron, Patrons.Level.write);
                         ObjectNode a = M.createObjectNode(); a.set("patron", LibrarianDaemon.patronNode(patron));
-                        if (op.equals("model_add")) {
-                            a.put("op", "add"); a.put("name", form.getOrDefault("name", "")); a.put("drive", form.getOrDefault("drive", "")); a.put("model", form.getOrDefault("model", ""));
-                            if (!form.getOrDefault("prices", "").isBlank()) a.put("prices", form.get("prices").strip());
-                            if (!form.getOrDefault("cap", "").isBlank()) a.put("cap", form.get("cap").strip());
-                        } else { a.put("op", "key"); a.put("host", form.getOrDefault("host", "")); a.put("value", form.getOrDefault("value", "")); }
+                        switch (op) {
+                            case "model_add" -> {
+                                a.put("op", "add"); a.put("name", form.getOrDefault("name", "")); a.put("drive", form.getOrDefault("drive", "")); a.put("model", form.getOrDefault("model", ""));
+                                if (!form.getOrDefault("prices", "").isBlank()) a.put("prices", form.get("prices").strip());
+                                if (!form.getOrDefault("cap", "").isBlank()) a.put("cap", form.get("cap").strip());
+                            }
+                            case "model_key" -> { a.put("op", "key"); a.put("host", form.getOrDefault("host", "")); a.put("value", form.getOrDefault("value", "")); }
+                            case "model_use" -> {
+                                a.put("op", "use");
+                                if (!form.getOrDefault("name", "").isBlank()) a.put("name", form.get("name").strip());
+                                if (!form.getOrDefault("drive", "").isBlank()) a.put("drive", form.get("drive").strip());
+                                if (!form.getOrDefault("model", "").isBlank()) a.put("model", form.get("model").strip());
+                            }
+                            case "model_remove" -> { a.put("op", "remove"); a.put("name", form.getOrDefault("name", "")); }
+                            case "model_test" -> { a.put("op", "test"); a.put("name", form.getOrDefault("name", "")); }
+                            case "model_install" -> {
+                                a.put("op", "install");
+                                if (!form.getOrDefault("model", "").isBlank()) a.put("model", form.get("model").strip());
+                                if (!form.getOrDefault("hf_repo", "").isBlank()) a.put("hf_repo", form.get("hf_repo").strip());
+                                if (!form.getOrDefault("hf_file", "").isBlank()) a.put("hf_file", form.get("hf_file").strip());
+                            }
+                            case "model_lookup" -> {
+                                a.put("op", "lookup");
+                                if (!form.getOrDefault("drive", "").isBlank()) a.put("drive", form.get("drive").strip());
+                                if (!form.getOrDefault("query", "").isBlank()) a.put("query", form.get("query").strip());
+                            }
+                            default -> { }
+                        }
                         String note;
-                        try { note = p.models(a).path("note").asText(); } catch (ProtocolError | IllegalArgumentException e) { note = e.getMessage(); }
+                        try {
+                            ObjectNode res = p.models(a);
+                            note = op.equals("model_lookup") ? ModelLookup.format(res) : res.path("note").asText();
+                        } catch (ProtocolError | IllegalArgumentException e) { note = e.getMessage(); }
                         send(x, 200, settings(store, p, patron, Map.of("note", note)));
                     }
                     else if ("POST".equals(method) && op.equals("check_keys")) {   // the Keep page's button: every service with a key asked whether it is accepted and what is left
@@ -948,7 +975,7 @@ final class Pages {
         Patrons.check(store, patron, Patrons.Level.read);
         StringBuilder b = new StringBuilder();
         String note = q.getOrDefault("note", "");
-        if (!note.isEmpty()) b.append("<p class=\"note\">").append(esc(note)).append("</p>\n");
+        if (!note.isEmpty()) b.append("<p class=\"note\">").append(esc(note).replace("\n", "<br>")).append("</p>\n");
         if (Hosted.keeper(store, patron)) {
             ObjectNode a = M.createObjectNode(); a.put("op", "list"); a.set("patron", LibrarianDaemon.patronNode(patron));
             b.append("<p>").append(t("These are this library's own settings. Every other setting is set by whoever runs the service it runs under.")).append("</p>");
@@ -1362,27 +1389,55 @@ final class Pages {
         String subject = q.getOrDefault("subject", "").strip();
         String kind = q.getOrDefault("kind", "").strip().toLowerCase(Locale.ROOT);
         if (!SEARCH_KINDS.contains(kind)) kind = "";
+        String doi = q.getOrDefault("doi", "").strip();
+        String venue = q.getOrDefault("venue", "").strip();
+        String retraction = q.getOrDefault("retraction", "").strip().toLowerCase(Locale.ROOT);
+        if (!ScholarlyFilters.RETRACTION_VALUES.contains(retraction)) retraction = "";
+        String oaVersion = q.getOrDefault("oa_version", "").strip();
+        if (!ScholarlyFilters.OA_VERSION_VALUES.contains(oaVersion)) oaVersion = "";
+        boolean hasScholarly = !doi.isEmpty() || !venue.isEmpty() || !retraction.isEmpty() || !oaVersion.isEmpty();
+        String scholarlyQs = (doi.isEmpty() ? "" : "&doi=" + enc(doi))
+                + (venue.isEmpty() ? "" : "&venue=" + enc(venue))
+                + (retraction.isEmpty() ? "" : "&retraction=" + enc(retraction))
+                + (oaVersion.isEmpty() ? "" : "&oa_version=" + enc(oaVersion));
         StringBuilder b = new StringBuilder();
         b.append("<form class=\"big\" action=\"/search\"><input name=\"q\" value=\"").append(esc(query)).append("\" placeholder=\"").append(esc(t("Words, a title, a name…"))).append("\">");
         if (!subject.isEmpty()) b.append("<input type=\"hidden\" name=\"subject\" value=\"").append(esc(subject)).append("\">");
         b.append(" <select name=\"kind\" aria-label=\"").append(esc(t("What to search"))).append("\">");
         for (String k : SEARCH_KINDS) b.append("<option value=\"").append(k).append("\"").append(k.equals(kind) ? " selected" : "").append(">").append(esc(searchKindName(k))).append("</option>");
-        b.append("</select> <button>").append(t("Search")).append("</button></form>");
-        if (!subject.isEmpty()) b.append("<p class=\"k\">").append(t("in the subject {0}", "<b>" + esc(subject) + "</b>")).append(" <a href=\"/search?q=").append(enc(query)).append("\">(").append(t("everything")).append(")</a></p>");
-        if (query.isEmpty() && subject.isEmpty()) return page(store, patron, t("Search"), b.toString());
-        String words = query.isEmpty() ? subject.replace("--", " ") : query;
+        b.append("</select> <button>").append(t("Search")).append("</button>");
+        b.append("<details class=\"k\"").append(hasScholarly ? " open" : "").append(" style=\"margin-top:.5em\"><summary>").append(esc(t("Scholarly filters"))).append("</summary><div style=\"display:flex;flex-wrap:wrap;gap:.5em;margin-top:.4em\">");
+        b.append("<input name=\"doi\" value=\"").append(esc(doi)).append("\" placeholder=\"DOI (10.…)\" style=\"width:12em\">");
+        b.append("<input name=\"venue\" value=\"").append(esc(venue)).append("\" placeholder=\"").append(esc(t("Venue"))).append("\" style=\"width:12em\">");
+        b.append("<select name=\"retraction\" aria-label=\"").append(esc(t("Retraction"))).append("\"><option value=\"\">").append(esc(t("Retraction"))).append(": —</option>");
+        for (String opt : new String[]{ScholarlyFilters.RETRACTED, ScholarlyFilters.NOT_RETRACTED, ScholarlyFilters.UNCHECKED}) {
+            b.append("<option value=\"").append(opt).append("\"").append(opt.equals(retraction) ? " selected" : "").append(">").append(esc(opt)).append("</option>");
+        }
+        b.append("</select><select name=\"oa_version\" aria-label=\"OA version\"><option value=\"\">OA: —</option>");
+        for (String opt : new String[]{"publishedVersion", "acceptedVersion", "submittedVersion"}) {
+            b.append("<option value=\"").append(opt).append("\"").append(opt.equals(oaVersion) ? " selected" : "").append(">").append(esc(opt)).append("</option>");
+        }
+        b.append("</select></div></details></form>");
+        if (!subject.isEmpty()) b.append("<p class=\"k\">").append(t("in the subject {0}", "<b>" + esc(subject) + "</b>")).append(" <a href=\"/search?q=").append(enc(query)).append(scholarlyQs).append("\">(").append(t("everything")).append(")</a></p>");
+        if (query.isEmpty() && subject.isEmpty() && !hasScholarly) return page(store, patron, t("Search"), b.toString());
+        String words = query.isEmpty() && !subject.isEmpty() ? subject.replace("--", " ") : query;
         ReportList.Held heldBack = ReportList.held(store);   // what the search leaves out because it is held back: the line the reports list says (HeldBack)
         if (heldBack.reports() > 0) b.append("<p class=\"notice\">").append(HeldBack.line(heldBack.reports(), heldBack.letIn(), HeldBack.direct(patron) ? "<a href=\"" + ReportsPage.PATH + "?held=1\">" + t("See what is held back") + "</a>" : "", Chrome.now())).append("</p>");
         if (!kind.isEmpty()) {
             ObjectNode a = args(patron);
-            a.put("query", words); a.put("k", 25); a.put("kind", kind);
+            if (!words.isEmpty()) a.put("query", words);
+            a.put("k", 25); a.put("kind", kind);
             if (!subject.isEmpty()) a.put("subject", subject);
+            if (!doi.isEmpty()) a.put("doi", doi);
+            if (!venue.isEmpty()) a.put("venue", venue);
+            if (!retraction.isEmpty()) a.put("retraction", retraction);
+            if (!oaVersion.isEmpty()) a.put("oa_version", oaVersion);
             if (q.containsKey("cursor")) a.put("cursor", q.get("cursor"));
             ObjectNode r = p.search(a);
             if (!r.path("note").asText("").isEmpty()) b.append("<p class=\"k\">").append(esc(r.path("note").asText())).append("</p>");   // went by words this time: search by meaning is starting
             if (!r.path("instead_said").asText("").isEmpty()) b.append("<p class=\"k\">").append(esc(r.path("instead_said").asText())).append("</p>");   // a word no entry holds: the one it searched for instead
-            b.append(offeredHtml(r, "/search?q=", words, "&subject=" + enc(subject) + "&kind=" + enc(kind)));   // a word only offered: one click searches it
-            if (r.path("hits").size() == 0) b.append("<p>").append(t("Nothing of this kind matches these words.")).append(" <a href=\"/search?q=").append(enc(query)).append("&subject=").append(enc(subject)).append("\">").append(t("Search everything the library holds")).append("</a>.</p>");
+            b.append(offeredHtml(r, "/search?q=", words, "&subject=" + enc(subject) + "&kind=" + enc(kind) + scholarlyQs));   // a word only offered: one click searches it
+            if (r.path("hits").size() == 0) b.append("<p>").append(t("Nothing of this kind matches these words.")).append(" <a href=\"/search?q=").append(enc(query)).append("&subject=").append(enc(subject)).append(scholarlyQs).append("\">").append(t("Search everything the library holds")).append("</a>.</p>");
             else {
                 b.append("<ol class=\"hits\">");
                 boolean said = false;
@@ -1391,7 +1446,7 @@ final class Pages {
                     b.append("<li>").append(hitLine(h, words)).append("</li>");
                 }
                 b.append("</ol>");
-                if (r.hasNonNull("next_cursor")) b.append("<p><a href=\"/search?q=").append(enc(query)).append("&subject=").append(enc(subject)).append("&kind=").append(enc(kind)).append("&cursor=").append(enc(r.get("next_cursor").asText())).append("\">").append(t("More")).append("</a></p>");
+                if (r.hasNonNull("next_cursor")) b.append("<p><a href=\"/search?q=").append(enc(query)).append("&subject=").append(enc(subject)).append("&kind=").append(enc(kind)).append(scholarlyQs).append("&cursor=").append(enc(r.get("next_cursor").asText())).append("\">").append(t("More")).append("</a></p>");
             }
             b.append(soundsHtml(List.of(r)));   // names that sound alike, apart from the hits (0.8.5)
             return page(store, patron, t("Search"), b.toString());
@@ -1401,13 +1456,18 @@ final class Pages {
         List<JsonNode> answers = new ArrayList<>();   // each kind's answer, for the names that sound alike, given once after the hits
         for (String[] g : SEARCH_GROUPS) {
             ObjectNode a = args(patron);
-            a.put("query", words); a.put("k", Integer.parseInt(g[1])); a.put("kind", g[0]);
+            if (!words.isEmpty()) a.put("query", words);
+            a.put("k", Integer.parseInt(g[1])); a.put("kind", g[0]);
             if (!subject.isEmpty()) a.put("subject", subject);
+            if (!doi.isEmpty()) a.put("doi", doi);
+            if (!venue.isEmpty()) a.put("venue", venue);
+            if (!retraction.isEmpty()) a.put("retraction", retraction);
+            if (!oaVersion.isEmpty()) a.put("oa_version", oaVersion);
             ObjectNode r = p.search(a);
             answers.add(r);
             if (!noted && !r.path("note").asText("").isEmpty()) { b.append("<p class=\"k\">").append(esc(r.path("note").asText())).append("</p>"); noted = true; }
             if (!insteadNoted && !r.path("instead_said").asText("").isEmpty()) { b.append("<p class=\"k\">").append(esc(r.path("instead_said").asText())).append("</p>"); insteadNoted = true; }
-            if (!offerNoted && !r.path("offered_said").asText("").isEmpty()) { b.append(offeredHtml(r, "/search?q=", words, subject.isEmpty() ? "" : "&subject=" + enc(subject))); offerNoted = true; }
+            if (!offerNoted && !r.path("offered_said").asText("").isEmpty()) { b.append(offeredHtml(r, "/search?q=", words, (subject.isEmpty() ? "" : "&subject=" + enc(subject)) + scholarlyQs)); offerNoted = true; }
             List<JsonNode> held = new ArrayList<>();   // a group holds what holds every word; the saved pages as the search ranks them
             for (JsonNode h : r.path("hits")) {
                 if (!"partly".equals(h.path("match").asText(""))) held.add(h);
@@ -1418,7 +1478,7 @@ final class Pages {
             b.append("<h2>").append(searchKindName(g[0])).append("</h2><ol class=\"hits\">");
             for (JsonNode h : held) b.append("<li>").append(hitLine(h, words)).append("</li>");
             b.append("</ol>");
-            b.append("<p><a href=\"/search?q=").append(enc(query)).append("&subject=").append(enc(subject)).append("&kind=").append(g[0]).append("\">").append(searchKindAll(g[0])).append("</a></p>");   // the kind alone, 25 to a page
+            b.append("<p><a href=\"/search?q=").append(enc(query)).append("&subject=").append(enc(subject)).append("&kind=").append(g[0]).append(scholarlyQs).append("\">").append(searchKindAll(g[0])).append("</a></p>");   // the kind alone, 25 to a page
         }
         if (!partly.isEmpty()) {
             b.append("<h2>").append(t("These hold only some of the words:")).append("</h2><ol class=\"hits\">");
@@ -1682,7 +1742,7 @@ final class Pages {
         for (JsonNode s : r.path("subjects")) if (s.hasNonNull("broader") || !s.path("narrower").isEmpty() == false) byFacet.computeIfAbsent(s.path("facet").asText(), k -> new ArrayList<>()).add(s);
         StringBuilder b = new StringBuilder();
         String note = q.getOrDefault("note", "");
-        if (!note.isEmpty()) b.append("<p class=\"note\">").append(esc(note)).append("</p>\n");
+        if (!note.isEmpty()) b.append("<p class=\"note\">").append(esc(note).replace("\n", "<br>")).append("</p>\n");
         // the proposed subjects: the cataloger's, decided here by a writer (until 2026-11-07 only at the terminal)
         List<ProposedSubjects.Proposal> proposed = ProposedSubjects.list(store);
         if (!proposed.isEmpty()) {
@@ -1944,12 +2004,37 @@ final class Pages {
     }
 
     /** The forms on the questions page. Returns where to go next. */
+    /**
+     * A file a person sent that the service this library runs under does not take ({@link HouseRules}): the sentence, on a page of the
+     * library's own with the way back, for a form the browser posted itself.
+     */
+    static void notTaken(HttpExchange x, LibraryStore store, Patrons.Patron patron, String path, String sentence) throws IOException {
+        send(x, 403, page(store, patron, t("Not taken"), "<p class=\"notice\">" + esc(sentence) + "</p><p><a href=\"" + esc(path) + "\">" + t("Back") + "</a></p>"));
+    }
+
+    /** The Add page under an account service that takes files of plain text alone, or none: what it says of files then. Null where any file is taken. */
+    private static String addPageByTheHouse() {
+        String url = "<h2 id=\"url\">" + t("A page or a document on the web") + "</h2><form method=\"post\" action=\"/add\" class=\"stack\"><input name=\"url\" placeholder=\"https://…\" required aria-label=\"" + esc(t("the address")) + "\"> "
+                + "<input name=\"collection\" placeholder=\"" + esc(t("a collection (optional)")) + "\" aria-label=\"" + esc(t("the collection")) + "\"> <button>" + t("Add the page") + "</button></form>";
+        String own = " " + t("For any other file, use ResearchZosho on your own computer. It is free: {0}", "<a href=\"" + HouseRules.OWN_COMPUTER + "\">researchzosho.org</a>");
+        return switch (HouseRules.uploads()) {
+            case HouseRules.OFF -> "<p class=\"k\">" + t("A page goes onto the shelves here by its address. This service takes no files: paste a text into the chat instead.") + own + "</p>" + url;
+            case HouseRules.TEXT -> "<p class=\"k\">" + t("A text of your own goes onto the shelves here: a file of plain text (.txt, .md), or a page by its address. This service takes no other files.") + own + "</p>"
+                    + "<h2 id=\"file\">" + t("Files from this computer") + "</h2><p class=\"k\">" + t("One file or several at once, up to {0} files and {1} in one go.", Uploads.MAX_FILES, (Uploads.MAX >> 20) + " MB") + "</p>"
+                    + "<form method=\"post\" action=\"/add\" enctype=\"multipart/form-data\" class=\"stack\"><input type=\"file\" name=\"file\" multiple required" + fileRule() + " aria-label=\"" + esc(t("the files to add")) + "\"> "
+                    + "<input name=\"collection\" placeholder=\"" + esc(t("a collection to shelve them under (optional)")) + "\" aria-label=\"" + esc(t("the collection")) + "\"> <button>" + t("Add the files") + "</button></form>" + url;
+            default -> null;
+        };
+    }
+
     /** The Add page: files, a folder or an archive from the person's own computer, or a page on the web, onto the shelves. */
     static String addPage() {
+        String byTheHouse = addPageByTheHouse();
+        if (byTheHouse != null) return byTheHouse;
         return "<p class=\"k\">" + t("A document of your own goes onto the shelves here: a PDF, a Word file, a presentation, an EPUB, a web page saved as HTML, a plain text file, or a page by its address.") + " "
                 + t("The library reads the text into the shelves; the file itself stays yours.") + "</p>"
                 + "<h2 id=\"file\">" + t("Files from this computer") + "</h2><p class=\"k\">" + t("One file or several at once, up to {0} files and {1} in one go. An archive among them (zip, tar, tar.gz, tgz) is unpacked and its documents shelved under a collection named for it.", Uploads.MAX_FILES, (Uploads.MAX >> 20) + " MB") + "</p>"
-                + "<form method=\"post\" action=\"/add\" enctype=\"multipart/form-data\" class=\"stack\"><input type=\"file\" name=\"file\" multiple required aria-label=\"" + esc(t("the files to add")) + "\"> "
+                + "<form method=\"post\" action=\"/add\" enctype=\"multipart/form-data\" class=\"stack\"><input type=\"file\" name=\"file\" multiple required" + fileRule() + " aria-label=\"" + esc(t("the files to add")) + "\"> "
                 + "<input name=\"collection\" placeholder=\"" + esc(t("a collection to shelve them under (optional)")) + "\" aria-label=\"" + esc(t("the collection")) + "\"> <button>" + t("Add the files") + "</button></form>"
                 + "<h2 id=\"folder\">" + t("A whole folder from this computer") + "</h2><p class=\"k\">" + t("The folder's documents, with the folders inside it, go onto the shelves under a collection named for the folder unless you name one. Files the library does not read (pictures, programs) are left out.") + "</p>"
                 + "<form method=\"post\" action=\"/add\" enctype=\"multipart/form-data\" class=\"stack\"><input type=\"file\" name=\"folder\" webkitdirectory multiple required aria-label=\"" + esc(t("the folder to add")) + "\"> "
@@ -2214,7 +2299,7 @@ final class Pages {
         JsonNode r = p.settings(a);
         StringBuilder b = new StringBuilder();
         String note = q.getOrDefault("note", "");
-        if (!note.isEmpty()) b.append("<p class=\"note\">").append(esc(note)).append("</p>\n");
+        if (!note.isEmpty()) b.append("<p class=\"note\">").append(esc(note).replace("\n", "<br>")).append("</p>\n");
         b.append("<p>").append(t("These are the settings of this library, from {0}.", esc(r.path("config_file").asText()))).append(" ").append(t("A change takes effect at once, except where a setting says otherwise. A key is shown only as set or not.")).append("</p>\n");
         b.append(modelsSection(store)).append(spendSection(store));
         b.append(settingsForm(r));
@@ -2261,8 +2346,17 @@ final class Pages {
     static String modelsSection(LibraryStore store) {
         StringBuilder b = new StringBuilder();
         Map<String, ModelEntries.Entry> entries = ModelEntries.all();
-        b.append("<h2>").append(t("Models")).append("</h2><p class=\"k\">").append(t("The models a run may use, by name (researchzosho models adds one; the research form, /model in the chat and the MCP tool pick one).")).append("</p><table><tr><th>").append(t("name")).append("</th><th>").append(t("model")).append("</th><th>").append(t("host")).append("</th><th>").append(t("prices per M")).append("</th><th>").append(t("cap")).append("</th><th>").append(t("key")).append("</th><th>").append(t("pictures")).append("</th></tr>");
-        for (ModelEntries.Entry e : entries.values()) b.append("<tr><td>").append(esc(e.name())).append("</td><td>").append(esc(e.model())).append("</td><td>").append(esc(e.host())).append("</td><td>").append(esc(e.pricesText())).append("</td><td>").append(e.cap() > 0 ? t("{0} a month", Spend.dollars(e.cap())) : "").append("</td><td>").append(!e.hosted() ? t("none needed") : DriveClient.hostKey(e.host()) != null || (e.name().equals(ModelEntries.DEFAULT) && Config.get("RESEARCHZOSHO_API_KEY") != null) ? t("kept") : "<b>" + t("none") + "</b>").append("</td><td>").append(t(e.seesText())).append("</td></tr>");
+        b.append("<h2>").append(t("Models")).append("</h2><p class=\"k\">").append(t("The models a run may use, by name (researchzosho models adds one; the research form, /model in the chat and the MCP tool pick one).")).append("</p><table><tr><th>").append(t("name")).append("</th><th>").append(t("model")).append("</th><th>").append(t("host")).append("</th><th>").append(t("prices per M")).append("</th><th>").append(t("cap")).append("</th><th>").append(t("key")).append("</th><th>").append(t("pictures")).append("</th><th>").append(t("actions")).append("</th></tr>");
+        for (ModelEntries.Entry e : entries.values()) {
+            String keyCell = !e.hosted() ? t("none needed")
+                    : Bedrock.is(e.drive()) ? t("uses your AWS sign-in")
+                    : DriveClient.hostKey(e.host()) != null || (e.name().equals(ModelEntries.DEFAULT) && Config.get("RESEARCHZOSHO_API_KEY") != null) ? t("kept") : "<b>" + t("none") + "</b>";
+            b.append("<tr><td>").append(esc(e.name())).append("</td><td>").append(esc(e.model())).append("</td><td>").append(esc(e.host())).append("</td><td>").append(esc(e.pricesText())).append("</td><td>").append(e.cap() > 0 ? t("{0} a month", Spend.dollars(e.cap())) : "").append("</td><td>").append(keyCell).append("</td><td>").append(t(e.seesText())).append("</td><td>");
+            if (!ModelEntries.isDefault(e)) b.append("<form method=\"post\" action=\"/settings\" class=\"inline\"><input type=\"hidden\" name=\"op\" value=\"model_use\"><input type=\"hidden\" name=\"name\" value=\"").append(esc(e.name())).append("\"><button>").append(t("Make default")).append("</button></form> ");
+            b.append("<form method=\"post\" action=\"/settings\" class=\"inline\"><input type=\"hidden\" name=\"op\" value=\"model_test\"><input type=\"hidden\" name=\"name\" value=\"").append(esc(e.name())).append("\"><button>").append(t("Test")).append("</button></form>");
+            if (!e.name().equals(ModelEntries.DEFAULT)) b.append(" <form method=\"post\" action=\"/settings\" class=\"inline\"><input type=\"hidden\" name=\"op\" value=\"model_remove\"><input type=\"hidden\" name=\"name\" value=\"").append(esc(e.name())).append("\"><button>").append(t("Remove")).append("</button></form>");
+            b.append("</td></tr>");
+        }
         b.append("</table>");
         // which entry pictures go to (0.7.0): the probe's three words stand in the table; the choice is said under it
         ModelEntries.Entry eyes = null; try { eyes = ModelEntries.seeing(); } catch (RuntimeException ignored) { }
@@ -2272,10 +2366,18 @@ final class Pages {
                 : LikenessHelper.installed() ? t("The likeness helper is set up: a judgement of likeness measures the faces and the pictures first, and the seeing model judges in that order.")
                 : t("No likeness helper is set up: judgements of likeness rest on the seeing model's reading alone. researchzosho images likeness install sets it up (about 2 GB, on the CPU)."))).append("</p>");
         b.append("<form method=\"post\" action=\"/settings\" class=\"stack\"><input type=\"hidden\" name=\"op\" value=\"model_add\"><label class=\"small k\">").append(t("Add a model entry")).append("</label> ")
-         .append("<input name=\"name\" required placeholder=\"").append(esc(t("name, such as deepseek"))).append("\"> <input name=\"drive\" required placeholder=\"").append(esc(t("openrouter, anthropic, openai, gemini, nebius, huggingface, or an address"))).append("\"> ")
+         .append("<input name=\"name\" required placeholder=\"").append(esc(t("name, such as deepseek"))).append("\"> <input name=\"drive\" required placeholder=\"").append(esc(t("openrouter, anthropic, openai, gemini, nebius, huggingface, bedrock, or an address"))).append("\"> ")
          .append("<input name=\"model\" required placeholder=\"").append(esc(t("model id, such as deepseek/deepseek-v4.1-flash"))).append("\"> <input name=\"prices\" placeholder=\"").append(esc(t("prices per M: in/out/cache"))).append("\"> <input name=\"cap\" size=\"6\" placeholder=\"").append(esc(t("cap, dollars a month"))).append("\"> <button>").append(t("Add")).append("</button></form>");
         b.append("<form method=\"post\" action=\"/settings\" class=\"stack\"><input type=\"hidden\" name=\"op\" value=\"model_key\"><label class=\"small k\">").append(t("Keep a host's key")).append("</label> ")
          .append("<input name=\"host\" required placeholder=\"").append(esc(t("openrouter, anthropic, openai, gemini, nebius, huggingface"))).append("\"> <input type=\"password\" name=\"value\" autocomplete=\"off\" placeholder=\"").append(esc(t("the key; empty forgets it"))).append("\"> <button>").append(tc("Keep", "a button that saves the thing beside it")).append("</button></form>");
+        b.append("<form method=\"post\" action=\"/settings\" class=\"stack\"><input type=\"hidden\" name=\"op\" value=\"model_lookup\"><label class=\"small k\">").append(t("Look up available models")).append("</label> ")
+         .append("<input name=\"drive\" placeholder=\"").append(esc(t("local, gguf, openrouter, anthropic, openai, bedrock, or address"))).append("\"> <input name=\"query\" placeholder=\"").append(esc(t("filter words or owner/repo"))).append("\"> <button>").append(t("Look up")).append("</button></form>");
+        if (Helpers.localAllowed()) {
+            b.append("<form method=\"post\" action=\"/settings\" class=\"stack\"><input type=\"hidden\" name=\"op\" value=\"model_install\"><label class=\"small k\">").append(t("Install or switch local model")).append("</label> ")
+             .append("<select name=\"model\"><option value=\"\">").append(esc(t("recommended for this computer"))).append("</option>");
+            for (ModelServer.Row row : ModelServer.ROWS) b.append("<option value=\"").append(esc(row.name())).append("\">").append(esc(row.name())).append("</option>");
+            b.append("</select> <button>").append(t("Install in background")).append("</button></form>");
+        }
         b.append("<p class=\"k\">").append(t("A hosted entry runs on its host's key; without one it is listed but no run uses it. Keys come from the provider: openrouter.ai/keys, console.anthropic.com, platform.openai.com, aistudio.google.com, tokenfactory.nebius.com, huggingface.co/settings/tokens.")).append("</p>");
         return b.toString();
     }
@@ -2733,7 +2835,20 @@ final class Pages {
      * box, not a field. Beside it, when the question may need such material ({@code needs}), the sentence that says so; the form then
      * carries {@code content_told}, so sending it as it is files the run with that material left out.
      */
+    /**
+     * What a file input says of the files the service this library runs under takes ({@link HouseRules}): nothing where it takes any;
+     * the endings of plain text where it takes those alone; switched off where it takes none (the post is refused with the sentence why).
+     */
+    static String fileRule() {
+        return switch (HouseRules.uploads()) {
+            case HouseRules.TEXT -> " accept=\"" + String.join(",", HouseRules.TEXT_ENDINGS.stream().sorted().map(e -> "." + e).toList()) + "\"";
+            case HouseRules.OFF -> " disabled";
+            default -> "";
+        };
+    }
+
     static String allowChoice(List<String> needs, boolean ticked) {
+        if (!HouseRules.closed().isEmpty()) return "";   // the box lets both categories in: where the service closed one, there is no such box
         StringBuilder b = new StringBuilder("<label class=\"choice\"><input type=\"checkbox\" name=\"allow\" value=\"1\"").append(ticked ? " checked" : "")
                 .append("> ").append(t("Let in what the library leaves out by default, for this question only: {0}", esc(ContentOffer.described(List.of(ContentPolicy.EXPLICIT, ContentPolicy.HOWTO), Chrome.now())))).append("</label>");
         if (needs != null && !needs.isEmpty()) b.append("<p class=\"notice\">").append(esc(ContentOffer.offer(needs, Chrome.now()))).append(" ").append(t("Tick the box above to let it in. Sent as it is, the question is researched with that material left out.")).append("</p>")
@@ -3169,7 +3284,18 @@ final class Pages {
         Patrons.check(store, patron, Patrons.Level.read);
         Path p = Export.kept(store, name);
         if (p == null) throw ProtocolError.notFound("No file is kept under the name " + name + ". A report's page and a dossier's page make one with their Download links.");
-        String type = name.endsWith(".pdf") ? Export.contentType(Export.PDF) : name.endsWith(".docx") ? Export.contentType(Export.DOCX) : name.endsWith(".md") ? Export.contentType(Export.MARKDOWN) : name.endsWith(".epub") ? DocWriters.contentType("epub") : name.endsWith(".txt") ? DocWriters.contentType("txt") : "application/octet-stream";
+        if (name.endsWith(".html")) {
+            byte[] bytes = Files.readAllBytes(p);
+            x.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+            x.getResponseHeaders().set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; frame-ancestors 'self'");
+            x.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+            x.getResponseHeaders().set("Cache-Control", "private, no-cache");
+            x.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = x.getResponseBody()) { os.write(bytes); }
+            store.circulate("download", patron.label() + " :: exports/" + name);
+            return;
+        }
+        String type = name.endsWith(".pdf") ? Export.contentType(Export.PDF) : name.endsWith(".docx") ? Export.contentType(Export.DOCX) : name.endsWith(".md") ? Export.contentType(Export.MARKDOWN) : name.endsWith(".epub") ? DocWriters.contentType("epub") : name.endsWith(".txt") ? DocWriters.contentType("txt") : name.endsWith(".zip") ? "application/zip" : "application/octet-stream";
         sendFile(x, p.getFileName().toString(), type, Files.readAllBytes(p));
         store.circulate("download", patron.label() + " :: exports/" + name);
     }
@@ -3402,7 +3528,12 @@ final class Pages {
     private static String hitLine(JsonNode h, String words) {
         boolean report = "investigation".equals(h.path("kind").asText());
         String snip = h.path("snippet").asText();
-        return idLink(h.path("id").asText(), h.path("title").asText()) + " <span class=\"k\">" + esc(t(h.path("kind").asText())) + (report && !h.path("day").asText("").isEmpty() ? " · " + esc(Chrome.now().day(h.path("day").asText())) : "") + " · " + badge(h.path("state").asText()) + "</span>"
+        StringBuilder sch = new StringBuilder();
+        if (!h.path("doi").asText("").isEmpty()) sch.append(" · <code>doi:").append(esc(h.path("doi").asText())).append("</code>");
+        if (!h.path("retraction").asText("").isEmpty()) sch.append(" · ").append(badge(h.path("retraction").asText()));
+        if (!h.path("oa_version").asText("").isEmpty()) sch.append(" · <span class=\"badge\">").append(esc(h.path("oa_version").asText())).append("</span>");
+        if (!h.path("venue").asText("").isEmpty()) sch.append(" · ").append(esc(Acquisitions.compress(h.path("venue").asText(), 50)));
+        return idLink(h.path("id").asText(), h.path("title").asText()) + " <span class=\"k\">" + esc(t(h.path("kind").asText())) + (report && !h.path("day").asText("").isEmpty() ? " · " + esc(Chrome.now().day(h.path("day").asText())) : "") + " · " + badge(h.path("state").asText()) + sch + "</span>"
                 + (snip.isEmpty() ? "" : "<br><span class=\"snip\">" + (report && !h.path("section").asText("").isEmpty() ? "<b>" + esc(h.path("section").asText()) + ":</b> " : "") + esc(snip) + "</span>")
                 + (report && !words.isBlank() ? " <a class=\"k\" href=\"/entry/" + enc(h.path("id").asText()) + "?find=" + enc(words) + "\">" + t("every passage that holds the words") + "</a>" : "");
     }
@@ -3510,11 +3641,13 @@ final class Pages {
      * The one policy of every page this library serves (0.8.1). Nothing is loaded from anywhere but the library itself: a script only
      * as one of its own files (no script written into a page runs, and no handler written into a tag: a page holds none of either), a
      * picture only from its own addresses (one found on the web is fetched by the library and passed on, {@link #found}), a form posted
-     * and a request made only to itself, and no base address a tag could move. Styles are the page's own, written into it. Until 0.8.1
+     * and a request made only to itself, and no base address a tag could move. No page is shown inside another site's page (0.8.12;
+     * until then only an account service's own pages said so, and a library's pages left it to the sign-in cookie, which a browser
+     * does not send into another site's frame). Styles are the page's own, written into it. Until 0.8.1
      * a page with a script allowed every inline script and handler, and a page that showed a found picture allowed a picture from any
      * https address: a tag that got into a page could have run, or asked any host for a picture with the page's text in its address.
      */
-    static final String POLICY = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'";
+    static final String POLICY = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
     /** In a pick form: the box that ticks every box of its form or of its group ({@code form:q}, {@code group:q}; the script is {@link #PICK_JS}). */
     static final String TICK = "data-tick=\"";
@@ -4013,7 +4146,7 @@ final class Pages {
                 .append("\" data-said-quick=\"").append(esc(t("Quick answer"))).append("\" data-said-check=\"").append(esc(t("Check this draft"))).append("\"");
         b.append("><input type=\"hidden\" name=\"session\" value=\"").append(esc(s.id)).append("\">")
          .append("<div class=\"chips\" id=\"chat-att\" hidden></div><p class=\"note small\" id=\"chat-att-note\" hidden></p><textarea name=\"say\" rows=\"2\"").append(first ? "" : " autofocus").append(" placeholder=\"").append(esc(t("Ask the Librarian…"))).append("\" autocomplete=\"off\"></textarea>")
-         .append("<div class=\"row\"><label class=\"btn quiet\" tabindex=\"0\" role=\"button\" title=\"").append(esc(t("Files go onto the shelves with this turn: one or several, or an archive (zip, tar, tar.gz)"))).append("\">").append(t("@ Attach")).append("<input type=\"file\" name=\"file\" id=\"chat-file\" multiple hidden></label>")
+         .append("<div class=\"row\"><label class=\"btn quiet\" tabindex=\"0\" role=\"button\" title=\"").append(esc(t("Files go onto the shelves with this turn: one or several, or an archive (zip, tar, tar.gz)"))).append("\">").append(t("@ Attach")).append("<input type=\"file\" name=\"file\" id=\"chat-file\" multiple hidden").append(fileRule()).append("></label>")
          .append("<a class=\"btn quiet\" id=\"chat-new\" href=\"/chat?new=1\" title=\"").append(esc(t("Start a fresh conversation; this one stays on the list"))).append("\">").append(t("New conversation")).append("</a>");
         // at the row's end: Check this draft (there when a file is attached or the box holds a web address: the page's script shows it), then
         // Quick answer, off unless ticked, with Send, which never stands on a line of its own; the hint is a line of its own under the row.
@@ -4114,6 +4247,7 @@ final class Pages {
 
     static String chatView(LibraryStore store, LibraryProtocol lp, Patrons.Patron patron, Librarian.Session s, String note) throws IOException {
         Patrons.check(store, patron, Patrons.Level.read);
+        if (Hosted.on(store)) ServiceTool.settle(s);   // a card confirmed or cancelled on the service's form: the conversation says what became of it (0.8.12)
         // the runs this conversation started: a finished one is announced once, in the conversation itself
         for (String jobId : s.watched()) {
             try { RunProgress.View v = RunProgress.of(lp.job(args(patron).put("job_id", jobId)).path("job"), System.currentTimeMillis(), RunProgress.typicalSeconds(lp, args(patron).path("patron"))); if (!v.active()) s.told(jobId, v); } catch (Exception ignored) { }
@@ -4312,7 +4446,7 @@ final class Pages {
             + "if(asQuick||asCheck||f.getAttribute('data-wait')){var qs=document.createElement('button');qs.type='button';qs.className='stop';qs.textContent='stop';qs.addEventListener('click',function(){this.disabled=true;this.textContent='stopping\\u2026';fetch('/chat',{method:'POST',body:'op=stop&session='+encodeURIComponent(sid),credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'}})});th.appendChild(document.createTextNode(' '));th.appendChild(qs)}"
             + "function live(){lt=setTimeout(function(){fetch('/chat/live?session='+encodeURIComponent(sid),{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){if(!busy)return;if(j.text){if(!lv){lv=document.createElement('div');lv.className='turn lib live';lv.innerHTML='<div class=\"mark model\"><b></b></div><div class=\"say\"><p></p></div><p class=\"att\"><button type=\"button\" class=\"stop\"></button></p>';lv.querySelector('.mark b').textContent='Being written';lv.querySelector('.stop').textContent='stop';lv.querySelector('.stop').addEventListener('click',function(){this.disabled=true;this.textContent='stopping\\u2026';fetch('/chat',{method:'POST',body:'op=stop&session='+encodeURIComponent(sid),credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'}})});th.replaceWith(lv)}var ps=lv.querySelector('.say p');ps.textContent=j.text;var c=document.createElement('span');c.className='caret';ps.appendChild(c);end()}if(!j.done)live()}).catch(function(){live()})},700)}"
             + "live();"
-            + "fetch('/chat',file?{method:'POST',body:fd,credentials:'same-origin'}:{method:'POST',body:fd,credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'}}).then(function(r){if(r.status===429)return r.json().then(function(j){var e=new Error('429');e.said=j&&j.error&&j.error.message;throw e});if(!r.ok)throw new Error(String(r.status));return r.text()})"
+            + "fetch('/chat',file?{method:'POST',body:fd,credentials:'same-origin'}:{method:'POST',body:fd,credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'}}).then(function(r){if(r.status===429||r.status===403)return r.json().then(function(j){var e=new Error(String(r.status));e.said=j&&j.error&&j.error.message;throw e});if(!r.ok)throw new Error(String(r.status));return r.text()})"
             + ".then(function(h){liveOff();var had=document.activeElement;view.innerHTML=h;if(view.querySelector('pre.mermaid')){if(window.rzDraw)window.rzDraw();else{location.reload();return}}busy=false;hold(false);var go=view.querySelector('[data-open-session]');if(go){location.href='/chat?session='+encodeURIComponent(go.getAttribute('data-open-session'));return}if(file){picked=[];chips();say('')}if(f===form&&qb)qb.checked=false;checkShown();wire();end();replyInView();poll(true);if((had===document.body||(had&&had.form===form))&&!matchMedia('(pointer:coarse)').matches)inp.focus()})"   // the cursor back in the box where a mouse points; on a touch screen it would bring the keyboard up over the reply
             + ".catch(function(e){liveOff();th.textContent=e&&e.said?e.said:'The reply did not arrive here; the conversation keeps it. Reload the page in a moment.';busy=false;hold(false)})}"
             + "var st=document.getElementById('sessions-toggle'),sc=document.getElementById('sessions-close'),scrim=document.getElementById('scrim');function drawer(o){document.body.classList.toggle('sessions-open',o)}"
@@ -4340,6 +4474,8 @@ final class Pages {
         JsonNode newest = QuickTurn.latest(s);
         List<String> tools = new ArrayList<>();
         long askedAt = 0;
+        Map<String, String> settled = ServiceTool.outcomes(s.messages());   // what became of each card of a change of the service (0.8.12)
+        long drawnAt = System.currentTimeMillis();
         for (JsonNode m : all) {
             String role = m.path("role").asText();
             if (role.equals("user")) {
@@ -4368,7 +4504,9 @@ final class Pages {
                 JsonNode under = m.path("shown");
                 boolean inWords = own && ChatShown.galleryIn(content, under);
                 String said = inWords ? ChatShown.linked(prose(shown, found), under) : prose(shown, found);
-                b.append("<div class=\"turn lib\">").append(mark(m, tools, askedAt)).append("<div class=\"say\">").append(said).append(ChatShown.html(under, inWords)).append("</div>").append(cites(store, content)).append("</div>");
+                StringBuilder cards = new StringBuilder();
+                for (JsonNode card : m.path(ServiceTool.CARDS)) cards.append(ServiceTool.html(card, settled.get(card.path("id").asText()), drawnAt));   // from what the service said, never the model's words
+                b.append("<div class=\"turn lib\">").append(mark(m, tools, askedAt)).append("<div class=\"say\">").append(said).append(ChatShown.html(under, inWords)).append(cards).append("</div>").append(cites(store, content)).append("</div>");
                 tools.clear(); askedAt = 0;
             }
         }
@@ -4396,7 +4534,7 @@ final class Pages {
 
     /** The words on each answer's mark, by where the answer came from. */
     static final Map<String, String> MARKS = Map.of("shelves", "From the shelves", "research", "Research started", "library", "From the library", "model", "The model's own words",
-            QuickTurn.QUICK, "From the web, checked", QuickTurn.CHECK, "Your draft, checked");
+            QuickTurn.QUICK, "From the web, checked", QuickTurn.CHECK, "Your draft, checked", "service", "From the service");
 
     /**
      * An answer's mark: from the shelves when the model looked something up, research started when a tool filed a run, from the library
@@ -4405,7 +4543,8 @@ final class Pages {
      */
     static String mark(JsonNode reply, List<String> tools, long askedAt) {
         String kind = reply.path(QuickTurn.RECORD).isObject() ? reply.path(QuickTurn.RECORD).path("kind").asText(QuickTurn.QUICK)
-                : reply.path("by").asText("").equals("library") ? "library" : tools.stream().anyMatch(Librarian.STARTS_RUNS::contains) ? "research" : !tools.isEmpty() ? "shelves" : "model";
+                : reply.path("by").asText("").equals("library") ? "library" : tools.stream().anyMatch(Librarian.STARTS_RUNS::contains) ? "research"
+                : tools.contains(ServiceTool.NAME) ? "service" : !tools.isEmpty() ? "shelves" : "model";   // the service this person runs, read or a change prepared (0.8.12)
         long at = reply.path("at").asLong(0);
         StringBuilder b = new StringBuilder("<div class=\"mark ").append(kind).append("\"><b>").append(t(MARKS.get(kind))).append("</b>");
         if (askedAt > 0 && at >= askedAt) b.append("<span class=\"d\">").append(took(at - askedAt)).append("</span>");
@@ -4433,6 +4572,7 @@ final class Pages {
             case "library_help" -> t("the guide"); case "library_frontier" -> t("the open questions"); case "library_inbox" -> t("the inbox"); case "library_map" -> t("the map");
             case "library_changes" -> t("what changed"); case "library_sharpen" -> t("sharpened the question"); case "library_submit" -> t("filed a claim");
             case "library_add" -> t("read something in"); case "library_sources" -> t("the sources"); case "library_settings" -> t("the settings"); case "library_models" -> t("the models");
+            case ServiceTool.NAME -> t("the service");
             default -> tool.replace("library_", "").replace('_', ' ');
         };
     }
@@ -4540,6 +4680,8 @@ final class Pages {
                 case "crews" -> { return t("The nightly housekeeping"); }
                 case "translate" -> { return a.path("subject").asText("").isBlank() ? t("Translating the dossier") : t("Translating the dossier of {0}", Acquisitions.compress(a.path("subject").asText(), 40)); }
                 case Translation.JOB_KIND -> { return t("Translating {0} into {1}", Acquisitions.compress(a.path("name").asText(""), 40), ReadIn.name(a.path("to").asText(""))) + " · " + TranslationWho.shortSaid(TranslationWho.facts(raw), Chrome.now()); }   // and who translates and reads, in a few words
+                case ModelInstall.JOB_KIND -> { return t("Installing model {0}", Acquisitions.compress(a.path("label").asText(a.path("model").asText("")), 40)); }
+                case CodeZaiku.JOB_KIND -> { return t("Analyzing codebase {0}", Acquisitions.compress(a.path("name").asText(""), 40)); }
                 case "merge" -> { return t("Merging the seeks"); }
                 case "family" -> { return t("Family history"); }
                 default -> { }
@@ -4723,6 +4865,16 @@ final class Pages {
         s.append(a);
     }
 
+    /** /service answered: the person's line, and the library's reply with the card of a change it prepared, kept in the session as the library's. */
+    static void serviceReplied(Librarian.Session s, String said, ServiceTool.Result r) throws IOException {
+        long now = System.currentTimeMillis();
+        ObjectNode u = M.createObjectNode(); u.put("role", "user"); u.put("content", said); u.put("at", now); if (s.att != null) { u.set("att", s.att); s.att = null; }
+        s.append(u);
+        ObjectNode a = M.createObjectNode(); a.put("role", "assistant"); a.put("content", r.text()); a.put("by", "library"); a.put("at", now);
+        if (r.card() != null) a.putArray(ServiceTool.CARDS).add(r.card());
+        s.append(a);
+    }
+
     /** The browser chat's /help: the same text as the terminal's, through {@link ChatCommands}. */
     static String chatHelp(LibraryStore store) { return ChatCommands.help(store, null); }
 
@@ -4780,8 +4932,15 @@ final class Pages {
             @Override public String open() throws IOException { opened[0] = Librarian.Session.open(store, patron); return opened[0].id; }
             @Override public Librarian.Session resume(String id) throws IOException { Librarian.Session sx = Librarian.Session.resume(store, id, patron); if (sx != null) opened[0] = sx; return sx; }
         };
+        String line = typed != null ? typed : words;
+        if (!phone && Hosted.on(store) && ServiceTool.isCommand(line)) {   // /service under an account service: the person's own command, the same reads and prepared changes as the chat's tool (0.8.12)
+            boolean files = s.att != null || !attached.isBlank();   // a file's sentences are its own words: the command goes in a message of its own
+            serviceReplied(s, line, files ? new ServiceTool.Result(t("Send /service in a message of its own, with no file."), null, false)
+                    : ServiceTool.command(line, ServiceTool.offered(store, patron, typed != null, false, false), s.id));
+            return s;
+        }
         String answer = phone ? phoneCommand(words) : ChatCommands.reply(store, patron, "web:" + s.id, words, !Librarian.stillWaiting(store, s).isEmpty(), front);
-        if (answer != null) { chatReplied(s.gone() && opened[0] != null ? opened[0] : s, words, answer); return opened[0] != null ? opened[0] : s; }   // /delete of this conversation: the exchange goes into the fresh one the page goes to
+        if (answer != null) { chatReplied(s.gone() && opened[0] != null ? opened[0] : s, ChatCommands.redact(words), answer); return opened[0] != null ? opened[0] : s; }   // /delete of this conversation: the exchange goes into the fresh one the page goes to
         withLiveView(new Librarian(store, d.chatDrive(s), patron, s), s.id).say(words, typed);
         return s;
     }
@@ -5169,11 +5328,12 @@ final class Pages {
             .chip.att{font-family:var(--mono);font-size:.82em;border-color:var(--rule-2);background:var(--paper)}.chip.att b{font-weight:400;color:var(--ink-3);margin-left:.4em;cursor:pointer}.chip.att i{font-style:normal;color:var(--ink-3);margin-left:.45em;font-size:.9em}form.composer .chips{margin:0 0 .4em}form.composer .note{margin:0 0 .4em;color:var(--ink-2)}form.composer label.btn input{display:none}
             .dropcue[hidden],.chips[hidden],.note[hidden]{display:none}.dropcue{position:absolute;inset:0;z-index:9;display:flex;align-items:center;justify-content:center;background:var(--paper-2);opacity:.92;border:2px dashed var(--accent);font-size:1.15em;color:var(--ink);pointer-events:none}.dropping form.composer{border-color:var(--accent)}
             .turn .mark{display:inline-flex;align-items:baseline;gap:.5em;font-variant-caps:all-small-caps;letter-spacing:.08em;color:var(--ink-3);margin-bottom:.35em;padding:0 0 0 .7em;border-left:3px solid var(--rule-2);border-radius:0;background:none;font-size:1em}
-            .turn .mark b{font-weight:500;color:var(--ink-2)}.turn .mark .d{font-variant-caps:normal;letter-spacing:0;font-size:.9em}.turn .mark.shelves{border-left-color:var(--accept)}.turn .mark.research{border-left-color:var(--run)}.turn .mark.library{border-left-color:var(--wait)}.turn .mark.model{border-left-color:var(--rule-2)}
+            .turn .mark b{font-weight:500;color:var(--ink-2)}.turn .mark .d{font-variant-caps:normal;letter-spacing:0;font-size:.9em}.turn .mark.shelves{border-left-color:var(--accept)}.turn .mark.research{border-left-color:var(--run)}.turn .mark.library{border-left-color:var(--wait)}.turn .mark.service{border-left-color:var(--accent)}.turn .mark.model{border-left-color:var(--rule-2)}
             .trace{font-size:.8em;color:var(--ink-3);margin:0 0 .5em}
             .cites{margin:.7em 0 0;padding:.5em 0 0;border-top:1px dotted var(--rule-2);font-size:.86em;color:var(--ink-3);display:flex;flex-wrap:wrap;gap:.3em 1.2em}.cites .c{white-space:nowrap}.cites .c .src{color:var(--ink-3)}
             .est{font:.8em var(--sans);color:var(--accept);text-decoration:none;margin:0 .1em;cursor:help;vertical-align:.1em}.est.no{color:var(--wait)}.est:hover{text-decoration:none}
             .ask{margin:.8em 0 0;padding:.7em .9em;border:1px solid var(--rule-2);background:var(--paper-2)}.ask p{margin:0 0 .5em}.ask .opts{display:flex;flex-wrap:wrap;gap:.5em;align-items:center}.ask .k3{font-size:.86em}.ask .opts .btn.opt{text-align:left;white-space:normal}
+            .svc-card{margin:.8em 0 0;padding:.7em .9em;border:1px solid var(--rule-2);border-left:3px solid var(--accent);background:var(--paper-2);max-width:var(--col)}.svc-card p{margin:0 0 .5em}.svc-card dl{display:grid;grid-template-columns:auto 1fr;gap:.25em .9em;margin:.3em 0 .7em}.svc-card dt{color:var(--ink-2)}.svc-card dd{margin:0;font-weight:600;overflow-wrap:anywhere}.svc-card .opts{display:flex;flex-wrap:wrap;gap:.5em;align-items:center}.svc-card .opts form{margin:0}.svc-card .k{font-size:.88em}
             .qa details.qa-st,.qa p.qa-st,.qa details.qa-more{margin:.35em 0}.qa summary{list-style:none;cursor:pointer;display:flex;gap:.5em;align-items:baseline}.qa summary::-webkit-details-marker{display:none}
             .qa summary::before{content:"▸";flex:none;width:.8em;color:var(--ink-3)}.qa details[open]>summary::before{content:"▾"}.qa p.qa-st{display:flex;gap:.5em;align-items:baseline;padding-left:1.3em}
             .qa .qa-sign{flex:none;min-width:1em;text-align:center}.qa .qa-text{flex:1;min-width:0;overflow-wrap:anywhere}.qa blockquote{margin:.3em 0 .2em 1.8em;padding-left:.7em;border-left:2px solid var(--rule-2);color:var(--ink-2)}
@@ -5260,15 +5420,13 @@ final class Pages {
         try (OutputStream os = x.getResponseBody()) { os.write(bytes); }
     }
 
-    /** Request attribute: the page is the account service's own (its sign-in, join, account, proof and operator's pages), shown inside no other page (2026-12-05). */
-    static final String NO_FRAMES = "rz.noframes";
-
     static void send(HttpExchange x, int status, String page) throws IOException {
         String html = Hosted.shown(page);   // a hosted library shows its people no path of the service's machine
         byte[] bytes = html.getBytes(StandardCharsets.UTF_8);
         x.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
         x.getResponseHeaders().set("Cache-Control", "no-store");   // every page is the library as it is now; a browser must never show an old one (a denial kept showing after access opened, 2026-10-09)
-        x.getResponseHeaders().set("Content-Security-Policy", Boolean.TRUE.equals(x.getAttribute(NO_FRAMES)) ? POLICY + "; frame-ancestors 'none'" : POLICY);
+        x.getResponseHeaders().set("Content-Security-Policy", POLICY);
+        x.getResponseHeaders().set("X-Frame-Options", "DENY");   // no page is shown inside another site's page: for a browser that does not read the policy's frame-ancestors
         x.sendResponseHeaders(status, bytes.length);
         try (OutputStream os = x.getResponseBody()) { os.write(bytes); }
     }

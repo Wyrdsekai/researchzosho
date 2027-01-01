@@ -15,6 +15,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The chat's own commands, one path for both fronts, the terminal and the Chat page: a line that begins with "/" is read here before the
@@ -105,7 +106,7 @@ final class ChatCommands {
             }
             case "/delete" -> { return delete(store, patron, rest, front); }
             case "/runs" -> { return runs(store, patron, front.session()); }
-            case "/model" -> { return model(store, front.session(), rest, front); }
+            case "/model" -> { return model(store, patron, front.session(), rest, front); }
             case "/share" -> { return share(store, patron, rest, front); }
             case "/interview" -> { return Interview.questions(store, rest); }
             case "/suggest" -> { return Suggestions.text(Suggestions.refresh(store, null), Suggestions.all(store)); }
@@ -140,7 +141,7 @@ final class ChatCommands {
         b.append("- ").append(t("/quick and a question, for a quick answer from the web, each statement checked against the page it cites; the Quick answer box beside Send does the same")).append("\n");
         b.append("- ").append(t("/check with a draft attached or pasted after it, to check each of its statements against the page it cites; the Check this draft button beside Send does the same")).append("\n");
         b.append("- ").append(t("/go and a request, to have what the model starts or saves for it done without the library's question; \"just go\", \"execute now\" or \"no confirmation needed\" as the first or the last sentence of a message does the same, for that message only")).append("\n");
-        b.append("- ").append(t("/model, to see the models this chat can talk to; /model and a name switches to one")).append("\n");
+        b.append("- ").append(t("/model, to see the models this chat can talk to; /model <name> switches this chat; /model lookup [local|gguf|<host>|<url>] [query], /model use, /model add, /model key, /model test, /model remove, /model install, /model status, /model stop, /model uninstall, /model prune")).append("\n");
         b.append("- ").append(t("/interview and a name, to have the library ask you what it does not know about someone")).append("\n");
         b.append("- ").append(t("/suggest, for what the library suggests you do next")).append("\n");
         b.append("- ").append(t("\"translate this file into Japanese\" with a file attached, or naming a document on the shelves; \"checked\" in the words for the checked tier; \"using deepseek\" or \"translated by kimi\" names the translator and \"checked by kimi\" or \"have kimi k3 do a thorough check\" the reader, by an entry's name or its model; \"checked by the strongest other model\" lets the library choose; without a word the chat's /model translates; \"with the notes at the end\" numbers what the checks still doubt and lists it at the end of the document, \"no notes\" keeps it to the note beside the translation; \"always render Acme Corp as アクメ社 in Japanese\" for the glossary")).append("\n");
@@ -207,25 +208,126 @@ final class ChatCommands {
         return b.toString();
     }
 
-    /** {@code /model}: the models this chat can talk to; {@code /model <name>} switches this conversation to one, {@code auto} to best judgement. */
-    static String model(LibraryStore store, Librarian.Session s, String name, Front front) throws IOException {
-        if (name.isEmpty()) {
+    /** Redact any raw API key in a {@code /model key <host> <value>} command before saving it to a conversation log. */
+    static String redact(String words) {
+        if (words == null) return "";
+        String w = words.strip();
+        String[] parts = w.split("\\s+", 4);
+        if (parts.length == 4 && parts[0].equalsIgnoreCase("/model") && parts[1].equalsIgnoreCase("key")) {
+            String v = parts[3].strip();
+            if (!v.isEmpty() && !v.equalsIgnoreCase("clear") && !v.equalsIgnoreCase("none")) {
+                String end = Settings.end(v);
+                return parts[0] + " " + parts[1] + " " + parts[2] + " " + (end.isEmpty() ? "***" : end);
+            }
+        }
+        return words;
+    }
+
+    /** {@code /model}: list entries, switch this conversation ({@code /model <name|auto>}), or manage/lookup/install models (single-user keeper). */
+    static String model(LibraryStore store, Patrons.Patron patron, Librarian.Session s, String rest, Front front) throws IOException {
+        if (rest.isEmpty()) {
             StringBuilder b = new StringBuilder(s == null || s.model().isEmpty() ? t("The models this library can talk to:") : t("The models this library can talk to (this chat uses {0}):", s.model()));
             for (ModelEntries.Entry e : ModelEntries.all().values()) b.append("\n").append(e.line(Chrome.now()));
-            return b.append("\n").append(t("/model <name> switches this chat to one.")).toString();
+            return b.append("\n").append(t("/model <name> switches this chat; /model lookup shows available models; /model use changes the default; /model key <host> <key> stores a key directly; /model install sets up a local model.")).toString();
         }
-        if (name.equalsIgnoreCase(Auto.NAME)) {
+        List<String> ws = wordsOf(rest);
+        String sub = ws.get(0).toLowerCase(Locale.ROOT);
+        boolean isSub = Set.of("lookup", "use", "add", "remove", "key", "test", "install", "status", "stop", "uninstall", "prune").contains(sub)
+                && (ws.size() > 1 || ModelEntries.get(sub) == null);
+        if (isSub) return modelManage(store, patron, s, sub, ws.subList(1, ws.size()), front);
+        if (rest.equalsIgnoreCase(Auto.NAME)) {
             Auto.Pick pick = Auto.choose(store, Auto.Job.chat());
             if (s != null) s.model(Auto.NAME);
             front.modelChanged(null);
             return pick.why() + " — " + t("this chat uses best judgement from now on.");
         }
-        ModelEntries.Entry e = ModelEntries.get(name);
-        if (e == null) e = ModelEntries.resolve(name);   // "Kimi K3" is kimi
-        if (e == null) return ModelEntries.noMatch(name, Chrome.now());
+        ModelEntries.Entry e = ModelEntries.get(rest);
+        if (e == null) e = ModelEntries.resolve(rest);   // "Kimi K3" is kimi
+        if (e == null) return ModelEntries.noMatch(rest, Chrome.now());
         if (s != null) s.model(e.name());
         front.modelChanged(e);
         return t("This chat now uses {0}.", e.line(Chrome.now()));
+    }
+
+    /** Subcommands of {@code /model}: lookup, use, add, remove, key, test, install, status, stop, uninstall, prune. Runs directly without an LLM. */
+    private static String modelManage(LibraryStore store, Patrons.Patron patron, Librarian.Session s, String sub, List<String> ws, Front front) throws IOException {
+        if (Hosted.on(store)) return t(Hosted.MACHINE);
+        LibraryProtocol p = new LibraryProtocol(store);
+        ObjectNode a = args(patron);
+        try {
+            return switch (sub) {
+                case "status" -> ModelServer.status().strip();
+                case "lookup" -> {
+                    a.put("op", "lookup");
+                    if (!ws.isEmpty()) a.put("drive", ws.get(0));
+                    if (ws.size() > 1) a.put("query", String.join(" ", ws.subList(1, ws.size())));
+                    yield ModelLookup.format(p.models(a));
+                }
+                case "use" -> {
+                    if (ws.isEmpty()) yield t("Usage: /model use <entry name>  OR  /model use <address | host | bedrock:region> [<model>] [--save <name>]");
+                    a.put("op", "use");
+                    String target = ws.get(0), modelArg = "", saveAs = "";
+                    for (int i = 1; i < ws.size(); i++) {
+                        if (ws.get(i).equals("--save") && i + 1 < ws.size()) saveAs = ws.get(++i);
+                        else if (modelArg.isEmpty()) modelArg = ws.get(i);
+                    }
+                    boolean isDrive = target.matches("(?i)^https?://.*") || target.toLowerCase(Locale.ROOT).startsWith("bedrock") || ModelEntries.knownHost(target) != null;
+                    if (isDrive) a.put("drive", target); else a.put("name", target);
+                    if (!modelArg.isEmpty()) a.put("model", modelArg);
+                    if (!saveAs.isEmpty()) a.put("name", saveAs);
+                    ObjectNode r = p.models(a);
+                    if (r.path("changed").asBoolean(false) && (s == null || s.model().isEmpty() || s.model().equals(ModelEntries.DEFAULT)))
+                        front.modelChanged(ModelEntries.defaultEntry());
+                    yield r.path("note").asText();
+                }
+                case "add" -> {
+                    if (ws.size() < 3) yield t("Usage: /model add <name> <host or address> <model-id> [in/out/cache]");
+                    a.put("op", "add").put("name", ws.get(0)).put("drive", ws.get(1)).put("model", ws.get(2));
+                    if (ws.size() > 3) a.put("prices", ws.get(3));
+                    yield p.models(a).path("note").asText();
+                }
+                case "remove" -> {
+                    if (ws.isEmpty()) yield t("Usage: /model remove <name>");
+                    yield p.models(a.put("op", "remove").put("name", ws.get(0))).path("note").asText();
+                }
+                case "test" -> {
+                    if (ws.isEmpty()) yield t("Usage: /model test <name>");
+                    yield p.models(a.put("op", "test").put("name", ws.get(0))).path("note").asText();
+                }
+                case "key" -> {
+                    if (ws.size() < 2) yield t("Usage: /model key <host> <key>   (or /model key <host> clear to forget it; handled directly without sending the key to any model)");
+                    String v = ws.get(1).equalsIgnoreCase("clear") || ws.get(1).equalsIgnoreCase("none") ? "" : ws.get(1);
+                    yield p.models(a.put("op", "key").put("host", ws.get(0)).put("value", v)).path("note").asText();
+                }
+                case "install" -> {
+                    List<String> copy = new ArrayList<>(ws);
+                    boolean yes = copy.remove("--yes");
+                    String file = flag(copy, "--file"), gpu = flag(copy, "--gpu"), idle = flag(copy, "--idle-minutes");
+                    boolean share = copy.remove("--share");
+                    a.put("op", "install");
+                    if (file != null) a.put("file", file);
+                    else if (copy.size() >= 2 && copy.get(0).contains("/")) { a.put("hf_repo", copy.get(0)); a.put("hf_file", copy.get(1)); }
+                    else if (!copy.isEmpty()) a.put("model", copy.get(0));
+                    if (gpu != null) a.put("gpu", gpu);
+                    if (idle != null && idle.matches("\\d+")) a.put("idle_minutes", Integer.parseInt(idle));
+                    if (share) a.put("share", true);
+                    if (!yes) {
+                        ModelInstall.Plan plan = ModelInstall.plan(store, a);
+                        yield plan.summary() + "\n" + t("To go ahead: /model install {0} --yes", String.join(" ", ws).strip()).replaceAll("\\s+--yes", " --yes");
+                    }
+                    ObjectNode r = p.models(a);
+                    String jid = r.path("job_id").asText("");
+                    if (s != null && !jid.isEmpty()) s.watch(jid);
+                    yield r.path("note").asText();
+                }
+                case "stop" -> p.models(a.put("op", "stop")).path("note").asText();
+                case "uninstall" -> p.models(a.put("op", "uninstall").put("force", ws.contains("--force"))).path("note").asText();
+                case "prune" -> p.models(a.put("op", "prune").put("yes", ws.contains("--yes"))).path("note").asText();
+                default -> t("Unknown /model command.");
+            };
+        } catch (ProtocolError | IllegalArgumentException e) {
+            return e.getMessage();
+        }
     }
 
     /**

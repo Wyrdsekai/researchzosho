@@ -119,7 +119,8 @@ class FiguresTest {
     void theCiteChecksOwnPassReadsTheSourcesGroupingsAndNoRounding() {
         assertTrue(CiteCheck.numbersInSource("UK Biobank enrolled 386,258 participants.", JAMA), "the same number written the source's way");
         assertFalse(CiteCheck.numbersInSource("UK Biobank enrolled 386,000 participants.", JAMA), "a rounded figure is the judge's to read, never a pass");
-        assertEquals("supported", CiteCheck.mechanical("A total of 386,258 individuals were assessed.", JAMA));
+        assertEquals("supported", CiteCheck.mechanical("After exclusion criteria were applied, 386,258 individuals were available for analyses.", JAMA), "verbatim numeric sentence passes across grouping formats");
+        assertEquals("", CiteCheck.mechanical("A total of 386,258 individuals were assessed.", JAMA), "non-verbatim numeric summary goes to the judge");
     }
 
     @Test

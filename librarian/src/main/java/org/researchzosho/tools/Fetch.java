@@ -135,6 +135,16 @@ public final class Fetch {
 
     /** {@link #refusal(URI)} with the private-address rule given, so a test pins it without a configuration file. */
     static String refusal(URI uri, boolean denyPrivate) {
+        String rawAuth = uri.getRawAuthority();
+        if (rawAuth != null) {
+            String lowerAuth = rawAuth.toLowerCase(Locale.ROOT);
+            if (rawAuth.indexOf('\\') >= 0 || lowerAuth.contains("%5c")) return "backslash in authority of " + uri;
+            if (uri.getRawUserInfo() != null || rawAuth.indexOf('@') >= 0) return "userinfo is not allowed in " + uri;
+            for (int i = 0; i < rawAuth.length(); i++) {
+                char c = rawAuth.charAt(i);
+                if (c <= 0x20 || c == 0x7f) return "invalid character in authority of " + uri;
+            }
+        }
         String host = uri.getHost();
         if (host == null || host.isBlank()) return "no host in " + uri;
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
@@ -143,12 +153,18 @@ public final class Fetch {
             if (own.equalsIgnoreCase(host)) return host + " is one of the library's own services";
         }
         // a library in a container reaches the web only through its node's gate, which resolves a name itself and checks every address it
-        // gets by the same list; the container asks no DNS. An address written as one is checked here as well.
+        // gets by the same list; the container asks no DNS. An address written as one (including WHATWG octal/hex/shorthand IPv4 spellings)
+        // is checked here as well, so browser/HTTP parser mismatches cannot slip past the gate.
         boolean gate = throughGate();
         // this machine by a name: with the gate on it would go straight to the loopback, where the node's relays listen, not through the gate
         // (round F, the second review: http://localhost:<relay>/gate/… was answered with the operator's key)
         String named = host.toLowerCase(Locale.ROOT).replaceAll("\\.+$", "");
         if (gate && (named.equals("localhost") || named.endsWith(".localhost") || named.equals("ip6-localhost") || named.equals("ip6-loopback"))) return host + " is this machine";
+        InetAddress browserAddr = Addresses.browserNumeric(host);
+        if (browserAddr != null) {
+            String whyAddr = refusalForAddress(host, browserAddr, denyPrivate || gate);
+            if (whyAddr != null) return whyAddr;
+        }
         if (gate && !Addresses.literal(host)) return null;
         InetAddress[] addrs;
         try {
@@ -157,13 +173,40 @@ public final class Fetch {
             return "cannot resolve " + host;
         }
         for (InetAddress a : addrs) {
-            Addresses.Kind k = Addresses.kind(a);
-            if (k == Addresses.Kind.LOOPBACK && !allowLoopback) return host + " resolves to a loopback address";
-            if (k == Addresses.Kind.LINK_LOCAL) return host + " resolves to a link-local address";
-            if (k == Addresses.Kind.UNUSABLE) return host + " resolves to an unusable address";
-            if (k == Addresses.Kind.PRIVATE && (denyPrivate || gate)) return host + " resolves to an address on a private network, which this library does not fetch (RESEARCHZOSHO_FETCH_PRIVATE)";
+            String whyAddr = refusalForAddress(host, a, denyPrivate || gate);
+            if (whyAddr != null) return whyAddr;
         }
         return null;
+    }
+
+    private static String refusalForAddress(String host, InetAddress a, boolean denyPriv) {
+        Addresses.Kind k = Addresses.kind(a);
+        if (k == Addresses.Kind.LOOPBACK && !allowLoopback) return host + " resolves to a loopback address";
+        if (k == Addresses.Kind.LINK_LOCAL) return host + " resolves to a link-local address";
+        if (k == Addresses.Kind.UNUSABLE) return host + " resolves to an unusable address";
+        if (k == Addresses.Kind.PRIVATE && denyPriv) return host + " resolves to an address on a private network, which this library does not fetch (RESEARCHZOSHO_FETCH_PRIVATE)";
+        return null;
+    }
+
+    /** Check raw URL string before {@link URI#create(String)} so browser-host-confusion attacks using backslashes get a clear refusal. */
+    static void checkRawUrl(String raw) {
+        if (raw == null || raw.isBlank()) throw new IllegalArgumentException("refused: empty URL");
+        int schemeEnd = raw.indexOf("://");
+        if (schemeEnd >= 0) {
+            int authStart = schemeEnd + 3;
+            int authEnd = raw.length();
+            for (int i = authStart; i < raw.length(); i++) {
+                char c = raw.charAt(i);
+                if (c == '/' || c == '?' || c == '#') { authEnd = i; break; }
+            }
+            String auth = raw.substring(authStart, authEnd);
+            if (auth.indexOf('\\') >= 0 || auth.toLowerCase(Locale.ROOT).contains("%5c")) {
+                throw new IllegalArgumentException("refused: backslash in authority of " + raw);
+            }
+            if (auth.indexOf('@') >= 0) {
+                throw new IllegalArgumentException("refused: userinfo is not allowed in " + raw);
+            }
+        }
     }
 
     /** Whether this library's web goes through its node's gate (a library in a container, {@link Addresses#THROUGH_GATE}). */
@@ -244,9 +287,11 @@ public final class Fetch {
      */
     public static Result get(String url, Duration timeout, Map<String, String> headers, Policy policy, int peek, Predicate<byte[]> goOn, int maxBytes) throws Exception {
         Policy p = policy == null ? Policy.DEFAULT : policy;
+        checkRawUrl(url);
         String current = url;
         String firstHost = URI.create(url).getHost();
         for (int hop = 0; hop <= MAX_HOPS; hop++) {
+            checkRawUrl(current);
             URI uri = URI.create(current);
             String left = p.leftOut(current);
             if (left != null) throw new LeftOut(current, left);

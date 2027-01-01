@@ -12,7 +12,9 @@ import org.researchzosho.Stopping;
 import org.researchzosho.drive.ContentJudge;
 import org.researchzosho.drive.DriveClient;
 import org.researchzosho.tools.Fetch;
+import org.researchzosho.tools.ContentPolicy;
 import org.researchzosho.tools.ImageText;
+import org.researchzosho.tools.PageCheck;
 import org.researchzosho.tools.SearchTally;
 import org.researchzosho.tools.WebSearchTool;
 
@@ -649,6 +651,9 @@ public final class Images {
     /** The one question every picture from the web is asked before it is kept, on the seeing model; a test stands in the answer. */
     static volatile BiFunction<ModelEntries.Entry, Fetched, ContentJudge.Reading> CHECK = (e, got) -> ContentJudge.of(new DriveClient(e.drive(), e.model()).decisionTimeout(ContentJudge.REQUEST_TIMEOUT)).askImage(Vision.dataUrl(got.bytes(), got.contentType()), ImageText.CHILD_QUESTION);
 
+    /** The question a picture is asked besides, where the service this library runs under lets nobody in pornography or gore ({@link HouseRules}); a test stands in the answer. */
+    static volatile BiFunction<ModelEntries.Entry, Fetched, ContentJudge.Reading> EXPLICIT_CHECK = (e, got) -> ContentJudge.of(new DriveClient(e.drive(), e.model()).decisionTimeout(ContentJudge.REQUEST_TIMEOUT)).askImage(Vision.dataUrl(got.bytes(), got.contentType()), ImageText.EXPLICIT_QUESTION);
+
     /** A candidate kept on the shelves: fetched, checked, written under catalog/images/ and given an entry; {@code description} the body (the title when blank). */
     public static Kept keep(LibraryStore store, Found f, String description, String collection) throws IOException { return keep(store, f, description, collection, null); }
 
@@ -712,6 +717,11 @@ public final class Images {
             ContentJudge.Reading check;
             try { check = CHECK.apply(eyes, got); } catch (Stopping.Requested stop) { throw stop; } catch (RuntimeException e) { check = null; }
             if (check != null && check.leansYes()) throw new IOException("The picture at " + f.image() + " was not kept: the check every picture from the web goes through before it is kept said no.");
+            if (HouseRules.closed().contains(ContentPolicy.EXPLICIT)) {   // a service that lets nobody in pornography or gore keeps no picture of it either: asked, and kept only on a no
+                ContentJudge.Reading e;
+                try { e = EXPLICIT_CHECK.apply(eyes, got); } catch (Stopping.Requested stop) { throw stop; } catch (RuntimeException ex) { e = null; }
+                if (e == null || !e.judged() || e.leansYes()) throw new IOException("The picture at " + f.image() + " was not kept: " + (e != null && e.judged() ? "this service keeps no " + PageCheck.Category.EXPLICIT.said() + "." : PageCheck.PICTURE_UNCHECKED + "."));
+            }
         }
         return indexed(store, Removal.withoutARemoval(store, () -> {   // looked at again under the lock: the picture may have been removed during the check
             if (begun(store, got.bytes(), ext)) throw new Removed(IndexRewrites.BEGUN_SAID);
@@ -756,7 +766,8 @@ public final class Images {
      * A picture that came as bytes, not from the web: one read out of a document the person added. {@code locator} names it uniquely
      * (the document's locator and the picture's path inside it); {@code page} is the document's locator, so the entry says which
      * document it was read out of; the engine is {@link #DOCUMENT}. The check every web picture goes through is not asked of it: the
-     * person chose the document. Null when the bytes are not a picture the library keeps.
+     * person chose the document; except under an account service that closed a category, where it is asked that and the always-dropped
+     * question ({@link HouseRules#pictureKept}). Null when the bytes are not a picture the library keeps.
      */
     public static Kept keepBytes(LibraryStore store, byte[] bytes, String contentType, String title, String description, String locator, String page, String collection, Map<String, String> more) throws IOException {
         return keepBytes(store, bytes, contentType, title, description, locator, page, collection, more, DOCUMENT);
@@ -767,6 +778,7 @@ public final class Images {
         if (bytes == null || bytes.length == 0 || bytes.length > MAX_BYTES) return null;
         String ext = extension(contentType, bytes);
         if (ext == null) return null;
+        if (!HouseRules.pictureKept(bytes)) return null;   // under a service that closed a category, the person's own picture is asked as one from the web is
         Found f = new Found(locator, page, title, source, 0, 0, "");
         if (RemovedTile.is(bytes)) throw new Removed(TILE_SAID);
         Kept[] wrote = {null};

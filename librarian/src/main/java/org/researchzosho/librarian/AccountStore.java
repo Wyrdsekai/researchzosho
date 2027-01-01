@@ -44,6 +44,8 @@ public final class AccountStore implements AutoCloseable {
     }
     public record Library(String id, String name, String title, String owner, String folder, String state, String address, long madeAt) {
         public boolean active() { return "active".equals(state); }
+        /** Out of service: let go by its keeper or taken out by whoever runs the service, or released to be a library of a machine's own. One being moved or converted is not gone. */
+        public boolean gone() { return "removed".equals(state) || "released".equals(state); }
     }
     public record Member(String library, String account, String level, String addedBy, long addedAt) { }
     /** A browser signed in: its account, the library it is in, how it signed in ({@code via}: password, provider, join; the provider's identity token), and when it last proved it is its person. */
@@ -790,6 +792,11 @@ public final class AccountStore implements AutoCloseable {
         String v = one("SELECT value FROM pending_signins WHERE state = ? AND made_at >= ?", r -> r.getString(1), state, now() - 10 * 60_000L);
         if (v == null) return null;
         return update("DELETE FROM pending_signins WHERE state = ?", state) == 1 ? v : null;
+    }
+
+    /** What is kept under {@code state} and not yet taken, within its ten minutes; null when nothing is (0.8.12: a change prepared in the chat, looked at). */
+    public String pendingPeek(String state) throws IOException {
+        return one("SELECT value FROM pending_signins WHERE state = ? AND made_at >= ?", r -> r.getString(1), state, now() - 10 * 60_000L);
     }
 
     public void tried(String key) throws IOException { update("INSERT INTO signin_tries (try_key, at) VALUES (?, ?)", key, now()); }
@@ -1555,6 +1562,30 @@ public final class AccountStore implements AutoCloseable {
     /** What the operator spent for an account since a moment (the start of its day), in millionths of a dollar. */
     public long daySpent(String account, long since) throws IOException {
         Long v = one("SELECT COALESCE(SUM(micros), 0) FROM usage WHERE account_id = ? AND payer = 'operator' AND at >= ?", r -> r.getLong(1), account, since);
+        return v == null ? 0 : v;
+    }
+
+    /** What the operator paid for every account together since a moment (the start of a day), in millionths of a dollar (0.8.12, the chat's day). */
+    public long operatorSpentSince(long since) throws IOException {
+        Long v = one("SELECT COALESCE(SUM(micros), 0) FROM usage WHERE payer = 'operator' AND at >= ?", r -> r.getLong(1), since);
+        return v == null ? 0 : v;
+    }
+
+    /** What the operator paid for every account together in a month, in millionths of a dollar. */
+    public long operatorMonth(String month) throws IOException {
+        Long v = one("SELECT COALESCE(SUM(micros), 0) FROM usage_month WHERE month = ? AND payer = 'operator'", r -> r.getLong(1), month);
+        return v == null ? 0 : v;
+    }
+
+    /** How many accounts started a use since a moment: a chat turn, a run, a quick answer, a night (0.8.12, the chat's day). */
+    public int accountsWithUsesSince(long since) throws IOException {
+        Long v = one("SELECT COUNT(DISTINCT account_id) FROM uses WHERE opened_at >= ?", r -> r.getLong(1), since);
+        return v == null ? 0 : v.intValue();
+    }
+
+    /** What the calls in flight hold now, every account together, in millionths of a dollar: put aside before each call, given back once it is written. */
+    public long heldNow() throws IOException {
+        Long v = one("SELECT COALESCE(SUM(micros), 0) FROM reserved WHERE use_id NOT LIKE 'count:%'", r -> r.getLong(1));
         return v == null ? 0 : v;
     }
 

@@ -416,6 +416,32 @@ class ResearcherTest {
     }
 
     @Test
+    void workerCitingUnfetchedUrlsInNotesGetsOneFollowupTurnToFetch() {
+        AtomicInteger fetches = new AtomicInteger();
+        AtomicInteger dones = new AtomicInteger();
+        ScriptedDrive drive = new ScriptedDrive() {
+            @Override public ObjectNode chat(ArrayNode history, ArrayNode tools, int maxTokens, String toolChoice) {
+                if (names(tools).contains("write_section")) return super.chat(history, tools, maxTokens, toolChoice);
+                int turn = assistantTurns(history) + 1;
+                return switch (turn) {
+                    case 1 -> call("web_search", J.createObjectNode().put("query", "antikythera gears"));
+                    case 2 -> call("note", J.createObjectNode().put("claim", "Gears had triangular teeth").put("source", "https://example.org/antikythera-gears").put("quote", "triangular teeth"));
+                    case 3 -> { dones.incrementAndGet(); yield call("done", J.createObjectNode().put("summary", "Answered from snippet")); }
+                    case 4 -> call("web_fetch", J.createObjectNode().put("url", "https://example.org/antikythera-gears"));
+                    default -> { dones.incrementAndGet(); yield call("done", J.createObjectNode().put("summary", "Verified against fetched page")); }
+                };
+            }
+        };
+        drive.criticWantsMore = false;
+        FakeTools tools = new FakeTools();
+        var r = new Researcher(drive, tools, null, 1).run(new Researcher.Ask("How were the Antikythera gears cut?", "broad", 40, List.of("how?")), "");
+        assertEquals(1, tools.fetches.get(), "worker was prompted to fetch the URL it cited without reading");
+        assertEquals(2, dones.get(), "first done bounced once, second done accepted");
+        assertEquals(1, r.stats().path("worker_source_followups").asInt(0));
+        assertTrue(r.evidence().contains("SUMMARY: Verified against fetched page"), r.evidence());
+    }
+
+    @Test
     void theReplyBudgetFollowsTheWindowAndOldObservationsAreTrimmed() {
         double scaleWas = Researcher.tokenScale;
         Researcher.tokenScale = 1.0;   // the estimate before any server has corrected it, whatever ran before this test

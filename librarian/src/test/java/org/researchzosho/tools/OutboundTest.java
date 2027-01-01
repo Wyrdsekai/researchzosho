@@ -69,6 +69,7 @@ class OutboundTest {
     static final Set<String> STARTS_PROGRAMS = Set.of(
             "drive/aws/AwsCredentials.java",          // the aws command, for the owner's own credentials
             "librarian/ChildLibraries.java",          // this program again, for an account's library
+            "librarian/CodeZaiku.java",               // codezaiku analyze export (on a keeper's repository) and ui-audit (held for the person's yes in chat; URLs checked by Outbound.check and Fetch.refusal, leading '-' refused)
             "librarian/ComicHelper.java",             // the comic helper's Python, on files of the library
             "librarian/ContainerLibraries.java",      // docker, for an account's library
             "librarian/Deployment.java",              // docker compose, by the owner's command

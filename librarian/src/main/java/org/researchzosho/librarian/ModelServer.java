@@ -381,6 +381,28 @@ public final class ModelServer {
         Files.move(part, dest, StandardCopyOption.REPLACE_EXISTING);
     }
 
+    /** Fetch {@code url} for {@code dest} and verify an explicit expected byte size and SHA-256 before moving into place (unmeasured Hugging Face GGUFs). */
+    static void fetchPinned(String url, Path dest, long expectedBytes, String expectedSha256, PrintStream out) throws Exception {
+        if (expectedBytes <= 0 || expectedSha256 == null || !expectedSha256.matches("^[0-9a-fA-F]{64}$"))
+            throw new IOException("refusing an unverified download for " + dest.getFileName());
+        Path part = dest.resolveSibling(dest.getFileName() + ".part");
+        if (out != null && Files.isRegularFile(part))
+            out.println("  An unfinished download of " + dest.getFileName() + " from an earlier try is in " + dest.getParent() + ". Starting again from the beginning.");
+        try { downloader.fetch(url, part); }
+        catch (Exception e) { Files.deleteIfExists(part); throw e; }
+        long got = Files.size(part);
+        if (got != expectedBytes) {
+            Files.deleteIfExists(part);
+            throw new IOException("the downloaded " + dest.getFileName() + " is " + String.format(Locale.ROOT, "%,d", got) + " bytes, not the expected " + String.format(Locale.ROOT, "%,d", expectedBytes) + "; not kept\n  from " + url);
+        }
+        String sha = sha256(part);
+        if (!expectedSha256.equalsIgnoreCase(sha)) {
+            Files.deleteIfExists(part);
+            throw new IOException("checksum mismatch for " + dest.getFileName() + "; not kept\n  expected " + expectedSha256 + "\n  got      " + sha + "\n  from " + url);
+        }
+        Files.move(part, dest, StandardCopyOption.REPLACE_EXISTING);
+    }
+
     /** The size recorded for a download to {@code dest} ({@link #sizes}), by the same name {@link #fetchChecked} reads it by; 0 when none is. */
     static long recordedSize(Path dest) {
         Long n = dest.getParent() == null ? null : sizes.get(dest.getParent().getFileName() + "/" + dest.getFileName());
@@ -4356,7 +4378,7 @@ public final class ModelServer {
         switch (op) {
             case "install" -> {
                 if (!Helpers.localAllowed()) { out.println(Helpers.localRefusedSaid("a model server")); return 1; }
-                Path file = null; String gpus = "all"; int idle = idleSet() != null ? idleSet() : DEFAULT_IDLE_MINUTES; boolean share = false, own = false, guardAlone = false;
+                Path file = null; Row named = null; String gpus = "all"; int idle = idleSet() != null ? idleSet() : DEFAULT_IDLE_MINUTES; boolean share = false, own = false, guardAlone = false;
                 for (int i = from + 1; i < a.length; i++) {
                     switch (a[i]) {
                         case "--file" -> file = Path.of(a[++i]);
@@ -4365,7 +4387,14 @@ public final class ModelServer {
                         case "--share" -> share = true;
                         case "--own" -> own = true;
                         case "--guard" -> guardAlone = true;
-                        default -> { out.println("usage: researchzosho model install [--own] [--file <gguf>] [--gpu <index>] [--idle-minutes N] [--share] | model install --guard"); return 2; }
+                        default -> {
+                            if (!a[i].startsWith("-") && named == null && file == null) {
+                                for (Row row : ROWS) if (row.name().equalsIgnoreCase(a[i].strip())) named = row;
+                                if (named == null) { out.println("  No measured model is called " + a[i] + ". Measured ones: " + String.join(", ", ROWS.stream().map(Row::name).toList())); return 2; }
+                            } else {
+                                out.println("usage: researchzosho model install [<name>] [--own] [--file <gguf>] [--gpu <index>] [--idle-minutes N] [--share] | model install --guard"); return 2;
+                            }
+                        }
                     }
                 }
                 if (guardAlone) {
@@ -4373,7 +4402,7 @@ public final class ModelServer {
                     if (g.startsWith("!")) { out.println("  " + g.substring(1)); return 1; }
                     return 0;
                 }
-                String r = install(file, null, gpus, idle, share, own, out);
+                String r = install(file, named, gpus, idle, share, own, out);
                 if (r.startsWith("!")) { out.println("  The model could not be set up: " + r.substring(1)); return 1; }
                 out.println("  The library now uses the model " + r + " at " + Config.get("RESEARCHZOSHO_DRIVE") + ". To see how it is doing: researchzosho model status");
                 return 0;

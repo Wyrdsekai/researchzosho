@@ -92,7 +92,7 @@ class McpParityTest {
         assertTrue(access.containsAll(List.of("collect", "readers", "allow", "remove", "invite", "requests", "approve", "deny", "keys", "key", "revoke")), "access: " + access);
         assertEquals(0, tools.get("library_access").path("inputSchema").path("required").size(), "access: request_id and claim are needed by collect alone, so nothing is required of every op");
         for (String n : List.of("library_video", "library_home", "library_career", "library_crews", "library_follow", "library_sources")) assertFalse(enumOf(tools.get(n), "op").isEmpty(), n + " declares its ops as an enum");
-        assertEquals(List.of("survey", "pick", "do"), enumOf(tools.get("library_repo"), "op"));
+        assertEquals(List.of("survey", "pick", "do", "analyze", "map", "impact", "spec", "products", "ui_audit"), enumOf(tools.get("library_repo"), "op"));
     }
 
     @Test void theThinToolsAnswerFromTheProtocol() throws Exception {

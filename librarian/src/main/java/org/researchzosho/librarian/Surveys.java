@@ -110,8 +110,22 @@ public final class Surveys {
     /** Read the thing by its kind. Throws with a plain message when it cannot be read. */
     public static Read read(LibraryStore store, Kind kind, String spec) throws IOException {
         return switch (kind) {
-            case repo -> { Repos.Repo repo = Repos.obtain(store, spec); Repos.Survey s = Repos.survey(repo);
-                yield new Read(Kind.repo, repo.name(), repo.origin(), repo.name(), Repos.render(s), Map.of("files", String.valueOf(s.files()), "languages", s.languages(), "cloned", String.valueOf(repo.cloned()), "dir", repo.dir().toString())); }
+            case repo -> {
+                Repos.Repo repo = Repos.obtain(store, spec);
+                Repos.Survey s = Repos.survey(repo);
+                String rendered = Repos.render(s);
+                Map<String, String> facts = new LinkedHashMap<>();
+                facts.put("files", String.valueOf(s.files()));
+                facts.put("languages", s.languages());
+                facts.put("cloned", String.valueOf(repo.cloned()));
+                facts.put("dir", repo.dir().toString());
+                String czMap = CodeZaiku.staticMapForSurvey(store, repo.dir());
+                if (!czMap.isEmpty()) {
+                    rendered = rendered + "\n## Architectural map (CodeZaiku static analysis)\n\n" + czMap + "\n";
+                    facts.put("codezaiku_map", "true");
+                }
+                yield new Read(Kind.repo, repo.name(), repo.origin(), repo.name(), rendered, facts);
+            }
             case paper -> paper(store, spec);
             case site -> site(store, spec);
             case issues -> issues(store, spec);

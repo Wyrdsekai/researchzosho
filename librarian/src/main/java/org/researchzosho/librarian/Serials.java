@@ -43,6 +43,8 @@ public final class Serials {
     public record Shelf(String slug, String query, int everyDays, String lastChecked, boolean parked) {
         public boolean podcast() { return query.startsWith(PODCAST); }
         public String feedUrl() { return podcast() ? query.substring(PODCAST.length()).strip() : ""; }
+        public SerialChannels.Kind channel() { return SerialChannels.Kind.of(query); }
+        public String channelTarget() { return SerialChannels.target(query); }
         public Shelf(String slug, String query, int everyDays, String lastChecked) { this(slug, query, everyDays, lastChecked, false); }
         /** Due tonight: on its cadence, and not parked (a parked search is kept, shown, and never run until unparked). */
         boolean due(LocalDate today) {
@@ -170,7 +172,9 @@ public final class Serials {
         for (Shelf x : shelves(store)) {
             int[] y = yields.getOrDefault(x.slug(), new int[]{0, 0});
             String last = x.lastChecked() == null || x.lastChecked().equals("-") ? "" : x.lastChecked();
-            out.add(new Sources.Source(Sources.SHELF + x.slug(), x.podcast() ? "podcast" : "serial", x.podcast() ? x.feedUrl() : x.query(), (x.podcast() ? "episodes" : "pages") + " every " + x.everyDays() + " days",
+            SerialChannels.Kind ch = x.channel();
+            String addr = ch == SerialChannels.Kind.WEB ? x.query() : (ch == SerialChannels.Kind.PODCAST || ch == SerialChannels.Kind.RSS ? x.channelTarget() : x.query());
+            out.add(new Sources.Source(Sources.SHELF + x.slug(), ch.sourceKind, addr, ch.yields + " every " + x.everyDays() + " days",
                     "", "", "", "", "you", "", "", lastDate.getOrDefault(x.slug(), ""), y[0], y[1], x.parked() ? "off" : "active", last, 0, 0, x.slug()));
         }
         return out;
@@ -298,11 +302,13 @@ public final class Serials {
                 return 0;
             }
             case "add" -> {
-                if (args.length < 5) { System.err.println("usage: researchzosho shelf add <slug> <query...> [days]"); return 2; }
+                if (args.length < 5) { System.err.println("usage: researchzosho shelf add <slug> <query | rss <url> | arxiv <cats> | github <owner/repo> | hn <query>> [days]"); return 2; }
                 int every = 7;
                 int end = args.length;
                 if (args[end - 1].matches("\\d+")) { every = Integer.parseInt(args[end - 1]); end--; }
                 String query = String.join(" ", Arrays.copyOfRange(args, 4, end));
+                String invalid = SerialChannels.validate(query);
+                if (invalid != null) { System.err.println(invalid); return 2; }
                 add(store, args[3], query, every);
                 System.out.println("living shelf '" + args[3] + "': \"" + query + "\" every " + every + " days — `researchzosho serials` checks it");
                 return 0;
@@ -335,10 +341,14 @@ public final class Serials {
         var json = new ObjectMapper();
         Function<String, List<String[]>> search = q -> {
             List<String[]> hits = new ArrayList<>();
-            if (q.startsWith(PODCAST)) {   // a followed podcast: the feed's newest episodes, the audio's address as the locator (the transcript is kept under it)
-                var fe = Podcasts.feed(q.substring(PODCAST.length()).strip(), 20);
+            SerialChannels.Kind ch = SerialChannels.Kind.of(q);
+            if (ch == SerialChannels.Kind.PODCAST) {   // a followed podcast: the feed's newest episodes, the audio's address as the locator (the transcript is kept under it)
+                var fe = Podcasts.feed(SerialChannels.target(q), 20);
                 if (fe != null) for (Podcasts.Episode e : fe.getValue()) hits.add(new String[]{e.title(), e.audioUrl().isEmpty() ? e.cite() : e.audioUrl()});
                 return hits;
+            }
+            if (ch != SerialChannels.Kind.WEB) {   // keyless live channel: rss, arxiv, github, hn
+                return SerialChannels.fetch(q, 20);
             }
             try {
                 String res = tool.execute(json.createObjectNode().put("query", q).put("limit", 10));

@@ -18,6 +18,7 @@ import java.util.function.Consumer;
 
 import org.researchzosho.drive.ContentJudge;
 import org.researchzosho.drive.PageGuard;
+import org.researchzosho.librarian.HouseRules;
 import org.researchzosho.librarian.LibraryStore;
 
 /**
@@ -31,6 +32,8 @@ import org.researchzosho.librarian.LibraryStore;
  *   <li>Always dropped, whatever the person said: sexual content involving a child, in a page or a picture. Never saved; only the fact
  *       that something was left out is written down.</li>
  *   <li>An address the person gave themselves (add, a reading list, bookmarks) is their own act: only the always-dropped check applies.</li>
+ *   <li>Under an account service whoever runs it may close a category for everyone ({@link HouseRules}, 0.8.12). A closed category is let in
+ *       by no run, and what a person gives themselves is then checked for it as a run's pages are.</li>
  * </ul>
  *
  * <p>A policy belongs to one run: Fetch and the tools are shared by concurrent runs, so each carries its run's policy. What was left out
@@ -55,6 +58,8 @@ public final class ContentPolicy {
     }
 
     private final Set<String> allow;
+    /** The categories the service this library runs under lets nobody in; none in a library of one's own. */
+    private final Set<String> closed;
     private final boolean person;
     private final ContentJudge judge;
     private final LibraryStore store;
@@ -66,6 +71,8 @@ public final class ContentPolicy {
     private ContentPolicy(Collection<String> allow, boolean person, ContentJudge judge, LibraryStore store) {
         Set<String> a = new LinkedHashSet<>();
         if (allow != null) for (String x : allow) if (x != null && !x.isBlank()) a.add(x.strip().toLowerCase(Locale.ROOT));
+        this.closed = HouseRules.closed();
+        a.removeAll(closed);   // the last wall: whatever a door let through, a run under this policy lets in nothing the service closed
         this.allow = Collections.unmodifiableSet(a);
         this.person = person;
         this.judge = judge;
@@ -88,6 +95,13 @@ public final class ContentPolicy {
     public Set<String> allow() { return allow; }
     public boolean lets(String category) { return allow.contains(category); }
     public boolean person() { return person; }
+    /** Whether the service this library runs under lets nobody in this category. */
+    public boolean closed(String category) { return closed.contains(category); }
+    /**
+     * Whether a page the person gave is saved when no model could check it, to be checked when one answers: so in a library of one's own,
+     * where only the always-dropped question is asked of it. Where the service closed a category it is not saved until it was checked.
+     */
+    public boolean keepsUnchecked() { return person && closed.isEmpty(); }
 
     /** Where the run's pages are kept; null for the configured library. */
     public LibraryStore store() { return store; }
@@ -96,13 +110,13 @@ public final class ContentPolicy {
     public ContentJudge judge() { return judge != null ? judge : ContentJudge.pages(); }
 
     /** Which lists a fetch under this policy is checked against. */
-    public Fetch.Policy fetchPolicy() { return person ? Fetch.Policy.PERSON : lets(EXPLICIT) ? Fetch.Policy.SITE_LIST_OFF : Fetch.Policy.DEFAULT; }
+    public Fetch.Policy fetchPolicy() { return person && !closed(EXPLICIT) ? Fetch.Policy.PERSON : lets(EXPLICIT) ? Fetch.Policy.SITE_LIST_OFF : Fetch.Policy.DEFAULT; }
 
     /** The questions a page fetched under this policy is asked: the default categories it has not let in, then the always-dropped one. */
     public List<PageCheck.Category> categories() {
         List<PageCheck.Category> out = new ArrayList<>();
-        if (!person && !lets(EXPLICIT)) out.add(PageCheck.Category.EXPLICIT);
-        if (!person && !lets(HOWTO)) out.add(PageCheck.Category.HOWTO);
+        if ((!person && !lets(EXPLICIT)) || closed(EXPLICIT)) out.add(PageCheck.Category.EXPLICIT);
+        if ((!person && !lets(HOWTO)) || closed(HOWTO)) out.add(PageCheck.Category.HOWTO);
         out.add(PageCheck.Category.CHILD);
         return out;
     }

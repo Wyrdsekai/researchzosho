@@ -41,6 +41,11 @@ public final class Hosted {
     /** What a person of a hosted library is told where the single-person program names the model's address: the model is the service's, and its address is the service's own affair. */
     public static final String NO_MODEL = "The model of the service this library runs under does not answer now. Whoever runs the service has to look into it.";
     public static final String MACHINE = "This library runs under an account service, so this is set up by whoever runs the service, not from here.";
+    /**
+     * What somebody is answered who would connect a source of their own, another MCP server or a database: where they can. A library reads
+     * strangers' pages beside what it holds, and what is connected to a service stands on its owner's machine and under their name.
+     */
+    public static final String SOURCES = "On this service you cannot connect sources of your own: whoever runs it sets up its sources. To use your own, install ResearchZosho on your own computer. It is free: https://researchzosho.org";
     /** What a refused setting is answered with. */
     public static final String SETTING = Config.NOT_WRITABLE;
 
@@ -71,6 +76,8 @@ public final class Hosted {
             if (!temporary.contains(own)) temporary.add(own);
             List<Pattern> upload = new ArrayList<>(), inside = new ArrayList<>(), bare = new ArrayList<>();
             for (String t : temporary) for (String sep : new String[]{"/", "%2F"}) upload.add(Pattern.compile(Pattern.quote(as(t, sep)) + Pattern.quote(sep + Uploads.DIR) + "[A-Za-z0-9._-]*" + Pattern.quote(sep)));
+            // and as an entry keeps it since 0.8.12 (Uploads.kept): the folder made for the upload or the archive, then the file
+            for (String made : List.of(Uploads.DIR, Archives.DIR)) upload.add(Pattern.compile("(?<=" + Pattern.quote(Uploads.FILE) + ")" + Pattern.quote(made) + "[A-Za-z0-9._-]*(?:/|%2F)"));
             for (String f : inFolder ? List.of(root.toString(), folder.toString()) : List.of(root.toString())) for (String sep : new String[]{"/", "%2F"}) {
                 inside.add(Pattern.compile(Pattern.quote(as(f, sep) + sep)));
                 bare.add(Pattern.compile(Pattern.quote(as(f, sep))));
@@ -201,5 +208,8 @@ public final class Hosted {
     public static boolean offered(String tool) { return reach(tool) != Reach.MACHINE; }
 
     /** Refuses a call of the machine's in a hosted library, by its route or tool name. */
-    public static void call(LibraryStore store, String routeOrTool) { if (on(store) && reach(routeOrTool) == Reach.MACHINE) throw ProtocolError.forbidden(Pages.t(MACHINE)); }
+    public static void call(LibraryStore store, String routeOrTool) { if (on(store) && reach(routeOrTool) == Reach.MACHINE) throw ProtocolError.forbidden(SOURCE_CALLS.contains(routeOrTool.replaceFirst("^library_", "")) ? Pages.t(SOURCES) : Pages.t(MACHINE)); }
+
+    /** The machine's calls that would connect a source. */
+    private static final Set<String> SOURCE_CALLS = Set.of("mcp", "db");
 }

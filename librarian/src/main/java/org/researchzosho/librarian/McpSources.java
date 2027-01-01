@@ -17,6 +17,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -139,8 +140,135 @@ public final class McpSources {
         return out;
     }
 
+    /** Names of the overflow MCP discovery/dispatch instruments offered to large frontier models. */
+    public static final String MCP_DISCOVER = "mcp_discover", MCP_CALL = "mcp_call";
+    private static final Pattern MODEL_PARAM_SIZE = Pattern.compile("(?<![a-z\\d.])(\\d{1,3}(?:\\.\\d+)?)b(?![a-z0-9])");
+
+    /**
+     * Whether {@code model} on {@code tier} handles 2-step overflow MCP discovery cleanly: true for
+     * {@link Brain.Tier#LARGE} models whose parameter size is not small local (<= 35B), such as
+     * frontier models (Kimi K3.1 Pro, Claude, GPT-6, Gemini, DeepSeek V4, 70B+, 122B-A10B); false for
+     * small/local quantized models (<= 35B, e.g. 9B, 26B-A4B, 27B, 35B-A3B) where nested JSON-in-JSON
+     * tool dispatch adds failures and latency.
+     */
+    public static boolean supportsOverflowDispatch(String model, Brain.Tier tier) {
+        if (tier != Brain.Tier.LARGE) return false;
+        if (model == null || model.isBlank()) return true;
+        Matcher m = MODEL_PARAM_SIZE.matcher(model.toLowerCase(Locale.ROOT));
+        double maxParams = -1;
+        while (m.find()) {
+            double params = Double.parseDouble(m.group(1));
+            if (params > maxParams) maxParams = params;
+        }
+        return maxParams < 0 || maxParams > 35.0;
+    }
+
+    /**
+     * Like {@link #pick(List, String, Brain.Tier)}, plus read-only overflow discovery ({@link #MCP_DISCOVER}
+     * and {@link #MCP_CALL}) when {@link #supportsOverflowDispatch(String, Brain.Tier)} holds and more allowed
+     * MCP tools exist than fit directly on the table. Keeps direct tools whenever all fit under the cap.
+     */
+    public static List<Instrument> pickWithOverflow(List<Instrument> all, String question, Brain.Tier tier, String model) {
+        List<Instrument> direct = pick(all, question, tier);
+        if (all == null || all.size() <= direct.size() || !supportsOverflowDispatch(model, tier)) return direct;
+        Set<String> directNames = new HashSet<>();
+        for (Instrument i : direct) directNames.add(i.name());
+        List<McpInstrument> overflow = new ArrayList<>();
+        Map<String, McpInstrument> allowedByName = new LinkedHashMap<>();
+        for (Instrument x : all) {
+            if (x instanceof McpInstrument mi) {
+                allowedByName.put(mi.name(), mi);
+                if (!directNames.contains(mi.name())) overflow.add(mi);
+            }
+        }
+        if (overflow.isEmpty()) return direct;
+        List<Instrument> out = new ArrayList<>(direct);
+        out.add(new DiscoverInstrument(overflow));
+        out.add(new CallOverflowInstrument(allowedByName));
+        return out;
+    }
+
+    /** Read-only catalog search over overflow MCP tools not directly listed on the table. */
+    static final class DiscoverInstrument implements Instrument {
+        final List<McpInstrument> overflow;
+        DiscoverInstrument(List<McpInstrument> overflow) { this.overflow = List.copyOf(overflow); }
+        @Override public String name() { return MCP_DISCOVER; }
+        @Override public String words() {
+            return "Search " + overflow.size() + " additional read-only MCP tools not listed directly on the table · "
+                    + "when a connected MCP server may have a specialized tool not shown above · zero external calls; returns names, descriptions, and schemas for mcp_call.";
+        }
+        @Override public ObjectNode schema(ObjectMapper m) {
+            ObjectNode p = m.createObjectNode();
+            p.put("type", "object");
+            ObjectNode props = p.putObject("properties");
+            props.putObject("query").put("type", "string").put("description", "Keywords to match tool names or descriptions; blank lists the top tools.");
+            props.putObject("limit").put("type", "integer").put("description", "Max tools to return (default 8, max 20).");
+            p.putArray("required");
+            return p;
+        }
+        @Override public Result run(ObjectNode args, Researcher.Budget budget, BooleanSupplier stop) {
+            String q = args == null ? "" : args.path("query").asText("").strip();
+            int limit = args == null ? 8 : Math.max(1, Math.min(20, args.path("limit").asInt(8)));
+            Set<String> want = McpSources.words(q);
+            record Scored(McpInstrument i, int score, int at) { }
+            List<Scored> scored = new ArrayList<>();
+            int at = 0;
+            for (McpInstrument mi : overflow) scored.add(new Scored(mi, want.isEmpty() ? 1 : score(mi.tool, want), at++));
+            scored.sort(Comparator.comparingInt((Scored s) -> -s.score()).thenComparingInt(Scored::at));
+            StringBuilder sb = new StringBuilder();
+            int shown = 0;
+            for (Scored s : scored) {
+                if (!want.isEmpty() && s.score() <= 0) continue;
+                if (shown >= limit) break;
+                McpInstrument mi = s.i();
+                String desc = mi.tool.description().isBlank() ? mi.tool.title() : mi.tool.description();
+                sb.append("- ").append(mi.name()).append(": ").append(Untrusted.line(desc, 160))
+                        .append("\n  schema: ").append(mi.schema.toString()).append('\n');
+                shown++;
+            }
+            if (shown == 0) sb.append("No overflow MCP tools matched \"").append(Untrusted.line(q, 80)).append("\". Call mcp_discover with empty query to list all ").append(overflow.size()).append(" tools.");
+            else sb.append("\nCall one with mcp_call {\"tool\": \"<name>\", \"arguments\": {...}}.");
+            return Result.of(MCP_DISCOVER, "mcp://discover", sb.toString().strip());
+        }
+    }
+
+    /** Executes one pre-authorized read-only MCP tool discovered via {@link DiscoverInstrument}. */
+    static final class CallOverflowInstrument implements Instrument {
+        final Map<String, McpInstrument> allowed;
+        CallOverflowInstrument(Map<String, McpInstrument> allowed) { this.allowed = Map.copyOf(allowed); }
+        @Override public String name() { return MCP_CALL; }
+        @Override public boolean fromOutside(ObjectNode args) {
+            if (args == null) return false;
+            McpInstrument target = allowed.get(args.path("tool").asText("").strip());
+            return target != null && target.fromOutside(args);
+        }
+        @Override public String words() {
+            return "Call a read-only MCP tool discovered with mcp_discover · pass `tool` (exact <server>.<tool> name) and `arguments` object · one call to that server, cited by its mcp:// address.";
+        }
+        @Override public ObjectNode schema(ObjectMapper m) {
+            ObjectNode p = m.createObjectNode();
+            p.put("type", "object");
+            ObjectNode props = p.putObject("properties");
+            props.putObject("tool").put("type", "string").put("description", "Exact <server>.<tool> name returned by mcp_discover.");
+            props.putObject("arguments").put("type", "object").put("description", "Arguments object matching the tool's schema.");
+            p.putArray("required").add("tool");
+            return p;
+        }
+        @Override public Result run(ObjectNode args, Researcher.Budget budget, BooleanSupplier stop) {
+            String targetName = args == null ? "" : args.path("tool").asText("").strip();
+            McpInstrument target = allowed.get(targetName);
+            if (target == null) {
+                return Result.of(MCP_CALL, "mcp://call", "ERROR: unknown or disallowed MCP tool \"" + Untrusted.line(targetName, 80) + "\". Call mcp_discover first to see allowed read-only tools.");
+            }
+            JsonNode rawArgs = args.path("arguments");
+            ObjectNode toolArgs = rawArgs.isObject() ? (ObjectNode) rawArgs.deepCopy() : M.createObjectNode();
+            return call(target, toolArgs, stop);
+        }
+    }
+
     /** Whether {@code name} is one of the MCP tools on this table. */
     public static boolean isMcp(List<Instrument> table, String name) {
+        if (MCP_CALL.equals(name)) return true;
         for (Instrument i : table) if (i instanceof McpInstrument && i.name().equals(name)) return true;
         return false;
     }
@@ -205,7 +333,13 @@ public final class McpSources {
         McpServers.Preset p = McpServers.presetOf(s);
         if (p != null && p.reads().contains(t.name())) return "";
         Set<String> only = McpServers.onlyReads(s);
-        if (only != null) return only.contains(t.name()) ? "" : "it is one of the tools of a ResearchZosho library that add to it or change it";
+        if (only != null) {
+            if (only.contains(t.name())) return "";
+            String who = s.serverInfo.split(" ", 2)[0].toLowerCase(Locale.ROOT);
+            return who.equals("researchzosho")
+                    ? "it is one of the tools of a ResearchZosho library that add to it or change it"
+                    : "it is one of the tools of CodeZaiku that edits files, runs agents, or spends beyond read-only analysis";
+        }
         return acting(t);
     }
 

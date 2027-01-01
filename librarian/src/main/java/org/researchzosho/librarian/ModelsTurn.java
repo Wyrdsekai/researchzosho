@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -23,6 +24,8 @@ import java.util.regex.Pattern;
 final class ModelsTurn {
     private ModelsTurn() { }
 
+    private static final ObjectMapper M = new ObjectMapper();
+
     /**
      * The words of the domain, in every language ({@link ChatWords}): a model ("models.model"), the default, a host, a key, the library
      * as the subject, a use, a research ask (which names a model for its run and is the model's: "find out …, with deepseek"), the state of
@@ -30,13 +33,44 @@ final class ModelsTurn {
      */
     static final Pattern JOB = Pattern.compile("\\bJ-\\d{3,5}\\b");
     static final Pattern ADDRESS = Pattern.compile("(?i)https?://[^\\s\"'」]+");
+    /** Action words asking to add, remove, test, look up, install, manage, or switch to a new server/provider rather than inspect current setup. */
+    static final Pattern ACTION = Pattern.compile("(?i)\\b(?:add|create|register|configure|remove|delete|drop|test|probe|download|install|uninstall|stop|prune|upgrade|lookup|look up|browse|available|catalog|catalogue|fit|fits|gpu|vram|huggingface|hf|gguf|bedrock|ollama|lm studio|vllm|switch to|change to|point to|connect to|new model|other model|different model|another model)\\b");
+    /** Direct natural-language request to store a known host's API key (handled locally before any LLM sees the secret). */
+    static final Pattern SET_KEY = Pattern.compile("(?i)^(?:please |can you |could you |would you )?(?:set|save|store|keep|add|update|put)(?: my| the| our)?\\s+(openrouter|anthropic|claude|openai|gemini|google|nebius|huggingface|hf|deepseek|moonshot|kimi)(?:\\s+api)?\\s+key(?:\\s+(?:to|as|=|:))?\\s+[\"']?([^\\s\"']{12,})[\"']?\\s*[.!?]?$");
 
-    /** Whether the words are about the models the library runs on: a model word with the default, a host, a key, an entry or the library as the subject; the default with an entry or a host; an entry with a key, a run or a use. */
-    static boolean about(String words) {
+    /** A direct host-key save parsed from the person's message: [hostWord, rawKey], or null when not one. */
+    static String[] keyAction(String words) {
+        if (words == null) return null;
+        String w = TranslateTurn.withoutAttachment(words).strip();
+        Matcher m = SET_KEY.matcher(w);
+        return m.matches() ? new String[]{m.group(1).toLowerCase(Locale.ROOT), m.group(2)} : null;
+    }
+
+    /** Mask any API key in a direct key-setting message so raw secrets are never written to the conversation log. */
+    static String redact(String words) {
+        String[] ka = keyAction(words);
+        if (ka == null) return words;
+        String end = Settings.end(ka[1]);
+        return words.replace(ka[1], end.isEmpty() ? "***" : end);
+    }
+
+    /** Whether the words are about the models the library runs on. */
+    static boolean about(String words) { return about(words, true); }
+
+    static boolean about(String words, boolean directKey) {
         if (words == null) return false;
         String w = TranslateTurn.withoutAttachment(words).strip();
         if (w.isEmpty() || w.startsWith("/") || ChatWords.has("models.research", w)) return false;   // a command (/model kimi) is the chat's own, taken before any turn
-        if (changeTarget(w.replaceAll("[\\s.!?。！？]+$", "")) != null) return true;   // "make X the default" is this turn's whatever X is: it resolves X or asks
+        if (directKey && keyAction(w) != null) return true;   // setting a host's API key: handled directly so the raw key never goes to any LLM
+        String trimmed = w.replaceAll("[\\s.!?。！？]+$", "");
+        String target = changeTarget(trimmed);
+        if (target != null) {
+            // if the target names a brand-new server address or Bedrock region not in ModelEntries, let the chat model run library_models op=use
+            if (ADDRESS.matcher(target).find() && ModelEntries.onDrive(firstAddress(target)) == null) return false;
+            if (target.toLowerCase(Locale.ROOT).contains("bedrock")) return false;
+            return true;   // "make X the default" is this turn's whatever X is: it resolves X or asks
+        }
+        if (ACTION.matcher(w).find() || ADDRESS.matcher(w).find() || keyAction(w) != null) return false;   // action requests (add/lookup/install/server URL/remove/test) go to the chat model's tools
         if (saysMuchElse(w)) return false;   // work asked for, with a model named for it: the model's turn, which starts the work on that model
         boolean model = ChatWords.has("models.model", w), dflt = ChatWords.has("models.default", w), hosted = ChatWords.has("models.hosted", w), key = ChatWords.has("models.key", w);
         boolean named = !namedEntries(w).isEmpty() || !namedHosts(w).isEmpty();
@@ -45,6 +79,11 @@ final class ModelsTurn {
         if (model && (dflt || hosted || key || named || (ours && using))) return true;
         if (dflt && (named || hosted || model)) return true;
         return named && (key || job || ChatWords.has("models.setup", w) || (ours && using));
+    }
+
+    private static String firstAddress(String s) {
+        Matcher m = ADDRESS.matcher(s);
+        return m.find() ? m.group() : "";
     }
 
     /**
@@ -128,8 +167,14 @@ final class ModelsTurn {
 
     /** The reply, or null when the words are not about the models. */
     static String reply(LibraryStore store, Librarian.Session session, Patrons.Patron patron, String words) throws IOException {
-        if (!about(words)) return null;
+        return reply(store, session, patron, words, true);
+    }
+
+    static String reply(LibraryStore store, Librarian.Session session, Patrons.Patron patron, String words, boolean directKey) throws IOException {
+        if (!about(words, directKey)) return null;
         String w = TranslateTurn.withoutAttachment(words).strip().replaceAll("[\\s.!?。！？]+$", "");
+        String[] ka = directKey ? keyAction(words) : null;
+        if (ka != null) return saveKey(store, patron, ka[0], ka[1]);
         String x = changeTarget(w);
         if (x != null) return change(store, patron, x);
         Chrome c = Chrome.now();
@@ -237,5 +282,21 @@ final class ModelsTurn {
         ModelEntries.useAsDefault(e);
         Pages.DRIVE_UP.forget();   // the pages ask the new server whether it answers, not the old one's kept answer
         return c.t("The default is now {0}: {1}. It was {2}. Runs and chats that name no model use it from now on; a run going now finishes on the model it started with.", e.name(), ModelEntries.where(e, c), before);
+    }
+
+    /** Store a host API key directly without passing the raw secret through any LLM. */
+    static String saveKey(LibraryStore store, Patrons.Patron patron, String host, String value) throws IOException {
+        Chrome c = Chrome.now();
+        if (Hosted.on(store)) return c.t(Hosted.MACHINE);
+        if (PhoneRules.isPhone(patron)) return c.t(PhoneRules.SAID);
+        if (!Patrons.mayWrite(store, patron)) return c.t("Only the person who keeps this library and those who may write to it keep model keys.");
+        ObjectNode a = M.createObjectNode();
+        a.put("op", "key").put("host", host).put("value", value);
+        if (patron != null) a.putObject("patron").put("did", patron.did()).put("name", patron.name()).put("runtime", patron.runtime());
+        try {
+            return new LibraryProtocol(store).models(a).path("note").asText();
+        } catch (ProtocolError e) {
+            return e.getMessage();
+        }
     }
 }

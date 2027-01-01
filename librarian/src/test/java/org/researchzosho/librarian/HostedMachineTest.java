@@ -73,7 +73,8 @@ class HostedMachineTest {
             for (String call : List.of("share", "db", "mcp", "models", "repo")) {
                 HttpResponse<String> r = post(c, base, keeper, "/v1/" + call, "{\"op\":\"list\"}");
                 assertEquals(403, r.statusCode(), call + ": " + r.body());
-                assertTrue(r.body().contains("runs under an account service"), call + ": " + r.body());
+                // who would connect a source of their own (another MCP server, a database) is told where they can; the rest, whose it is to set up
+                assertTrue(r.body().contains(call.equals("mcp") || call.equals("db") ? "install ResearchZosho on your own computer. It is free: https://researchzosho.org" : "runs under an account service"), call + ": " + r.body());
             }
             // a file by its path, whichever argument carries it
             Map<String, String> paths = new HashMap<>();

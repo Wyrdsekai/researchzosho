@@ -68,7 +68,7 @@ public final class PdfLayout {
     /** One page as the adapter found it: its number from 1, its size in points, its glyphs, the pictures drawn on it. */
     public record PageIn(int number, double width, double height, List<Glyph> glyphs, List<Box> pictures) { }
 
-    public static final String TITLE = "title", HEADING = "heading", PARA = "para", CAPTION = "caption", PICTURE = "picture", FIGURE = "figure";
+    public static final String TITLE = "title", HEADING = "heading", PARA = "para", CAPTION = "caption", PICTURE = "picture", FIGURE = "figure", TABLE = "table";
 
     /**
      * A paragraph, heading, caption, picture or a figure's labels, in reading order: its kind, its text ("" for a picture), the page it
@@ -129,9 +129,11 @@ public final class PdfLayout {
      */
     public static final class Prepared {
         final int number; final double width, height; final List<Line> lines; final List<Box> pictures;
+        final List<PdfTables.Row> tableRows;
         final int glyphs, invisible, letters, bad, leaders;
         Prepared(PageIn p, List<Line> lines) {
             number = p.number(); width = p.width(); height = p.height(); this.lines = lines; pictures = List.copyOf(p.pictures());
+            tableRows = PdfTables.buildRows(p.glyphs());
             int g = 0, inv = 0, let = 0, b = 0, lead = 0;
             for (Glyph x : p.glyphs()) {
                 if (blank(x.text())) continue;
@@ -596,9 +598,10 @@ public final class PdfLayout {
     static final class Blk {
         final List<Line> lines = new ArrayList<>(); final List<Box> fb = new ArrayList<>();
         double x0 = Double.MAX_VALUE, y0 = Double.MAX_VALUE, x1 = -Double.MAX_VALUE, y1 = -Double.MAX_VALUE;
-        final Box picture; final String own;   // a picture's box (no lines); the direction its lines are read in
+        final Box picture; final PdfTables.Table table; final String own;   // a picture's box or a Markdown table (no lines); the direction its lines are read in
         boolean placed;   // lines of another axis than the page's, standing in the page's frame by their box
-        Blk(Box picture, String own) { this.picture = picture; this.own = own; }
+        Blk(Box picture, String own) { this(picture, null, own); }
+        Blk(Box picture, PdfTables.Table table, String own) { this.picture = picture; this.table = table; this.own = own; }
         void add(Line l, Box f) { lines.add(l); fb.add(f); x0 = Math.min(x0, f.x0()); y0 = Math.min(y0, f.y0()); x1 = Math.max(x1, f.x1()); y1 = Math.max(y1, f.y1()); }
         void box(Box f) { x0 = Math.min(x0, f.x0()); y0 = Math.min(y0, f.y0()); x1 = Math.max(x1, f.x1()); y1 = Math.max(y1, f.y1()); }
         double size() { return lines.isEmpty() ? 0 : lines.get(0).size; }
@@ -607,13 +610,28 @@ public final class PdfLayout {
     static Page page(Prepared p) {
         List<Line> all = p.lines;
         List<Line> lines = new ArrayList<>();
+        List<Line> furnitureLines = new ArrayList<>();
         int furniture = 0;
-        for (Line l : all) { if (l.furniture) furniture++; else lines.add(l); }
+        for (Line l : all) { if (l.furniture) { furniture++; furnitureLines.add(l); } else lines.add(l); }
         String dir = direction(lines);
         Axis main = mainAxis(dir);
         double w = p.width, h = p.height;
-        // the lines of the page's own axis gathered into blocks in its frame; the lines of another axis into blocks in theirs
+        // Detect aligned numeric tables on horizontal left-to-right pages before column-gutter blocks split cells.
         List<Blk> blocks = new ArrayList<>();
+        if ("ltr".equals(dir) && !p.tableRows.isEmpty()) {
+            List<PdfTables.Row> rows = new ArrayList<>();
+            for (PdfTables.Row r : p.tableRows) if (!isFurnitureRow(r, furnitureLines)) rows.add(r);
+            List<PdfTables.Table> tables = PdfTables.detect(rows);
+            if (!tables.isEmpty()) {
+                lines.removeIf(l -> l.axis == Axis.H && insideAnyTable(l, tables));
+                for (PdfTables.Table t : tables) {
+                    Blk tb = new Blk(null, t, dir);
+                    tb.box(frame(t.box(), dir, w, h));
+                    blocks.add(tb);
+                }
+            }
+        }
+        // the lines of the page's own axis gathered into blocks in its frame; the lines of another axis into blocks in theirs
         Map<Axis, List<Line>> by = new LinkedHashMap<>();
         for (Line l : lines) by.computeIfAbsent(l.axis, k -> new ArrayList<>()).add(l);
         for (var e : by.entrySet()) {
@@ -643,10 +661,30 @@ public final class PdfLayout {
         List<Block> out = new ArrayList<>();
         for (Blk b : ordered) {
             if (b.picture != null) { out.add(new Block(PICTURE, "", p.number, b.picture, true, 0, 0, 0, new Box(b.x0, b.y0, b.x1, b.y1))); continue; }
+            if (b.table != null) { out.add(new Block(TABLE, b.table.markdown(), p.number, b.table.box(), true, 0, b.table.size(), b.table.rows(), new Box(b.x0, b.y0, b.x1, b.y1))); continue; }
             out.addAll(paragraphs(b, p.number, body));
         }
         out = figures(out);
         return new Page(p.number, w, h, dir, out, stats(p, out, lines, furniture, cover, pictureCount));
+    }
+
+    private static boolean isFurnitureRow(PdfTables.Row r, List<Line> furnitureLines) {
+        for (Line f : furnitureLines) {
+            double oy = Math.min(r.y1(), f.y1) - Math.max(r.y0(), f.y0);
+            double ox = Math.min(r.x1(), f.x1) - Math.max(r.x0(), f.x0);
+            if (oy > 0.3 * Math.min(r.height(), f.y1 - f.y0) && ox > 0) return true;
+        }
+        return false;
+    }
+
+    private static boolean insideAnyTable(Line l, List<PdfTables.Table> tables) {
+        double cx = (l.x0 + l.x1) / 2, cy = (l.y0 + l.y1) / 2;
+        double pad = 0.35 * Math.max(1.0, l.size);
+        for (PdfTables.Table t : tables) {
+            Box b = t.box();
+            if (cx >= b.x0() - pad && cx <= b.x1() + pad && cy >= b.y0() - pad && cy <= b.y1() + pad) return true;
+        }
+        return false;
     }
 
     /**
@@ -1023,7 +1061,7 @@ public final class PdfLayout {
                 n++;
             }
             chars += n;
-            if (n <= 5) { fragments++; fragmentChars += n; }
+            if (n <= 5 && !b.kind().equals(TABLE)) { fragments++; fragmentChars += n; }
             // the sentence ends are counted on paragraphs of prose: a heading, a caption or a list's item ends without one by right
             // and only on prose, lines of twenty characters or more on average: a table's cells stacked into a block are not prose
             if (n >= 20 && n >= 20 * Math.max(1, b.lines()) && b.kind().equals(PARA) && !ITEM.matcher(t).matches()) { longUnits++; if (endsSentence(t)) ended++; else if (b.lines() <= 1) oneLine++; }

@@ -641,7 +641,7 @@ public final class Remote {
      * (0.8.5: before, one list of every kind, where a report came below the pages it was written from).
      */
     static int search(String[] args, PrintStream out, PrintStream err, Caller c) throws IOException {
-        List<String> words = new ArrayList<>(); String kind = "", more = "";
+        List<String> words = new ArrayList<>(); String kind = "", more = "", doi = "", venue = "", retraction = "", oaVersion = "";
         for (int i = 2; i < args.length; i++) {
             switch (args[i]) {
                 case "--reports", "--report" -> kind = "report";
@@ -650,19 +650,37 @@ public final class Remote {
                 case "--articles", "--article" -> kind = "article";
                 case "--kind" -> { if (i + 1 < args.length) kind = args[++i]; }
                 case "--more" -> { if (i + 1 < args.length) more = args[++i]; }
+                case "--doi" -> { if (i + 1 < args.length) doi = args[++i]; }
+                case "--venue" -> { if (i + 1 < args.length) venue = args[++i]; }
+                case "--retraction" -> { if (i + 1 < args.length) retraction = args[++i]; }
+                case "--oa-version", "--oa_version" -> { if (i + 1 < args.length) oaVersion = args[++i]; }
                 default -> words.add(args[i]);
             }
         }
         String q = String.join(" ", words).strip();
-        if (q.isEmpty()) { err.println("usage: researchzosho search [--reports | --claims | --pages | --articles] <words…>   (without one: the reports that match first, then the claims and the saved pages)"); return 2; }
+        boolean hasFilter = !doi.isEmpty() || !venue.isEmpty() || !retraction.isEmpty() || !oaVersion.isEmpty();
+        if (q.isEmpty() && !hasFilter) {
+            err.println("usage: researchzosho search [--reports | --claims | --pages | --articles] [--doi <doi>] [--venue <text>] [--retraction retracted|not-retracted|unchecked] [--oa-version submittedVersion|acceptedVersion|publishedVersion] [<words…>]");
+            return 2;
+        }
+        StringBuilder filterFlags = new StringBuilder();
+        if (!doi.isEmpty()) filterFlags.append(" --doi ").append(doi);
+        if (!venue.isEmpty()) filterFlags.append(" --venue \"").append(venue.replace("\"", "")).append("\"");
+        if (!retraction.isEmpty()) filterFlags.append(" --retraction ").append(retraction);
+        if (!oaVersion.isEmpty()) filterFlags.append(" --oa-version ").append(oaVersion);
         if (!kind.isEmpty()) {
-            ObjectNode ask = M.createObjectNode().put("query", q).put("k", 10).put("kind", kind);
+            ObjectNode ask = M.createObjectNode().put("k", 10).put("kind", kind);
+            if (!q.isEmpty()) ask.put("query", q);
             if (!more.isEmpty()) ask.put("cursor", more);
+            if (!doi.isEmpty()) ask.put("doi", doi);
+            if (!venue.isEmpty()) ask.put("venue", venue);
+            if (!retraction.isEmpty()) ask.put("retraction", retraction);
+            if (!oaVersion.isEmpty()) ask.put("oa_version", oaVersion);
             JsonNode r = c.post("search", ask);
             if (!r.path("note").asText("").isEmpty()) out.println(r.path("note").asText());   // went by words this time: search by meaning is starting
             if (!r.path("instead_said").asText("").isEmpty()) out.println(r.path("instead_said").asText());   // a word no entry holds: the one it searched for instead
             if (!r.path("offered_said").asText("").isEmpty()) out.println(r.path("offered_said").asText() + " To search for it: researchzosho search --" + kind + "s " + LibraryProtocol.withOffered(q, r.path("offered")));
-            if (r.path("hits").isEmpty()) { out.println("No " + KIND_WORDS.getOrDefault(kind, kind) + " in the library " + (more.isEmpty() ? "match" : "match beyond these") + " \"" + q + "\"."); printSounds(out, List.of(r)); return 0; }
+            if (r.path("hits").isEmpty()) { out.println("No " + KIND_WORDS.getOrDefault(kind, kind) + " in the library " + (more.isEmpty() ? "match" : "match beyond these") + (q.isEmpty() ? " those filters." : " \"" + q + "\".")); printSounds(out, List.of(r)); return 0; }
             boolean said = false, any = false;
             for (JsonNode h : r.path("hits")) {   // those that hold every word, then those that hold only some, under a line that says so
                 boolean some = "partly".equals(h.path("match").asText(""));
@@ -670,7 +688,7 @@ public final class Remote {
                 if (!some) any = true;
                 out.println(hitLine(h));
             }
-            if (r.hasNonNull("next_cursor")) out.println("more: researchzosho search --" + kind + "s " + q + " --more " + r.path("next_cursor").asText());
+            if (r.hasNonNull("next_cursor")) out.println("more: researchzosho search --" + kind + "s" + filterFlags + (q.isEmpty() ? "" : " " + q) + " --more " + r.path("next_cursor").asText());
             printSounds(out, List.of(r));
             return 0;
         }
@@ -678,7 +696,13 @@ public final class Remote {
         List<JsonNode> partly = new ArrayList<>();   // the reports and claims that hold only some of the words: three of each, after the pages
         List<JsonNode> answers = new ArrayList<>();   // each kind's answer, for the names that sound alike, given once after the hits
         for (String[] g : GROUPS) {
-            JsonNode r = c.post("search", M.createObjectNode().put("query", q).put("k", Integer.parseInt(g[2])).put("kind", g[0]));
+            ObjectNode ask = M.createObjectNode().put("k", Integer.parseInt(g[2])).put("kind", g[0]);
+            if (!q.isEmpty()) ask.put("query", q);
+            if (!doi.isEmpty()) ask.put("doi", doi);
+            if (!venue.isEmpty()) ask.put("venue", venue);
+            if (!retraction.isEmpty()) ask.put("retraction", retraction);
+            if (!oaVersion.isEmpty()) ask.put("oa_version", oaVersion);
+            JsonNode r = c.post("search", ask);
             answers.add(r);
             if (!noted && !r.path("note").asText("").isEmpty()) { out.println(r.path("note").asText()); noted = true; }
             if (!insteadNoted && !r.path("instead_said").asText("").isEmpty()) { out.println(r.path("instead_said").asText()); insteadNoted = true; }
@@ -693,14 +717,14 @@ public final class Remote {
             any = true;
             out.println(g[1] + ":");
             for (JsonNode h : hits) out.println(hitLine(h));
-            if (r.hasNonNull("next_cursor")) out.println("  more: researchzosho search --" + g[0] + "s " + q);
+            if (r.hasNonNull("next_cursor")) out.println("  more: researchzosho search --" + g[0] + "s" + filterFlags + (q.isEmpty() ? "" : " " + q));
         }
         if (!partly.isEmpty()) {
             out.println("These hold only some of the words:");
             for (JsonNode h : partly) out.println(hitLine(h));
             any = true;
         }
-        if (!any) out.println("Nothing in the library matches \"" + q + "\".");
+        if (!any) out.println("Nothing in the library matches" + (q.isEmpty() ? " those filters." : " \"" + q + "\"."));
         printSounds(out, answers);   // names that sound alike, apart from the hits (0.8.5)
         return 0;
     }
@@ -727,9 +751,14 @@ public final class Remote {
 
     static String hitLine(JsonNode h) {
         String kind = h.path("kind").asText(), snippet = h.path("snippet").asText("").replace('\n', ' ');
-        if ("investigation".equals(kind)) return "- [" + shortId(h.path("id").asText()) + "] " + h.path("title").asText() + " (report" + (h.path("day").asText("").isEmpty() ? "" : ", " + h.path("day").asText()) + ", " + h.path("state").asText() + ")"
+        StringBuilder meta = new StringBuilder();
+        if (!h.path("doi").asText("").isEmpty()) meta.append(" doi:").append(h.path("doi").asText());
+        if (!h.path("retraction").asText("").isEmpty()) meta.append(" [").append(h.path("retraction").asText()).append(']');
+        if (!h.path("oa_version").asText("").isEmpty()) meta.append(" [").append(h.path("oa_version").asText()).append(']');
+        if (!h.path("venue").asText("").isEmpty()) meta.append(" (").append(Acquisitions.compress(h.path("venue").asText(), 50)).append(')');
+        if ("investigation".equals(kind)) return "- [" + shortId(h.path("id").asText()) + "] " + h.path("title").asText() + " (report" + (h.path("day").asText("").isEmpty() ? "" : ", " + h.path("day").asText()) + ", " + h.path("state").asText() + ")" + meta
                 + (snippet.isEmpty() ? "" : "\n    " + (h.path("section").asText("").isEmpty() ? "" : h.path("section").asText() + ": ") + snippet);
-        return "- [" + h.path("id").asText() + "] " + h.path("title").asText() + " (" + kind + ", " + h.path("state").asText() + ")" + (snippet.isEmpty() ? "" : ": " + snippet);
+        return "- [" + h.path("id").asText() + "] " + h.path("title").asText() + " (" + kind + ", " + h.path("state").asText() + ")" + meta + (snippet.isEmpty() ? "" : ": " + snippet);
     }
 
     /** A report's or a claim's id as the program prints it to be typed: I-0012 for I-0012-why-the-ferry-closed. */

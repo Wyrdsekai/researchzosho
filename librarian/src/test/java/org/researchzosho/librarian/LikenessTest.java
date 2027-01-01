@@ -18,6 +18,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -379,9 +380,10 @@ class LikenessTest {
         String traced = Files.readString(RunTrace.fileFor(store, "J-named"));
         List<String> lines = traced.lines().filter(x -> x.contains("\"capture\":\"picture\"")).toList();
         assertEquals(3, lines.size(), "one line a judged candidate: " + traced);
-        assertTrue(lines.get(0).contains("\"verdict\":\"yes\"") && lines.get(0).contains("\"beside\":\"none\"") && lines.get(0).contains("\"kept\":\"2026-") , lines.get(0));
-        assertTrue(lines.get(1).contains("\"verdict\":\"unsure\"") && lines.get(1).contains("\"named_by\":\"address\"") && lines.get(1).contains("\"why\":\"named by its address; faces: no → unsure: the page names Valerios Stais; the faces look different to the model") && lines.get(1).contains("\"kept\":\"\"") && lines.get(1).contains("\"beside\":\"2026-"), lines.get(1));
-        assertTrue(lines.get(2).contains("\"verdict\":\"yes\"") && lines.get(2).contains("\"named_by\":\"none\"") && lines.get(2).contains("\"kept\":\"2026-"), lines.get(2));
+        String yearPrefix = LocalDate.now().getYear() + "-";
+        assertTrue(lines.get(0).contains("\"verdict\":\"yes\"") && lines.get(0).contains("\"beside\":\"none\"") && lines.get(0).contains("\"kept\":\"" + yearPrefix), lines.get(0));
+        assertTrue(lines.get(1).contains("\"verdict\":\"unsure\"") && lines.get(1).contains("\"named_by\":\"address\"") && lines.get(1).contains("\"why\":\"named by its address; faces: no → unsure: the page names Valerios Stais; the faces look different to the model") && lines.get(1).contains("\"kept\":\"\"") && lines.get(1).contains("\"beside\":\"" + yearPrefix), lines.get(1));
+        assertTrue(lines.get(2).contains("\"verdict\":\"yes\"") && lines.get(2).contains("\"named_by\":\"none\"") && lines.get(2).contains("\"kept\":\"" + yearPrefix), lines.get(2));
         assertFalse(traced.contains("picture_named"));
         assertTrue(r.answer().contains("(a picture, kept as ") && !r.answer().contains(DOYLE_PAGE), r.answer());
     }

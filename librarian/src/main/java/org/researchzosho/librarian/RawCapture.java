@@ -71,13 +71,27 @@ public final class RawCapture {
      * and no text that holds the exact value of a secret this library keeps. The sentence why not, or null; it is also what {@link #refused}
      * says, and the log names the setting, never the value.
      */
-    static String whyNot(LibraryStore store, String locator, String text, String title) {
+    static String whyNot(LibraryStore store, String locator, String text, String title) { return whyNot(store, locator, text, title, ""); }
+
+    /** Who a document came from, by how its capture is signed: the person's own files and pasted texts, not a page the library fetched (which its fetch checked). */
+    static boolean handedOver(String locator, String by) {
+        if (by == null || (locator != null && locator.matches("(?i)^https?://.*"))) return false;
+        return by.equals("researchzosho-add") || by.equals("person-supplied") || by.startsWith("corpus:") || by.startsWith("conversation:") || by.startsWith("draft:")
+                || by.startsWith("meeting:") || by.startsWith("list:");
+    }
+
+    /**
+     * The same, knowing who the document came from ({@code by}): under an account service that closed a category, a text the person
+     * handed over themselves is checked for it before it is kept, as a page they add by its address is ({@link HouseRules}, 0.8.12).
+     */
+    static String whyNot(LibraryStore store, String locator, String text, String title, String by) {
         REFUSED.remove();
         String no = null;
         if (locator != null && locator.startsWith("file://")) {
             try { no = OwnFolders.refusal(Path.of(locator.substring("file://".length())), store); } catch (RuntimeException notAPath) { }
         }
         if (no == null) { HeldSecrets.Held h = HeldSecrets.in(text, title); if (h != null) no = HeldSecrets.said(h); }
+        if (no == null && handedOver(locator, by)) no = HouseRules.textRefused(title, text);
         if (no == null) return null;
         REFUSED.set(no);
         log.warn("A document was not kept ({}): {}", LogWords.address(oneLine(locator == null ? "" : locator)), no);
@@ -131,7 +145,8 @@ public final class RawCapture {
         try {
             REFUSED.remove();
             if (locator == null || text == null || text.isBlank()) return null;
-            if (whyNot(store, locator, text, title) != null) return null;   // a file of the programs' own folders, or a secret this library keeps
+            if (whyNot(store, locator, text, title, by) != null) return null;   // a file of the programs' own folders, a secret this library keeps, or what its service lets nobody in
+            locator = Uploads.kept(locator);   // a file a browser posted is named by its upload, never by where the machine laid it for a moment
             String hash = hashOf(locator);
             Path p = store.rawDir().resolve(nameFor(locator));
             // immutable tier: same locator captured today already = done. (A different day writes
@@ -189,7 +204,7 @@ public final class RawCapture {
             Path abs = file.toAbsolutePath().normalize();
             String locator = "file://" + abs;
             if (text == null || text.isBlank()) return null;
-            if (whyNot(store, locator, text, title) != null) return null;   // its text is indexed and read again each time: the same rule as a kept one
+            if (whyNot(store, locator, text, title, by) != null) return null;   // its text is indexed and read again each time: the same rule as a kept one
             String hash = HexFormat.of().formatHex(
                     MessageDigest.getInstance("SHA-256").digest(locator.getBytes(StandardCharsets.UTF_8)), 0, 6);
             Path p = store.rawDir().resolve(LocalDate.now() + "-" + hash + ".md");
@@ -374,7 +389,7 @@ public final class RawCapture {
 
     public static Path find(LibraryStore store, String locator) throws IOException {
         if (locator == null || locator.isBlank()) return null;
-        String loc = locator.strip();
+        String loc = Uploads.kept(locator.strip());   // asked by where a posted file lies now, it is found by the address its entry keeps
         if (loc.startsWith("raw/")) loc = loc.substring(4);
         Path direct = LibraryStore.under(store.rawDir(), loc);   // a file NAME only; a URL locator goes to the scan below
         if (direct != null && Files.isRegularFile(direct)) return direct;

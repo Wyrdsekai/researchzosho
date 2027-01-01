@@ -359,6 +359,9 @@ public final class ChildLibraries implements LibraryRunner.Local {
             if (Hosted.ownSetting(s.key())) env.putIfAbsent(s.key() + Config.DEFAULT_SUFFIX, v);   // the library's own to change: offered, not fixed
             else env.put(s.key(), v);
         }
+        // the service's house rules (0.8.12): what its people may let in and which files they may send. Settings of the service's own, which
+        // the loop above leaves with it; these two are the library's to go by, and never its to change
+        for (String rule : List.of(HouseRules.LET_IN, HouseRules.UPLOADS)) { String v = Config.get(rule); if (v != null && !v.isBlank()) env.put(rule, v.strip()); }
         env.put("RESEARCHZOSHO_LIBRARY", library);
         env.put(UseLock.HOSTED, "on");   // a service's library: the service's lease and the store keep everyone out, not a single person's use lock
         env.put(ServiceEncryption.SERVICE_VALUE, Encryption.value());   // what the service allows its keeper (stage 4b): said, never set, in the library

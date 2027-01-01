@@ -13,6 +13,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
@@ -77,6 +79,16 @@ public final class Archives {
      */
     static volatile Consumer<Path> unpackedInto = made -> { };
 
+    /** The folders this server unpacks archives into, while they stand: known by this list, as an upload's folder is ({@link Uploads}). */
+    private static final Set<Path> MADE = ConcurrentHashMap.newKeySet();
+
+    /** The folder this server made for an archive that the file lies in, or null: for the address its entry keeps ({@link Uploads#kept}). */
+    static Path unpackDirOf(Path file) {
+        if (file == null) return null;
+        for (Path p = file.toAbsolutePath().normalize().getParent(); p != null; p = p.getParent()) if (MADE.contains(p)) return p;
+        return null;
+    }
+
     /**
      * Unpack an archive into a folder of the library's own and shelve what came out as the folder's documents, under {@code collection}
      * (the archive's own name when blank). The folder is removed after, whatever happened. The archive itself is never changed.
@@ -85,7 +97,8 @@ public final class Archives {
         String name = archive.getFileName().toString();
         List<String> safe = Uploads.segments(stem(name));
         String stem = safe.isEmpty() ? "archive" : safe.get(safe.size() - 1);
-        Path tmp = Files.createTempDirectory(DIR);
+        Path tmp = Files.createTempDirectory(DIR).toAbsolutePath().normalize();
+        MADE.add(tmp);
         unpackedInto.accept(tmp);
         try {
             Path root = Files.createDirectories(tmp.resolve(stem));
@@ -93,7 +106,7 @@ public final class Archives {
             String coll = collection == null || collection.isBlank() ? Corpus.nameFor(root) : collection.strip();
             if (!u.stopped().isEmpty()) return new Added(name, coll, u, null);
             return new Added(name, coll, u, Corpus.addFolder(store, root, coll, true, false));
-        } finally { Uploads.remove(tmp); }
+        } finally { Uploads.remove(tmp); MADE.remove(tmp); }
     }
 
     /** Unpack an archive, told by its name, into {@code root}; what is written is what {@link Unpacked} says, and no more. */

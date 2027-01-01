@@ -144,7 +144,9 @@ final class GoAhead {
         String op = op(args);
         return switch (name) {
             case "library_settings" -> EncryptionChat.isEncryption(args) ? Kind.NEVER : Kind.NAMED;   // encryption: only the person's own yes, its second step their own question (stage 4b)
-            case "library_share", "library_models", "library_sources", "library_serials" -> Kind.NAMED;
+            case "library_models" -> Set.of("install", "stop", "uninstall", "prune").contains(op) ? Kind.NEVER : Kind.NAMED;
+            case "library_survey", "library_repo" -> (op.equals("analyze") || op.equals("spec")) && CodeZaiku.needsLlm(op, args) ? Kind.NEVER : Kind.WORK;
+            case "library_share", "library_sources", "library_serials" -> Kind.NAMED;
             case "library_owned" -> op.equals("forget") || op.equals("recalls") && !text(args, "hit").isEmpty() ? Kind.NAMED : Kind.WORK;   // an import is a file of this machine, named by its path below; a recall put away is named by its id
             case "library_seeks" -> op.equals("drop") ? Kind.NAMED : Kind.WORK;
             case "library_frontier" -> op.equals("drop") ? Kind.NAMED : Kind.WORK;
@@ -176,6 +178,8 @@ final class GoAhead {
             };
             case "library_models" -> switch (op) {
                 case "add" -> (holds(words, text(args, "name")) || holds(words, text(args, "model")))
+                        && (!text(args, "drive").matches("(?i)^https?://.*") || holds(words, text(args, "drive")));
+                case "use" -> (holds(words, text(args, "name")) || holds(words, text(args, "model")) || holds(words, text(args, "drive")))
                         && (!text(args, "drive").matches("(?i)^https?://.*") || holds(words, text(args, "drive")));
                 case "remove", "test" -> holds(words, text(args, "name"));
                 case "key" -> holds(words, text(args, "value")) && holds(words, text(args, "host"));
@@ -418,7 +422,8 @@ final class GoAhead {
                     Settings.Setting s = Settings.named(text(args, "name")); yield new Before(s == null ? null : Config.get(s.key()), null, null, null);
                 }
                 case "library_serials" -> { for (Serials.Shelf s : Serials.shelves(store)) if (s.slug().equalsIgnoreCase(text(args, "name"))) yield new Before(null, s, null, null); yield new Before(null, null, null, null); }
-                case "library_models" -> new Before(null, null, text(args, "name").isEmpty() ? null : ModelEntries.all().get(text(args, "name").toLowerCase(Locale.ROOT)), null);
+                case "library_models" -> new Before(null, null, op(args).equals("use") ? ModelEntries.defaultEntry()
+                        : text(args, "name").isEmpty() ? null : ModelEntries.all().get(text(args, "name").toLowerCase(Locale.ROOT)), null);
                 case "library_share" -> new Before(null, null, null, Share.kind());
                 default -> new Before(null, null, null, null);
             };
@@ -464,6 +469,7 @@ final class GoAhead {
                 ModelEntries.Entry was = before == null ? null : before.entry();
                 yield switch (op) {
                     case "add" -> was == null ? "researchzosho models remove " + n : "researchzosho models set " + n + (was.drive() == null ? "" : " --address " + was.drive()) + (was.model() == null ? "" : " --model " + was.model());
+                    case "use" -> was == null ? null : "researchzosho model use " + was.drive() + " " + was.model();
                     case "remove" -> was == null ? null : "researchzosho models add " + n + " " + was.drive() + " " + was.model();
                     case "key" -> "\u0001researchzosho models key " + text(args, "host");
                     default -> null;

@@ -260,7 +260,7 @@ public final class Corpus {
         String by = collection == null || collection.isBlank() ? "researchzosho-add" : "corpus:" + collection;
         // the document's pictures (0.7.0): kept with entries of their own, and the text's picture lines pointed at the library's copies; a
         // linked file's text is read from the file each time, so its pictures are kept and not placed in it
-        DocPictures.Outcome pictures = DocPictures.withPictures(store, bytes, f.getFileName().toString(), "file://" + f, title, doc.text(), collection);
+        DocPictures.Outcome pictures = DocPictures.withPictures(store, bytes, f.getFileName().toString(), Uploads.kept("file://" + f), title, doc.text(), collection);
         LAST_PICTURES.set(pictures.said());
         LAST_READING.set(doc.reading() == null ? "" : PdfReading.said(doc.reading().preflight(), Chrome.now()));
         return link ? RawCapture.link(store, f, doc.text(), title, by, collection, RawCapture.eyeHead(doc))

@@ -202,16 +202,17 @@ class LibrarianReviewTest {
         store.init();
         index = new LibrarianIndex(store);
         // canon: a triple-bearing finding whose TEXT shares nothing with the new claim (BM25 would not find it)
+        String today = LocalDate.now().toString();
         Finding existing = new Finding("F-0001-keigo-equivalent", "Honorific register in English",
                 List.of(), Finding.State.accepted, Finding.ClaimType.extraction, Finding.Confidence.high, "person",
-                Instant.now().toString(), "2026-09-01", Finding.Volatility.slow, "",
+                Instant.now().toString(), today, Finding.Volatility.slow, "",
                 List.of(new Finding.Source("https://example.org/a", "n/a", "s")), List.of(), null,
                 "Politeness marking is dissolved into register.\n").withTriple(new Finding.Triple("keigo", "has direct English equivalent", "none"));
         store.write(existing);
         index.upsert(existing);
         // a decoy the words DO match, with no triple
         Finding decoy = new Finding("F-0002-subtitle-timing", "Subtitle timing", List.of(), Finding.State.accepted,
-                Finding.ClaimType.extraction, Finding.Confidence.high, "person", Instant.now().toString(), "2026-09-01",
+                Finding.ClaimType.extraction, Finding.Confidence.high, "person", Instant.now().toString(), today,
                 Finding.Volatility.slow, "", List.of(new Finding.Source("https://example.org/b", "n/a", "s")), List.of(), null,
                 "A subtitle line carries at most two rows; the yes-equivalent rule.\n");
         store.write(decoy);

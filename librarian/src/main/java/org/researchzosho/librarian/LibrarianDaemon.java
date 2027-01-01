@@ -139,7 +139,7 @@ public final class LibrarianDaemon {
     private String runJob(ObjectNode job, String drive) {
         String id = job.path("job_id").asText("");
         String kind = job.path("kind").asText();
-        if ("crews".equals(kind)) return dispatch(job, drive);   // the night's tasks wait for no model: their model steps skip themselves, and the backup goes on
+        if ("crews".equals(kind) || ModelInstall.JOB_KIND.equals(kind) || CodeZaiku.JOB_KIND.equals(kind)) return dispatch(job, drive);   // none waits for a model server to be up first
         // the job's calls wait for its model when its server is away, and a kind that keeps its work leaves its worker after a while (0.8.5)
         ModelWait.Job waits = jobs.waitFor(job);
         if (!"research".equals(kind)) return ModelWait.within(waits, () -> dispatch(job, drive));
@@ -308,6 +308,16 @@ public final class LibrarianDaemon {
                     mcp.put("merged", M.getNodeFactory().textNode(result));
                     return result;
                 } catch (IOException e) { throw new IllegalStateException("The library could not be written: " + e.getMessage(), e); }
+            }
+            case ModelInstall.JOB_KIND -> {
+                String jid = job.path("job_id").asText("");
+                try { return ModelInstall.runJob(store, job, p -> { try { jobs.progress(jid, M.createObjectNode().put("phase", p).put("at", Instant.now().toString())); } catch (IOException ignored) { } }, () -> !jid.isEmpty() && jobs.stopRequested(jid)); }
+                catch (IOException e) { throw new UncheckedIOException(e); }
+            }
+            case CodeZaiku.JOB_KIND -> {
+                String jid = job.path("job_id").asText("");
+                try { return CodeZaiku.runJob(store, job, p -> { try { jobs.progress(jid, M.createObjectNode().put("phase", p).put("at", Instant.now().toString())); } catch (IOException ignored) { } }, () -> !jid.isEmpty() && jobs.stopRequested(jid)); }
+                catch (IOException e) { throw new UncheckedIOException(e); }
             }
             case "crews" -> {
                 String crewId = job.path("job_id").asText("");
@@ -705,21 +715,39 @@ public final class LibrarianDaemon {
 
     private Researcher researcher(String drive) { return researcher(drive, null); }
 
-    /** The seat the Librarian talks from: the judge drive when one is set, else the workers' drive. */
-    Researcher.Drive chatDrive() { return Researcher.watchedChat(driveNow(), model()); }   // watched: when the model declines, the chat says so
+    /** The seat the Librarian talks from: the judge drive when one is set, else the workers' drive (with opt-in default fallbacks when configured). */
+    Researcher.Drive chatDrive() {
+        ModelEntries.Entry def = ModelEntries.defaultEntry();
+        if (!def.fallbacks().isEmpty() && def.drive().equals(driveNow()) && def.model().equals(model())) {
+            return Researcher.watchedChatEntry(def, store, sw -> Crews.log(store, "chat", sw.summary(), 0));
+        }
+        return Researcher.watchedChat(driveNow(), model());
+    }
 
     /** The seat for one chat session: the named model the session chose with /model, else the library's. */
     Researcher.Drive chatDrive(Librarian.Session session) {
         String named = session == null ? "" : session.model();
         ModelEntries.Entry e = named.isEmpty() ? null : named.equalsIgnoreCase(Auto.NAME) ? Auto.choose(store, Auto.Job.chat()).entry() : ModelEntries.get(named);
-        return e == null ? chatDrive() : Researcher.watchedChat(e.drive(), e.model());
+        return e == null ? chatDrive() : Researcher.watchedChatEntry(e, store, sw -> Crews.log(store, "chat", sw.summary(), 0));
     }
 
     /** The runner for a job, its drives seen through the job's trace when there is one. */
     private Researcher researcher(String drive, RunTrace trace) {
         if (researcherFactory != null) { Researcher r = researcherFactory.apply(drive).onDrive(drive); if (trace != null) r.trace(trace); return r; }
-        // both seats watched for a model that declines: it is said, never worked around (see Declines)
-        Researcher.Drive workers = Researcher.watched(drive, model(), "workers", trace), judge = Researcher.watchedJudge(drive, model(), trace);
+        ModelEntries.Entry entry = JOB_ENTRY.get();
+        if (entry == null) {
+            ModelEntries.Entry def = ModelEntries.defaultEntry();
+            if (def.drive().equals(drive) && def.model().equals(model())) entry = def;
+        }
+        // both seats watched for a model that declines: it is said, never worked around (see Declines); opt-in fallbacks wrap availability outages
+        Consumer<FallbackDrive.Switch> onSwitch = sw -> Crews.log(store, "research", sw.summary(), 0);
+        Researcher.Drive workers = entry != null && !entry.fallbacks().isEmpty()
+                ? Researcher.watchedEntry(entry, store, "workers", trace, onSwitch)
+                : Researcher.watched(drive, model(), "workers", trace);
+        Researcher.Drive judge = Researcher.watchedJudge(drive, model(), trace);
+        if (entry != null && !entry.fallbacks().isEmpty() && Config.get("RESEARCHZOSHO_JUDGE_DRIVE", "").isBlank()) {
+            judge = Researcher.watchedEntry(entry, store, "judge", trace, onSwitch);
+        }
         if (trace != null) { workers = trace.wrap(workers, "workers"); judge = trace.wrap(judge, "judge"); }
         Researcher r = new Researcher(workers, judge, Researcher.webTools(), line -> Crews.log(store, "research", line, 0), store).onDrive(drive);
         r.contentJudge(ContentJudge.pages(drive, model()));   // the run's own model checks the pages it fetches, or the page check's own server when one is set
@@ -1048,9 +1076,10 @@ public final class LibrarianDaemon {
             if (h != null) { h.open.incrementAndGet(); h.used(); }
             Vouching.CURRENT.set(x.getRequestHeaders().getFirst(Statement.HEADER));
             if (free != null) Vouching.FREE.set(free);
+            if (Boolean.TRUE.equals(x.getAttribute(RUNS_SEEN))) Vouching.RUNS.set(Boolean.TRUE);
             ServiceUses.RequestUse asked = new ServiceUses.RequestUse(store);   // a call that costs outside any run is this request's use (stage 3)
             ServiceUses.REQUEST.set(asked);
-            try { served(x, path, method); } finally { ServiceUses.REQUEST.remove(); asked.end(); Vouching.CURRENT.remove(); Vouching.FREE.remove(); if (h != null) { h.open.decrementAndGet(); h.used(); } }
+            try { served(x, path, method); } finally { ServiceUses.REQUEST.remove(); asked.end(); Vouching.CURRENT.remove(); Vouching.FREE.remove(); Vouching.RUNS.remove(); if (h != null) { h.open.decrementAndGet(); h.used(); } }
             return;
         }
         served(x, path, method);
@@ -1060,6 +1089,8 @@ public final class LibrarianDaemon {
     private Vouching vouching;
     /** Request attribute: who the request's statement says it is. */
     static final String VOUCHED = "rz.vouched";
+    /** Request attribute: the service said this request may run it from the chat (0.8.12). */
+    static final String RUNS_SEEN = "rz.runs";
     /** Request attribute: what a caller with no account may use, when its statement is one (0.8.7). */
     static final String FREE_SEEN = "rz.free";
 
@@ -1152,6 +1183,7 @@ public final class LibrarianDaemon {
             Statement.Claims c = vouching.claims(x, store);
             x.setAttribute(VOUCHED, vouching.patron(store, c));
             if (c.free()) x.setAttribute(FREE_SEEN, new Vouching.Free(c.tools(), c.signin(), c.addr(), c.all()));   // the address the service vouched for: whose calls a cancel may name
+            if (c.adm()) x.setAttribute(RUNS_SEEN, Boolean.TRUE);   // the service's word that this post may run it from the chat (0.8.12)
             sameStart(c);
             if (!c.free() && OWN_SIGN_IN.contains(path)) { reply(x, 404, error("not_found", "Signing in and accounts are at the account service this library runs under (" + vouching.service + ").")); return false; }
             return true;
@@ -1179,7 +1211,7 @@ public final class LibrarianDaemon {
                 if (!OwnPage.allowed(x)) { OwnPage.refuse(x); return; }
                 // the library in a browser: HTML in, form fields (not JSON) in, the reader proved by the cookie; a file posted with a form is written to a folder of its own
                 Map<String, String> form;
-                String refused = null;
+                String refused = null, notTakenHere = null;
                 if (multipart) {
                     // the Translate form takes a comic's volume, several hundred megabytes (one setting says how much); every other page what it took before
                     boolean translate = path.equals("/translate");
@@ -1188,6 +1220,15 @@ public final class LibrarianDaemon {
                     try {
                         if (Uploads.declared(x.getRequestHeaders().getFirst("Content-Length")) > limit) { Uploads.drain(x.getRequestBody()); throw ProtocolError.invalidArgs(over); }   // said by the post itself: refused before a byte is kept
                         form = Uploads.posted(x.getRequestBody(), contentType, limit, over);
+                        // under an account service that takes no files, or files of plain text alone: what came is dropped, and the person told where they can
+                        String notTaken = HouseRules.refused(form);
+                        if (notTaken != null) {
+                            Uploads.drop(form);
+                            // the Translate page says it above its form, and the chat's own script shows the sentence of the answer; any other page
+                            // is a plain form the browser posted, and is answered with a page that says it
+                            if (translate || path.equals("/chat")) throw ProtocolError.forbidden(notTaken);
+                            form = new LinkedHashMap<>(); notTakenHere = notTaken;
+                        }
                     } catch (ProtocolError e) {
                         if (!translate) throw e;   // every other page answers as it did
                         form = new LinkedHashMap<>(); refused = e.getMessage();   // the Translate page says it above its form, as it says its other refusals
@@ -1209,6 +1250,7 @@ public final class LibrarianDaemon {
                 if (who.anonymous()) who = Boolean.TRUE.equals(x.getAttribute(DOOR)) ? Patrons.Patron.DOOR_WEB : Patrons.Patron.WEB;   // someone in the browser who has not signed in; Patrons.check decides what that may do
                 // a visitor who asked to be let in: once the owner has let them in, their next load signs them in and loads again as them
                 if (who.web()) { String ask = Pages.cookie(x, Pages.ASK); if (ask != null && !ask.isBlank() && Pages.collectAsk(x, store, ask)) { Pages.redirectTo(x, x.getRequestURI().toString()); return; } }
+                if (notTakenHere != null) { Pages.notTaken(x, store, who, path, notTakenHere); return; }
                 Pages.handle(x, this, store, who, query(x), form);
                 if (!reads) jobs.pickUp();   // a run a page's form filed through a ledger of its own (a translation, a picture collection, a run) starts now, not at the workers' next look
                 return;

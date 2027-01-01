@@ -44,6 +44,16 @@ public final class Vouching {
         boolean opens(String method, String path) { return FreeCalls.opens(tools, method, path); }
     }
 
+    /**
+     * Whether the request this thread serves is one the service said may run it from the chat (0.8.12, {@link Statement.Claims#runsService}):
+     * set at the door from the checked statement alone, for the request's own thread, never inherited by a thread the request starts, and
+     * taken off where {@link #CURRENT} is. A research run or any other job never has it.
+     */
+    static final ThreadLocal<Boolean> RUNS = new ThreadLocal<>();
+
+    /** Whether the request this thread serves may run the service from the chat, as its statement said. */
+    static boolean runsService() { return Boolean.TRUE.equals(RUNS.get()); }
+
     /** The request this thread serves, when it is a caller with no account's; null otherwise. */
     static final ThreadLocal<Free> FREE = new ThreadLocal<>();
 

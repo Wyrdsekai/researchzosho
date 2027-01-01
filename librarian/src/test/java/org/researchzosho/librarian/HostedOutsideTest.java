@@ -94,12 +94,16 @@ class HostedOutsideTest {
         try {
             // the rule itself
             assertEquals("file://harbour-notes.txt", Hosted.shown("file://" + posted));
+            assertEquals("file://harbour-notes.txt", Hosted.shown(Uploads.kept("file://" + posted)), "and as its entry keeps it since 0.8.12: the upload's own folder and the file");
             assertEquals("exports/report.pdf", Hosted.shown(folder + "/library/exports/report.pdf"));
             assertEquals("its log is serve.log", Hosted.shown("its log is " + folder + "/serve.log"));
             assertEquals("q=" + "file%3A%2F%2Fharbour-notes.txt", Hosted.shown("q=" + URLEncoder.encode("file://" + posted, StandardCharsets.UTF_8)), "as an address carries it, too");
             // a file a browser posted, added: every answer about it, without the machine's path
             HttpResponse<String> added = post(c, base, writer, "/v1/add", "{\"path\":\"" + posted + "\"}");
             assertEquals(200, added.statusCode(), added.body());
+            // what the library keeps of it on the disk names no folder of the service either: that is what a person takes home
+            String keptRaw = Files.readString(store.rawDir().resolve(M.readTree(added.body()).path("raw").asText()), StandardCharsets.UTF_8);
+            for (String path : new String[]{folder.toString(), tmp.toString(), temporary}) assertFalse(keptRaw.contains(path), "the entry on the disk names " + path + ": " + keptRaw.substring(0, Math.min(300, keptRaw.length())));
             HttpResponse<String> found = post(c, base, writer, "/v1/search", "{\"query\":\"harbour 1870\"}");
             assertTrue(found.body().contains("file://harbour-notes.txt"), found.body());
             HttpResponse<String> page = c.send(HttpRequest.newBuilder(URI.create(base + "/search?q=harbour")).header(Statement.HEADER, writer).GET().build(), HttpResponse.BodyHandlers.ofString());

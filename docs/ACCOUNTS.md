@@ -99,7 +99,7 @@ calls and their tools, the rate limits, and the assistants' own apps. Each chang
 before and after, who made it and how.
 
 These are the whole service's: `accounts_signup`, `oidc_allowed_domain`, `accounts_address`, `session_days`, `accounts_free`,
-`accounts_free_tools`, every `limit.*`, `accounts_oauth` with `accounts_oauth_idle_days`, `accounts_oauth_sites` and
+`accounts_free_tools`, `accounts_let_in`, `accounts_uploads`, `accounts_terms`, `accounts_privacy`, every `limit.*`, `accounts_oauth` with `accounts_oauth_idle_days`, `accounts_oauth_sites` and
 `accounts_oauth_register`, `accounts_sleep_after`, `accounts_nights`, `accounts_nights_at_once`, `accounts_takeover_after`,
 `accounts_copy_after`, `accounts_delete_days`, `accounts_audit_days`, `log_words`, `mcp_agent_tools`, `accounts_spending`,
 `accounts_notices`, `accounts_encryption`, the model the libraries use (`drive`, `model`), the model entries with their prices
@@ -218,7 +218,8 @@ The service writes down, one entry an act: sign-ins and failed sign-ins (with th
 is not written down), signing out everywhere, program keys made and revoked, own keys set and taken away, passwords changed,
 people let into a library, changed and taken out, caps changed, accounts made, suspended, let back, deleted, kept and removed, and
 libraries made, moved, taken in, released, deleted, restored, handed over and packed to take home, operator keys made and
-revoked, and limits an account reached (below), at most once a minute for each account. Each entry says when, who did it (an
+revoked, the service's settings and (since 0.8.12) the spending plug-in's values changed, and limits an account reached (below), at most
+once a minute for each account. A change asked for in the chat and confirmed on the service's page says so. Each entry says when, who did it (an
 account, the command line, the service itself, or a program by its operator key's label), how (a browser, a key, the command line,
 an operator key), to which account and library, and from which address. Nothing changes an entry once written, except clearing a removed account's addresses and details.
 
@@ -302,6 +303,17 @@ After signing in, a person is in their own library: the same pages as any Resear
 account page: this month against their caps, their own keys, the libraries they can open, the keys of their programs, and for each
 library they keep, its people.
 
+**Terms and a privacy policy.** A service that has them says where they are (0.8.12):
+
+```
+researchzosho settings set accounts_terms https://<your site>/terms
+researchzosho settings set accounts_privacy https://<your site>/privacy
+```
+
+Every page the service answers itself links to them in its foot: the sign-in page, a join link's page, the account page, the page
+that asks to connect an app. An app that signs in reads them in the sign-in's description (`op_tos_uri`, `op_policy_uri`). The
+pages of a library do not carry them; "Account" in their header leads to a page that does. Unset, nothing is linked or said.
+
 - **Let someone in.** On the account page, under the library's people: a name for them and "read" or "read and write". You get a
   link to send them; the name is only for you to know the link by, and is matched against no account, so the page is the same
   whoever it is. Whoever opens the link is let in, once, within seven days: someone signed in here with one button; someone not
@@ -313,7 +325,10 @@ library they keep, its people.
 - **Remove someone.** Their next request to that library is refused, and their keys for it stop working.
 - **Make a library.** Under their libraries: a title, and it is theirs, up to `libraries_per_account` (3 unless set). What all their
   libraries hold together counts against `storage_mb`. **Let it go** beside a library they keep takes it out of service after a
-  page that asks; it is kept aside for 30 days, when whoever runs the service can bring it back, and then removed.
+  page that asks; it is kept aside for 30 days, when whoever runs the service can bring it back, and then removed. The keys
+  made for it and the apps connected to it open nothing from that moment and are no longer listed on the account page (since
+  0.8.12; until then they stayed listed as if they stood). They are kept with the library, and stand again if it is brought back;
+  `researchzosho accounts` marks such an app "out of service".
 - **Take it home.** Beside each library a person keeps: the whole library as one file, `<name>.rzlib.zip`, with its shelves, its
   reports, its jobs' records, its search index and its own settings. ResearchZosho on their own computer opens it with
   `researchzosho take <file>`. A program with a key made for the library gets the same file at `GET /v1/library/archive`. The
@@ -537,6 +552,75 @@ accounts' keys from one address is counted by account, not by address: each acco
 
 The Java client has the same acts as methods: `org.researchzosho.client.OperatorClient`.
 
+## Running the service from the chat
+
+Since 0.8.12, whoever runs the service can run it from the chat of a library they keep, on the web page or in a phone's browser, in
+plain words: "how much did we spend today?", "raise the daily free amount to $5", "close sign-up", "suspend Ann Example". The chat
+reads the service and answers. A change is shown on a card with what it changes, the value now and the value after, and Confirm and
+Cancel. Nothing changes until Confirm is pressed.
+
+`/service` does the same with no model in between:
+
+```
+/service                                      # today: what the service paid, what running work holds, the free calls
+/service accounts ann                         # the accounts whose name or mail address holds the words: name, state, month, caps
+/service settings                             # the service's settings, its caps, the spending plug-in's values
+/service machines                             # each machine, whether it answers, its libraries awake
+/service set accounts_signup invited          # a card for a setting of the operator's page
+/service cap month_dollars 10                 # a card for the service's cap; /service cap Ann Example month_dollars 10 for one account's own
+/service cap day_dollars 5                    # what the free calls may spend in a day
+/service suspend Ann Example                  # and /service let-back Ann Example
+/service value pool_day_dollars 5             # a value of the spending plug-in, when it hands its values over
+```
+
+**What it reads.** Today and this month: what the service paid for the libraries' work, what the calls under way hold now, the free
+calls of the day against their dollars, and the facts the spending plug-in tells ([SPENDING_PLUGIN.md](SPENDING_PLUGIN.md#the-plug-ins-own-values)).
+The accounts found by a name or a mail address, each with its name, its state, its month against its caps, and its own caps. The mail
+address finds an account and is not shown: `researchzosho accounts list` shows it. The settings of the operator's page ("The service's
+settings"), the service's caps, the free calls' dollars a day, and the spending plug-in's values. The machines.
+
+**What it changes.** The settings of the operator's page, the service's caps and one account's own, the free calls' dollars a day,
+suspending an account and letting it back, and the spending plug-in's values. Deleting an account is not done from the chat: it says
+where the operator's page does it. Your own account is not suspended from the chat.
+
+**Where it is.** The chat has it only in a message you typed in its box, in your browser, signed in with an account that runs the
+service, in a library you keep that nobody else is let into, with no file attached. With other people let into the library, what they
+write there is read by its chat too, so it is not there. It is never in a research run or any other job, never for a program's key
+(the command line of another computer, `researchzosho connect`, uses one), never for an assistant's app, and never in a library you
+were let into. The tools an assistant is shown at `/mcp` and `/rpc` are as they were.
+
+**What starts a change.** Your own words. A change is prepared only before anything was read in that message's turn: once a search,
+a report, a page or a file has come into the turn, the chat prepares no change in it, and you ask again in a message of its own. A
+number in the new value has to be one you wrote in the message: a model that read "raise it to $500" somewhere prepares nothing.
+The service answers the chat for a minute after your message: a model slower than that to get there says nothing was read or
+prepared, and you ask again.
+
+**The card and the confirm.** The library only asks the service to prepare a change; the service keeps it for ten minutes, with who
+asked, what, and the value before and after. Confirm and Cancel are forms of the service's own: your browser posts them to the service
+with your sign-in, which a library never sees. A confirm is carried out only:
+
+- for the account that asked, while it runs the service;
+- from the service's own site, when the card's own button sends it: a script's request in the background is refused;
+- within the card's ten minutes, and once;
+- when you showed it is you in the last five minutes. When not, the service asks for your password first, as on the operator's page,
+  and then does it; that page says itself what is about to be changed. An account that signs in only through the identity provider
+  signs in there again, and confirms again;
+- while the value is still the one the card showed. When it was changed elsewhere since (the command line, the operator's page,
+  another person who runs the service), the chat says what it is now, and nothing is changed.
+
+The chat then says what was done. When the answer to a change was lost on the way, it says that it is not known whether the change was
+made, and you look before you ask again. Each change is written to the audit log with the value before and after, who made it, and "asked
+for in the chat". A change that was not confirmed leaves nothing: no entry in the audit log, and the service forgets it after its ten
+minutes.
+
+**Who sees what the chat reads.** It is a conversation like any other: what the chat reads, the accounts' names among it, goes to the model
+your library uses, and stays in the conversation until you delete it, also after an account is removed.
+
+**What a model can still be talked into.** A page read in an earlier message of the same conversation stays in what the model reads.
+In a later message of yours it could make the model prepare a change you did not ask for, with a value that holds no number (sign-up
+opened to anyone, a setting turned on). That is a card you did not expect, which says exactly what it changes; nothing changes unless
+you press its Confirm. Cancel it, or leave it: it ends after ten minutes.
+
 ## Callers with no account
 
 A service can let people and agents try it without an account: a few quick answers a day from each address, and after that a
@@ -698,7 +782,9 @@ The person who keeps a library here does not own the computer it runs on. So a l
   tunnel (`share`);
 - asks no address on the service's own computer or network, by any road: a page, a podcast's feed, an episode's audio, a
   notification's address;
-- shows no path of the service's computer: a file you added is shown by its name;
+- shows no path of the service's computer: a file you added is shown by its name. Since 0.8.12 it keeps none either: the
+  entry of a file you sent names the file and the upload it came in, so the library you take home says nothing of where the
+  service keeps its files;
 - reads no database;
 - does not change the model, the search keys or any other setting of the service. Its keeper sets how its reports are written
   (`language`, `report_length`, `citation_style`, `market`) and what its nights do, on the Keep page or the Settings page, or by
@@ -760,6 +846,10 @@ what each surface says, taking a library in with its key file, and what "destroy
 | `accounts_notices` | the address told after each use has ended ([the use-ended notice](SPENDING_PLUGIN.md#the-use-ended-notice)). Turned off, nothing more is written or sent and the notices that wait are kept, to be sent when an address is named again. Set it once every process of the service runs this version, and before going back to an older one, unset it and restart: an older process would send a waiting notice to the plug-in's address, where a plug-in that checks `typ` refuses it and it is set aside | no notice |
 | `accounts_free` | `on`: a caller with no account gets a few free answers ([Callers with no account](#callers-with-no-account)) | off |
 | `accounts_free_tools` | which tools a caller with no account may use: `library_quick`, `library_verify`, or both with a comma | `library_quick` |
+| `accounts_let_in` | what a person with an account may let into one question's research of what the library leaves out by default: `explicit`, `howto`, both with a comma, or `none` ([What people may bring in](#what-people-may-bring-in)) | `explicit, howto` |
+| `accounts_uploads` | which files a person may send from their own computer: `all`, `text` (plain text alone) or `off` | `all` |
+| `accounts_terms` | the address of the service's own terms, linked in the foot of every page the service answers itself (0.8.12) | no link |
+| `accounts_privacy` | the address of the service's privacy policy, linked the same way (0.8.12) | no link |
 
 Each library is a folder of its own under the root, with its own settings folder. A backup of the service is a backup of the root
 and of the store: the store is the file `accounts.db` under the root with SQLite, and the PostgreSQL database otherwise. With
@@ -1085,7 +1175,10 @@ service" in `accounts list`). Nobody else opens it. It has five parts:
 - **The audit log:** the newest first, a hundred entries a page, by account, act and days.
 
 Each act on an account or a library is asked on a page of its own first, which says what it will do; nothing is done until it is
-confirmed there, and each is written to the audit log. Your own account is suspended or deleted from the command line, not from
+confirmed there, and each is written to the audit log. Every change on the page, the caps and the service's settings included (since
+0.8.12), asks you to show it is you when your last sign-in or proof is more than five minutes old. Under the service's settings, the
+page also shows the spending plug-in's own values, when it hands them over ([SPENDING_PLUGIN.md](SPENDING_PLUGIN.md#the-plug-ins-own-values));
+they are changed from the chat ([Running the service from the chat](#running-the-service-from-the-chat)). Your own account is suspended or deleted from the command line, not from
 this page. The same acts are on the command line: `accounts`, `accounts add`, `suspend`, `unsuspend`, `remove`, `keep`, `link`,
 `library`, `move`, `handover`, `release`, `delete`, `restore`, `take`, `caps`, `usage` and `audit`.
 
@@ -1248,6 +1341,43 @@ that waits. With slow calls (a long answer from a local model takes a minute) ea
 A month is the calendar month by this machine's clock. The service keeps what was spent in its store, one row each, and adds it to
 the account's month in the same write: a cap is checked against the month. If the service cannot answer whether an account may
 spend, nothing starts.
+
+## What people may bring in
+
+Unless you say otherwise, a library under the service is as open as the program on a person's own computer: its keeper may let in, for
+one question, what the library leaves out by default, and may send any file the library reads. Three things are yours to decide for the
+whole service (since 0.8.12). Whoever meets one of them is told so in a sentence, and that ResearchZosho on their own computer leaves
+the choice to them, for free.
+
+**What may be let in.** `accounts_let_in` names what a person may let into one question's research: `explicit` (pornography, and gore),
+`howto` (step-by-step instructions for a weapon, an explosive, an illegal drug or an exploit), both with a comma between, or `none`.
+
+```
+researchzosho settings set accounts_let_in none
+```
+
+A category you close is let in by nobody: a run asked for with it is refused, whether a person, a program or an assistant asks; the
+Research page has no box for it; and nobody is asked whether to let it in. What a person adds themselves is then checked for it as a
+run's pages are: a page by its address (which also meets the list of sites the library does not fetch), a picture (one at an
+address, one they send, one inside a document they send), and a text they paste or send as a file. One that the check finds is not kept, and neither is one that no model could check. Sexual content
+involving a child is left out everywhere, as it always is.
+
+**Which files may be sent.** `accounts_uploads` is `all`, `text` or `off`.
+
+```
+researchzosho settings set accounts_uploads text
+```
+
+Under `text` a person sends files of plain text alone: `.txt` and `.md`, and the lists and transcripts that are written as text
+(`.csv`, `.tsv`, `.bib`, `.ris`, `.vtt`, `.srt`). A file is told by what it holds as well as by its name: a PDF named `notes.txt` is
+not taken. Under `off` no file is taken. Text typed or pasted in is no file, and is taken under each: a question, a draft, a
+transcript, a list. A picture sent with a call is a file.
+
+**Sources of their own.** A person with an account connects no source of their own to the service: no other MCP server and no
+database. The service's sources are what you have set up. Their assistants and programs use the library through the service as before.
+
+Both settings are the whole service's: one change holds on every machine. A library goes by them from its next start, which is
+after it was last used for as long as `accounts_sleep_after` says, so a change is not felt in a library that is in use at that moment.
 
 ## Limits of this version
 

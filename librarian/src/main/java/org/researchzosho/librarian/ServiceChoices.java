@@ -1,5 +1,6 @@
 package org.researchzosho.librarian;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.researchzosho.Config;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,7 +44,7 @@ final class ServiceChoices {
     static {
         List<String> n = new ArrayList<>(List.of(
                 AccountService.SIGNUP, Oidc.ALLOWED_DOMAIN, AccountService.ADDRESS, Accounts.SESSION_DAYS,
-                FreeCalls.SETTING, FreeCalls.TOOLS));
+                FreeCalls.SETTING, FreeCalls.TOOLS, HouseRules.LET_IN, HouseRules.UPLOADS, AccountPages.TERMS, AccountPages.PRIVACY));
         for (RateLimits.Limit l : RateLimits.Limit.values()) n.add(l.setting());
         n.addAll(List.of(AppSignIn.SETTING, AppSignIn.IDLE_DAYS, AppSignIn.SITES, AppSignIn.REGISTER,
                 Node.SLEEP_AFTER, Scheduler.NIGHTS, Scheduler.AT_ONCE, Nodes.TAKEOVER_AFTER, LibraryPlaces.COPY_AFTER,
@@ -279,7 +280,24 @@ final class ServiceChoices {
      * the one place the operator's page, and an assistant that runs the service later, change one through. The same checks as settings set;
      * a blank value unsets it, and the default holds. Written to the store, said in the audit log, and gone by in this process at once.
      */
-    static Change change(AccountStore store, String name, String value, AccountActs.By by) {
+    static Change change(AccountStore store, String name, String value, AccountActs.By by) { return change(store, name, value, by, null); }
+
+    /** The same, with more for the audit log's entry ({@code more}: the chat's mark, 0.8.12); null for nothing more. */
+    static Change change(AccountStore store, String name, String value, AccountActs.By by, ObjectNode more) {
+        Change checked = preview(name, value);
+        if (!checked.said().isEmpty()) return checked;
+        Settings.Setting s = Settings.named(checked.key());
+        try {
+            String w = checked.after(), before = keep(store, s.key(), w, by, more);
+            return new Change(true, s.key(), s.shortName(), shown(s.key(), before), shown(s.key(), w), said(s.shortName(), w));
+        } catch (IOException e) { return Change.refused("The service's store could not be written, so " + s.shortName() + " is as it was: " + e.getMessage()); }
+    }
+
+    /**
+     * A change looked at and nothing written (0.8.12, the chat prepares one this way): the same checks as {@link #change}, and the value this
+     * process goes by now beside the value as it would be kept, both as they are kept ({@code before} "" for the default). Refused, the reason.
+     */
+    static Change preview(String name, String value) {
         Settings.Setting s = Settings.named(name);
         if (s == null) return Change.refused("No setting is named " + name + ".");
         if (s.kind() == Settings.Kind.secret || ServiceSettings.secret(s.key())) return Change.refused(s.shortName() + " is a key, and a key stays in each machine's own settings file: it never goes into the service's store.");
@@ -289,28 +307,33 @@ final class ServiceChoices {
         String why = Settings.refuse(s, v);
         if (why.isEmpty()) why = refusePassword(s.key(), v);
         if (!why.isEmpty()) return Change.refused(why);
-        try {
-            String w = written(s.key(), v), before = keep(store, s.key(), w, by);
-            return new Change(true, s.key(), s.shortName(), shown(s.key(), before), shown(s.key(), w), said(s.shortName(), w));
-        } catch (IOException e) { return Change.refused("The service's store could not be written, so " + s.shortName() + " is as it was: " + e.getMessage()); }
+        String now = Config.get(s.key());
+        return new Change(false, s.key(), s.shortName(), now == null ? "" : now.strip(), written(s.key(), v), "");
     }
 
     /** The sentence a change done is told by: that it holds for the whole service. */
     static String said(String name, String written) {
-        return (written.isBlank() ? name + " is unset for the whole service, and its default holds" : name + " is set for the whole service") + ": every process of it goes by it within seconds.";
+        Settings.Setting s = Settings.named(name);
+        return (written.isBlank() ? name + " is unset for the whole service, and its default holds" : name + " is set for the whole service") + ": every process of it goes by it within seconds."
+                + HouseRules.fromItsNextStart(s == null ? "" : s.key());
     }
 
     /**
      * A value already checked written to the store (a blank one unsets it), said in the audit log once with what it was before and who changed
      * it how, and gone by in this process at once. The value before, "" when there was none; nothing is written when it is already so.
      */
-    static String keep(AccountStore store, String key, String value, AccountActs.By by) throws IOException {
+    static String keep(AccountStore store, String key, String value, AccountActs.By by) throws IOException { return keep(store, key, value, by, null); }
+
+    /** The same, with more for the audit log's entry; null for nothing more. */
+    static String keep(AccountStore store, String key, String value, AccountActs.By by, ObjectNode more) throws IOException {
         String why = refusePassword(key, value);
         if (!why.isEmpty()) throw new IOException(why);
         AccountStore.Choice now = store.choices().get(key);
         if (now != null && now.value().equals(value)) return value;
         String before = store.choose(key, value, by.actor());
-        AccountActs.audit(store, by, ACT, "", "", AccountActs.detail().put("setting", name(key)).put("before", shown(key, before)).put("after", shown(key, value)));
+        ObjectNode d = AccountActs.detail().put("setting", name(key)).put("before", shown(key, before)).put("after", shown(key, value));
+        if (more != null) d.setAll(more);
+        AccountActs.audit(store, by, ACT, "", "", d);
         Map<String, String> m = new TreeMap<>(Config.chosen());
         m.put(key, value);
         Config.choose(m);

@@ -572,7 +572,7 @@ public final class AccountsCli {
         Settings.set(s, value);
         String kept = ServiceChoices.routed(s.key()) ? Config.get(s.key()) : Config.stored(s.key());   // the whole service's: as its store keeps it now
         out.println((value.isBlank() ? s.shortName() + " is unset." : s.shortName() + " is set." + (kept == null || kept.isBlank() ? "" : " (" + Settings.shown(s, kept) + ")"))
-                + ServiceChoices.heldSaid()
+                + ServiceChoices.heldSaid() + (ServiceChoices.heldSaid().isEmpty() ? "" : HouseRules.fromItsNextStart(s.key()))
                 + (given.file().isEmpty() ? "" : " The value was read from " + given.file() + ".")
                 + (s.key().equals(AgentTools.SETTING) && !value.isBlank() && !AgentTools.saidOf(s.shortName(), value).isEmpty() ? " " + AgentTools.saidOf(s.shortName(), value) : ""));   // a name that is no tool, said (2026-12-05)
         return 0;

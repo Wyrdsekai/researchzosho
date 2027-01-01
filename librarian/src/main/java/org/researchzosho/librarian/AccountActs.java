@@ -89,17 +89,23 @@ final class AccountActs {
      * cap watch as a cap stops them (kept, to resume); the libraries it keeps closed to everyone and put to sleep once quiet. Nothing
      * is deleted. False when it was not active.
      */
-    static boolean suspend(AccountStore store, AccountStore.Account a, By by) throws IOException {
+    static boolean suspend(AccountStore store, AccountStore.Account a, By by) throws IOException { return suspend(store, a, by, null); }
+
+    /** The same, with more for the audit log's entry ({@code detail}: the chat's mark, 0.8.12); null for nothing more. */
+    static boolean suspend(AccountStore store, AccountStore.Account a, By by, ObjectNode detail) throws IOException {
         if (!store.setState(a.id(), "active", "suspended")) return false;
         store.endSessions(a.id());
-        audit(store, by, "account_suspended", a.id(), "", null);
+        audit(store, by, "account_suspended", a.id(), "", detail);
         return true;
     }
 
     /** Let back as it was: its keys work again; its stopped jobs wait for the person's resume. False when it was not suspended. */
-    static boolean unsuspend(AccountStore store, AccountStore.Account a, By by) throws IOException {
+    static boolean unsuspend(AccountStore store, AccountStore.Account a, By by) throws IOException { return unsuspend(store, a, by, null); }
+
+    /** The same, with more for the audit log's entry; null for nothing more. */
+    static boolean unsuspend(AccountStore store, AccountStore.Account a, By by, ObjectNode detail) throws IOException {
         if (!store.setState(a.id(), "suspended", "active")) return false;
-        audit(store, by, "account_unsuspended", a.id(), "", null);
+        audit(store, by, "account_unsuspended", a.id(), "", detail);
         return true;
     }
 

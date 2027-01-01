@@ -47,6 +47,8 @@ class HeldBackReadersTest {
             Map.entry("librarian/Citations.java", "the record of a page a claim or a run already cites, to name its edition"),
             Map.entry("librarian/CiteCheck.java", "a run's cite-check reads the pages its own references cite"),
             Map.entry("librarian/CodeTool.java", "repositories cloned under raw/repos; what a run lets in does not change a clone"),
+            Map.entry("librarian/CodeZaiku.java", "repositories cloned under raw/repos; what a run lets in does not change a clone"),
+            Map.entry("librarian/CodeZaikuTools.java", "repositories cloned under raw/repos; what a run lets in does not change a clone"),
             Map.entry("librarian/Collection.java", "a picture collection's own entries, by the ids its job kept"),
             Map.entry("librarian/ComicTranslation.java", "the comic the person gave, by its own file"),
             Map.entry("librarian/Conversations.java", "compares the questions it files with the open ones, to file each once"),

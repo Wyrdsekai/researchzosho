@@ -129,4 +129,26 @@ class RevisionAfterChecksTest {
         assertTrue(rev.summary().contains("No turn was left"), rev.summary());
         assertEquals("", Researcher.flagged("No marks here.").isEmpty() ? "" : "x");
     }
+
+    @Test
+    void reviseToolRequiresNAndAlignsUnindexedOneToOneCallsPositionally(@TempDir Path tmp) throws Exception {
+        var schema = new Researcher.ReviseTool().parametersSchema(J);
+        List<String> req = new ArrayList<>();
+        schema.path("required").forEach(n -> req.add(n.asText()));
+        assertTrue(req.contains("n") && req.contains("revised"), "schema must require n and revised: " + req);
+
+        LibraryStore store = new LibraryStore(tmp); store.init();
+        String text = "## Answer\n\nThe set has 1,500 questions. [number not in any note or source read this run: 1500]\n"
+                + "Recall fell to 30% [2]. [not supported by the cited source on check]\nDone.";
+        // Model omits both "n" and "original" while emitting 2 calls in order for 2 flagged sentences
+        List<ObjectNode> revisions = List.of(
+                J.createObjectNode().put("revised", "The set has 1,266 questions [1].").put("why", "the note states 1,266"),
+                J.createObjectNode().put("revised", "Recall fell to 21.4% on the open corpus; this could not be verified in this run.").put("why", "matches note"));
+        Researcher.Drive d = drive(revisions);
+        Researcher r = new Researcher(d, d, new ResearcherTest.FakeTools(), s -> { }, 1, store);
+        Researcher.Revision rev = r.revise(text, EVIDENCE, REFS, new HashMap<>(), Set.of(), new Researcher.Budget(0), new ArrayList<>());
+        assertEquals(2, rev.changed(), rev.changes().toString());
+        assertEquals(0, rev.kept(), rev.changes().toString());
+        assertTrue(rev.text().contains("1,266 questions [1].") && rev.text().contains("could not be verified in this run"), rev.text());
+    }
 }

@@ -449,18 +449,23 @@ public final class McpServer {
                         patronProp())));
         tools.add(tool("library_search",
                 "Search The Librarian's catalog (hybrid BM25 + dense, CJK-aware). Returns hits {id, kind, title, "
-                + "snippet, score, state, subjects[]} and next_cursor; use library_get for one entry in full. "
+                + "snippet, score, state, subjects[], doi?, venue?, retraction?, oa_version?} and next_cursor; use library_get for one entry in full. "
                 + "kind keeps the search to reports, claims, saved pages or shelf articles. Without it the reports, claims and shelf articles that "
                 + "match (hold every one of the words, or search by meaning puts them clearly near) come first, each kind's best in turn, then "
                 + "every other hit in the order of one ranking of every kind: nothing is left out. With kind=report, claim or article the ones "
                 + "that match come first and the rest after. A report's, claim's or article's hit carries match (words, meaning or partly). "
                 + "A report's hit carries the passage "
-                + "that holds the words as its snippet, with section (the heading it is under, for library_get section) and day.",
-                schema(new String[]{"query"},
-                        prop("query", "string", "Search terms (any language)."),
+                + "that holds the words as its snippet, with section (the heading it is under, for library_get section) and day. "
+                + "Optional scholarly filters (doi, venue, retraction, oa_version) narrow text search or browse matching entries when query is omitted.",
+                schema(new String[]{},
+                        prop("query", "string", "Search terms (any language). Optional when a scholarly filter (doi, venue, retraction, oa_version) is set."),
                         prop("k", "integer", "Optional page size (default 10)."),
                         prop("subject", "string", "Optional: restrict to entries carrying this subject slug."),
                         enumProp("kind", "Optional: report (the write-ups of research runs), claim, page (saved pages) or article; left out, every kind: the matches first, then the rest.", "report", "claim", "page", "article"),
+                        prop("doi", "string", "Optional: filter to entries matching this DOI (or DOI prefix)."),
+                        prop("venue", "string", "Optional: filter to entries whose journal, conference, or publication venue contains this text."),
+                        enumProp("retraction", "Optional: filter by Crossref/Retraction Watch status — retracted, not-retracted (explicitly checked clean), or unchecked (never conflated with not-retracted).", "retracted", "not-retracted", "unchecked"),
+                        enumProp("oa_version", "Optional: filter by open-access manuscript version — submittedVersion (preprint), acceptedVersion (author accepted manuscript), or publishedVersion (publisher version of record).", "submittedVersion", "acceptedVersion", "publishedVersion"),
                         prop("cursor", "string", "Optional: next_cursor from the previous page."),
                         patronProp())));
         tools.add(tool("library_reports",
@@ -633,27 +638,98 @@ public final class McpServer {
                 + "what it is, what it says or does, what it claims and what it rests on, and returns numbered directions: research "
                 + "questions the library could answer about it. Nothing runs at that point. op=pick with picks=\"1,3\" files a research "
                 + "run for each direction named; op=do with question files the person's own direction and its run. pick and do take "
-                + "the thing by name (as surveyed).",
+                + "the thing by name (as surveyed). When CodeZaiku is installed (single-user keeper only), repositories and web pages also support "
+                + "op=map ($0 instant module map/search), op=impact ($0 blast radius/couplings), op=analyze (architectural analysis "
+                + "or Focus Lenses; $0 static default, preflight estimate + approve_spend=true for LLM runs, shelved with an interactive HTML Explorer), "
+                + "op=spec (clean-room rebuild specification, shelved with a downloadable ZIP bundle or optional out_dir for `codezaiku analyze build`), "
+                + "op=products ($0 cross-repo product topology list/stitch/link/unlink), and op=ui_audit ($0 native headless Chromium UI audit with screenshots kept under /images/).",
                 schema(new String[]{},
-                        enumProp("op", "survey (default), pick, or do.", "survey", "pick", "do"),
+                        enumProp("op", "survey (default) | pick | do | analyze | map | impact | spec | products | ui_audit.", "survey", "pick", "do", "analyze", "map", "impact", "spec", "products", "ui_audit"),
                         prop("path", "string", "A folder or a file on this machine (absolute path). Keeper only."),
                         prop("url", "string", "An http or https address: a git repository, a paper, a page, or a GitHub issues page. Anything else (a file, a folder, a git address of another kind) is the keeper's alone to give."),
                         prop("kind", "string", "repo, paper, site or issues; detected from the thing when not given."),
-                        prop("name", "string", "The name the survey gave the thing, for pick and do."),
+                        prop("name", "string", "The name the survey gave the thing, for pick, do, analyze, map, impact and spec."),
                         prop("picks", "string", "For pick: the direction numbers, like \"1,3\"."),
                         prop("question", "string", "For do: what to research about it, in your own words."),
+                        enumProp("depth", "For analyze (static default | quick | standard | deep) or spec (static default | standard).", "static", "quick", "standard", "deep"),
+                        prop("focus", "string", "For analyze: optional Focus Lens prompt or preset slug (security, scaling, reliability, onboarding, migration, performance, ai-readiness, rebuild)."),
+                        prop("lens_name", "string", "For analyze: optional explicit slug for the Focus Lens."),
+                        prop("from_lens", "string", "For analyze: optional prior Focus Lens slug to chain from."),
+                        enumProp("optimize", "For analyze/spec: optional routing profile (local-only | hybrid | cost | balanced | speed | quality).", "local-only", "hybrid", "cost", "balanced", "speed", "quality"),
+                        prop("model", "string", "For analyze/spec: optional CodeZaiku model name or id."),
+                        prop("fast_model", "string", "For analyze: optional CodeZaiku fast extraction model."),
+                        prop("max_usd", "number", "For analyze/spec: maximum USD spend ceiling (defaults to the codezaiku_max_usd setting, $5.00 unless changed)."),
+                        prop("subpath", "string", "For map, impact, analyze or spec: optional relative subfolder inside the repository to scope the work."),
+                        arrayProp("excludes", "For analyze: optional path or glob patterns to skip (for example vendor/, generated/, testdata/)."),
+                        arrayProp("extra_paths", "For analyze/spec: optional additional local repository paths or git urls."),
+                        prop("catch_up", "boolean", "For analyze: incrementally refresh only modules changed since the last snapshot."),
+                        prop("fresh", "boolean", "For analyze: force a fresh analysis even on the same commit."),
+                        prop("preflight_only", "boolean", "For analyze/spec: preview CodeZaiku's $0 preflight file/shard/cost estimate only."),
+                        prop("approve_spend", "boolean", "For LLM-backed analyze/spec: must be true to start the background run after reviewing preflight."),
+                        enumProp("mode", "For map: parts (default) | part | path | lens | search.", "parts", "part", "path", "lens", "search"),
+                        prop("query", "string", "For map: module name, lens slug, or search terms."),
+                        prop("from", "string", "For map with mode=path: source module name."),
+                        prop("to", "string", "For map with mode=path: target module name."),
+                        prop("limit", "integer", "For map: maximum hits to return (default 8)."),
+                        prop("target", "string", "For impact: relative file path or component name inside the repository."),
+                        prop("target_stack", "string", "For spec: optional target language/framework stack (e.g. 'Go + React + SQLite')."),
+                        prop("scope", "string", "For spec: optional scope narrowing."),
+                        prop("fix_findings", "boolean", "For spec: whether to address findings in the rebuild spec (default true)."),
+                        prop("out_dir", "string", "For spec: optional folder path outside the library to write REBUILD_SPEC.md and milestones directly for codezaiku analyze build."),
+                        enumProp("action", "For products: list (default) | stitch | link | unlink | ignore-missing.", "list", "stitch", "link", "unlink", "ignore-missing"),
+                        arrayProp("repos", "For products: repository names or local folders."),
+                        prop("product_name", "string", "For products: optional custom product name for stitch or pairing."),
+                        prop("dark", "boolean", "For ui_audit: capture desktop dark mode (default true)."),
+                        prop("mobile", "boolean", "For ui_audit: capture mobile viewport (default true)."),
+                        prop("wireframe", "boolean", "For ui_audit: also capture wireframe overlay (default false)."),
+                        prop("settle_ms", "integer", "For ui_audit: milliseconds to wait for rendering to settle (default 900)."),
                         patronProp())));
         tools.add(tool("library_repo",
                 "A code repository as a starting point for research: library_survey with kind=repo. A folder on this machine (keeper only) or a git url, cloned when git is "
-                + "installed; op=survey (the default) reads it, shelves the text, files one draft claim saying what it is and does, and returns numbered directions; "
-                + "op=pick with picks=\"1,3\" files a research run for each direction named; op=do with question files the person's own direction.",
+                + "installed; op=survey (the default) reads it (enriched with CodeZaiku's $0 static architectural map when installed), shelves the text, files one draft claim saying what it is and does, and returns numbered directions; "
+                + "op=pick with picks=\"1,3\" files a research run for each direction named; op=do with question files the person's own direction; "
+                + "op=map ($0 module map/search), op=impact ($0 blast radius/couplings), op=analyze (deep codebase analysis or Focus Lenses, shelved with an interactive HTML Explorer), "
+                + "op=spec (clean-room rebuild specification, shelved with a downloadable ZIP bundle or optional out_dir for `codezaiku analyze build`), "
+                + "op=products ($0 cross-repo product topology list/stitch/link/unlink) and op=ui_audit ($0 headless Chromium UI audit with screenshots) delegate to CodeZaiku (keeper only).",
                 schema(new String[]{},
-                        enumProp("op", "survey (default), pick, or do.", "survey", "pick", "do"),
+                        enumProp("op", "survey (default) | pick | do | analyze | map | impact | spec | products | ui_audit.", "survey", "pick", "do", "analyze", "map", "impact", "spec", "products", "ui_audit"),
                         prop("path", "string", "A folder on this machine (absolute path). Keeper only."),
                         prop("url", "string", "A git repository's http or https address. A folder, or a git address of another kind (git@host:…, ssh://, git://, file://), is the keeper's alone to give."),
-                        prop("name", "string", "The name the survey gave the repository, for pick and do."),
+                        prop("name", "string", "The name the survey gave the repository, for pick, do, analyze, map, impact and spec."),
                         prop("picks", "string", "For pick: the direction numbers, like \"1,3\"."),
                         prop("question", "string", "For do: what to research about it, in your own words."),
+                        enumProp("depth", "For analyze (static default | quick | standard | deep) or spec (static default | standard).", "static", "quick", "standard", "deep"),
+                        prop("focus", "string", "For analyze: optional Focus Lens prompt or preset slug (security, scaling, reliability, onboarding, migration, performance, ai-readiness, rebuild)."),
+                        prop("lens_name", "string", "For analyze: optional explicit slug for the Focus Lens."),
+                        prop("from_lens", "string", "For analyze: optional prior Focus Lens slug to chain from."),
+                        enumProp("optimize", "For analyze/spec: optional routing profile (local-only | hybrid | cost | balanced | speed | quality).", "local-only", "hybrid", "cost", "balanced", "speed", "quality"),
+                        prop("model", "string", "For analyze/spec: optional CodeZaiku model name or id."),
+                        prop("fast_model", "string", "For analyze: optional CodeZaiku fast extraction model."),
+                        prop("max_usd", "number", "For analyze/spec: maximum USD spend ceiling (defaults to the codezaiku_max_usd setting, $5.00 unless changed)."),
+                        prop("subpath", "string", "For map, impact, analyze or spec: optional relative subfolder inside the repository to scope the work."),
+                        arrayProp("excludes", "For analyze: optional path or glob patterns to skip (for example vendor/, generated/, testdata/)."),
+                        arrayProp("extra_paths", "For analyze/spec: optional additional local repository paths or git urls."),
+                        prop("catch_up", "boolean", "For analyze: incrementally refresh only modules changed since the last snapshot."),
+                        prop("fresh", "boolean", "For analyze: force a fresh analysis even on the same commit."),
+                        prop("preflight_only", "boolean", "For analyze/spec: preview CodeZaiku's $0 preflight file/shard/cost estimate only."),
+                        prop("approve_spend", "boolean", "For LLM-backed analyze/spec: must be true to start the background run after reviewing preflight."),
+                        enumProp("mode", "For map: parts (default) | part | path | lens | search.", "parts", "part", "path", "lens", "search"),
+                        prop("query", "string", "For map: module name, lens slug, or search terms."),
+                        prop("from", "string", "For map with mode=path: source module name."),
+                        prop("to", "string", "For map with mode=path: target module name."),
+                        prop("limit", "integer", "For map: maximum hits to return (default 8)."),
+                        prop("target", "string", "For impact: relative file path or component name inside the repository."),
+                        prop("target_stack", "string", "For spec: optional target language/framework stack (e.g. 'Go + React + SQLite')."),
+                        prop("scope", "string", "For spec: optional scope narrowing."),
+                        prop("fix_findings", "boolean", "For spec: whether to address findings in the rebuild spec (default true)."),
+                        prop("out_dir", "string", "For spec: optional folder path outside the library to write REBUILD_SPEC.md and milestones directly for codezaiku analyze build."),
+                        enumProp("action", "For products: list (default) | stitch | link | unlink | ignore-missing.", "list", "stitch", "link", "unlink", "ignore-missing"),
+                        arrayProp("repos", "For products: repository names or local folders."),
+                        prop("product_name", "string", "For products: optional custom product name for stitch or pairing."),
+                        prop("dark", "boolean", "For ui_audit: capture desktop dark mode (default true)."),
+                        prop("mobile", "boolean", "For ui_audit: capture mobile viewport (default true)."),
+                        prop("wireframe", "boolean", "For ui_audit: also capture wireframe overlay (default false)."),
+                        prop("settle_ms", "integer", "For ui_audit: milliseconds to wait for rendering to settle (default 900)."),
                         patronProp())));
         tools.add(tool("library_items",
                 "A list of things — books, tools, places, an inventory of line items — as a starting point for research. Give a path "
@@ -784,11 +860,11 @@ public final class McpServer {
                         patronProp())));
         tools.add(tool("library_mcp",
                 "The OTHER MCP servers whose tools this library's research may use as sources, the keeper's alone: list them, with whether each answers and which of its tools research may call; "
-                + "show one's tools; add one (a command this computer starts, an address, or exa or tavily by name alone); remove one; allow or forbid a tool; let readers use a server; cap its calls a month; "
+                + "show one's tools; add one (a command this computer starts, an address, or exa, tavily or codezaiku by name alone); remove one; allow or forbid a tool; let readers use a server; cap its calls a month; "
                 + "test one; call one of its tools as research would. Research calls the tools that read; a tool that may change things stays off unless allowed. A key is never returned. Since 0.7.0.",
                 schema(new String[]{},
                         enumProp("op", "list (default) | tools | test | add | remove | allow | forbid | readers | links | cap | call.", "list", "tools", "test", "add", "remove", "allow", "forbid", "readers", "links", "cap", "call"),
-                        prop("name", "string", "The server's short name: small letters, digits and dashes. With add, exa or tavily alone adds that search engine's server."),
+                        prop("name", "string", "The server's short name: small letters, digits and dashes. With add, exa, tavily or codezaiku alone adds that preset server."),
                         arrayProp("command", "With add: the command that starts a server on this computer, and its arguments, one word an item."),
                         prop("env", "object", "With add and a command: environment variables for it, as names and values."),
                         prop("url", "string", "With add: the address of a server spoken to over Streamable HTTP."),
@@ -819,19 +895,33 @@ public final class McpServer {
                         prop("note", "string", "With add: a note shown beside it."),
                         patronProp())));
         tools.add(tool("library_models",
-                "The models this library can run on, by name: list them; add one (a name, a host address or word — anthropic, openai, openrouter, gemini, nebius, huggingface — a model id, prices per million tokens as in/out/cache, an effort, a monthly cap in dollars); remove one; keep a host's key; "
-                + "test one (whether its server answers now: answers, starting, or down, with a note when no key is kept for its host). The list states the default outright: default (name, model, host, drive) is the entry runs and chats that name no model use, summary says it in one sentence, and each entry's key is a word, kept, missing or not needed (a local server). A key is never returned. Write access.",
+                "The models this library can run on (single-user): list them; lookup available models (local GPU/RAM fit and running servers, Hugging Face GGUF repos/files, OpenRouter with prices, Anthropic, OpenAI, Bedrock, or any OpenAI-style server); "
+                + "add or update an entry; remove one; keep a host's key; test one; use a saved entry or server/host as the default; install (or switch) a local model as a background job; stop, uninstall, or prune the local model server. A key is never returned. Write access (keeper for local server ops).",
                 schema(new String[]{},
-                        enumProp("op", "list (default) | add | remove | key | test", "list", "add", "remove", "key", "test"),
-                        prop("name", "string", "With add, remove or test: the entry's name — letters, digits and hyphens."),
-                        prop("drive", "string", "With add: the host's address, or a word: anthropic, openai, openrouter, gemini, nebius, huggingface."),
-                        prop("model", "string", "With add: the model id on that host."),
-                        prop("prices", "string", "With add, optional: dollars per million tokens as in/out or in/out/cache, for example 0.024/0.72/0.005."),
-                        prop("effort", "string", "With add, optional: the reasoning effort the host takes (low, medium, high …)."),
-                        prop("cap", "string", "With add, optional: dollars a month; a run that would start past it is refused."),
-                        prop("note", "string", "With add, optional: a note shown beside the entry."),
+                        enumProp("op", "list (default) | lookup | add | remove | key | test | use | install | stop | uninstall | prune",
+                                "list", "lookup", "add", "remove", "key", "test", "use", "install", "stop", "uninstall", "prune"),
+                        prop("name", "string", "With add, remove, test or use: the entry's name — letters, digits and hyphens."),
+                        prop("drive", "string", "With add, use or lookup: an address, bedrock[:region], local, gguf, owner/repo, or a host word (anthropic, openai, openrouter, gemini, nebius, huggingface, deepseek, moonshot)."),
+                        prop("model", "string", "With add, use or install: the model id on that host, or a measured local model name."),
+                        prop("query", "string", "With lookup, optional: filter words or a Hugging Face owner/repo."),
+                        prop("limit", "integer", "With lookup, optional: max results (default 25, max 100)."),
+                        prop("prices", "string", "With add, optional: dollars per million tokens as in/out or in/out/cache, or list (OpenRouter)."),
+                        prop("effort", "string", "With add, optional: reasoning effort (low, medium, high …)."),
+                        prop("cap", "string", "With add, optional: monthly cap in dollars."),
+                        prop("note", "string", "With add, optional: note shown beside the entry."),
+                        prop("tier", "string", "With add, optional: tier A, B or C."),
+                        prop("sees", "string", "With add, optional: yes or no (whether the model reads pictures)."),
+                        prop("fallbacks", "string", "With add, optional: comma-separated fallback entry names tried on provider availability failure (5xx/429/timeout); blank or none clears."),
                         prop("host", "string", "With key: the host (openrouter.ai) or its word."),
                         prop("value", "string", "With key: the key; blank forgets it."),
+                        prop("file", "string", "With install, optional: path to a local .gguf file on this machine."),
+                        prop("hf_repo", "string", "With install, optional: Hugging Face owner/repo for an unmeasured GGUF."),
+                        prop("hf_file", "string", "With install, optional: .gguf filename inside hf_repo (pinned by commit SHA and SHA-256)."),
+                        prop("gpu", "string", "With install, optional: GPU index or all."),
+                        prop("idle_minutes", "integer", "With install, optional: idle minutes before unloading (0 for never)."),
+                        prop("share", "boolean", "With install, optional: listen on the local network."),
+                        prop("yes", "boolean", "With prune: true deletes unused model files; false lists them."),
+                        prop("force", "boolean", "With uninstall: remove even if running."),
                         patronProp())));
         tools.add(tool("library_settings",
                 "The library's settings (write access): op=list shows every setting with what it is for and its value, a key only as set or not; "
@@ -1068,7 +1158,7 @@ public final class McpServer {
                 schema(new String[]{},
                         enumProp("op", "list (default) | add | every | park | unpark | remove.", "list", "add", "every", "park", "unpark", "remove"),
                         prop("name", "string", "A short name for the search (letters, digits, dashes)."),
-                        prop("query", "string", "For add: the search query."),
+                        prop("query", "string", "For add: a search query, or a keyless channel — rss <feed-url>, arxiv <cat[,cat2] [+ words]>, github <owner/repo>, hn <query>, or podcast <feed-url>."),
                         prop("every_days", "integer", "For add: how often to re-run it (default 7)."),
                         patronProp())));
         tools.add(tool("library_subjects",

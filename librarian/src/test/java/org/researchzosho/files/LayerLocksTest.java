@@ -51,17 +51,23 @@ class LayerLocksTest {
             } catch (Exception e) { throw new IllegalStateException(e); }
         }, "a step that holds the layer's lock");
         writer.start();
-        assertTrue(inside.await(60, TimeUnit.SECONDS), "the step holds the lock");
-        Thread closer = new Thread(() -> { try { in.close(); closedBeforeTheStepEnded.set(!stepEnded.get()); } catch (Exception e) { throw new IllegalStateException(e); } closed.countDown(); }, "the act closing its descriptor");
-        closer.start();
-        // the close waits on the lock the step holds: the closing thread queues on it (its own state, not a time)
-        for (int i = 0; i < 60_000 && !stripe.hasQueuedThread(closer) && closer.isAlive(); i++) Thread.onSpinWait();
-        assertTrue(stripe.hasQueuedThread(closer), "the act's close waits for the step that holds the layer's lock");
-        assertFalse(closed.getCount() == 0, "and has not closed");
-        go.countDown();
-        assertTrue(closed.await(60, TimeUnit.SECONDS));
-        writer.join();
-        assertFalse(closedBeforeTheStepEnded.get(), "closed only after the step let the lock go");
+        try {
+            assertTrue(inside.await(60, TimeUnit.SECONDS), "the step holds the lock");
+            Thread closer = new Thread(() -> { try { in.close(); closedBeforeTheStepEnded.set(!stepEnded.get()); } catch (Exception e) { throw new IllegalStateException(e); } closed.countDown(); }, "the act closing its descriptor");
+            closer.start();
+            // the close waits on the lock the step holds: the closing thread queues on it (its own state, with a generous wall-clock wait so thread startup on a busy box never races)
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!stripe.hasQueuedThread(closer) && closer.isAlive() && System.nanoTime() < deadline) Thread.yield();
+            assertTrue(stripe.hasQueuedThread(closer), "the act's close waits for the step that holds the layer's lock");
+            assertFalse(closed.getCount() == 0, "and has not closed");
+            go.countDown();
+            assertTrue(closed.await(60, TimeUnit.SECONDS));
+            writer.join();
+            assertFalse(closedBeforeTheStepEnded.get(), "closed only after the step let the lock go");
+        } finally {
+            go.countDown();
+            writer.join(5_000);
+        }
     }
 
     @Test

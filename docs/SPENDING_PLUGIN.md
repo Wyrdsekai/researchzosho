@@ -20,6 +20,7 @@ A program that only needs to hear when each use has ended, and decides nothing, 
 | `POST <accounts_spending>/may-start` | before each use starts | yes or no, within 5 seconds |
 | `POST <accounts_spending>/spent` | after each use has ended | that it has taken it |
 | `POST <accounts_spending>/account-deleted` | after an account is removed | that it has taken it (404 or 405: a plug-in without it) |
+| `POST <accounts_spending>/values`, `/change-value` | when whoever runs the service looks at or changes the plug-in's values | its values, and what a change does ([below](#the-plug-ins-own-values); 404 or 405: a plug-in without them) |
 
 `<accounts_spending>` is the setting exactly as written, without a slash at its end. Each request's body is a JWT (below), sent
 with `Content-Type: application/jwt`. Use HTTPS between the service and the plug-in unless both are on one private network.
@@ -205,6 +206,52 @@ service as `failed`, and its notice sent then. When more is counted under a use 
 whole in `actual` and a `jti` of its own (`end_`, the use's id, `~`, and the millionths of a dollar it came to now); it replaces what
 was said of that `use.id` before. A notice still waiting when its use's new whole is written is not sent, so a receiver may get only
 the later one.
+
+## The plug-in's own values
+
+Since 0.8.12 a plug-in may hand over the values it decides by (a free amount, a pause, a ceiling) and take a change of one. Whoever runs the
+service then sees them on the operator's page, under the service's settings, and reads and changes them from the chat
+([ACCOUNTS.md](ACCOUNTS.md#running-the-service-from-the-chat)). Both calls are optional. A plug-in without them answers 404 or 405,
+and the service says nothing of them anywhere.
+
+| call | the plug-in answers |
+|---|---|
+| `POST <accounts_spending>/values` | its values, and a few facts of today |
+| `POST <accounts_spending>/change-value` | what a change would do, or that it is done |
+
+Each body is a JWT signed as the other calls are ([The signature](#the-signature)), and checked the same way. The claims are `iss`,
+`aud`, `iat`, `exp`, `jti` (new on each call), `kind` and `lang` (the language of the person who asks, `en`, `ja`…).
+
+**values.** `kind` is `values`. The answer is a 200 with a JSON object:
+
+```json
+{"values": [{"name": "pool_day_dollars", "what": "All free use together in a day.", "value": "3.00", "type": "dollars"},
+            {"name": "free_paused", "what": "Yes refuses every use we would pay for.", "value": "no", "type": "choice", "choices": ["yes", "no"]}],
+ "today":  [{"what": "Free use spent today", "value": "$1.20"}, {"what": "Refused today", "value": "3"}]}
+```
+
+| field | what |
+|---|---|
+| `name` | the value's name: letters, digits and `_`, at most 64 |
+| `what` | what it is, one sentence in `lang` |
+| `value` | the value now, as text, at most 4,000 characters; a longer one is not shown |
+| `type` | `dollars` (written 0.50), `number` (a whole number), `choice` (one of `choices`), or `text` |
+| `choices` | for a `choice`, the values it may take |
+| `today` | facts the plug-in wants its operator to see, each `what` and `value` as text, shown as given; at most 20 |
+
+**change-value.** `kind` is `change_value`, and the claims also carry `name`, `value` (as text), `who` (the sign-in name of the account
+that asks) and `confirm` (true or false). With `confirm` true they carry `before` too: the value the person was shown as the value now.
+
+- Without `confirm`: change nothing, and answer `{"name": …, "before": …, "after": …, "changed": false}`, with the value now and the
+  value as it would be kept.
+- With `confirm`: change it only while the value is still `before`, and answer the same with `"changed": true`.
+- To refuse, either way: `{"refused": "<one sentence in lang>"}`, with 200 or 400, and change nothing. The person is shown the sentence.
+
+The service asks without `confirm` when the person asks for a change, to show them the value now and after, and with it once they
+have confirmed the change on the service's own page. Without `confirm`, anything else than these answers, or none within 5 seconds, is
+no change: the person is told the plug-in did not answer. With `confirm`, an answer that does not come may have been lost after the
+change was made, so the service asks for the `values` once more. When the value is the new one, the change is done; otherwise the person
+is told that it is not known whether it was made, and to look before asking again.
 
 ## What the plug-in is not asked
 

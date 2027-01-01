@@ -137,6 +137,8 @@ public final class LibrarianCli {
                                            a conversation you had with another assistant. It is saved to the library. Your questions become open questions. Its claims are listed for checking
               survey <repo|paper|url|issues> [--kind k] [--pick 1,3] [--do "…"]
                                            read a code repository, a paper, a website or an issue tracker. Saves one draft claim on what it is and lists research directions. --pick runs them, --do runs your own question
+              repo analyze|map|impact|spec|products|ui-audit <target> […]
+                                           CodeZaiku codebase analysis (with interactive HTML Explorer), $0 map/impact, rebuild spec bundle, cross-repo products topology, or $0 headless Chromium UI audit
               items <list|csv|url|calibre-library> [--lens "…"] [--as frontier|runs|none] [--match T]… [--sample N]
                                            a list of things (books, tools, an inventory, a Calibre library or its metadata.db). The list is saved whole, each item is checked against the library, and a question is made for each selected item
               holdings <words…>            search the lists you saved. Every word must appear in an entry
@@ -927,7 +929,7 @@ public final class LibrarianCli {
                 case "models" -> {
                     // the named models a run may use (add, remove, key, test, list), then which model to run on this card: measured, with the command that serves it
                     LibraryStore of = entriesOnly ? null : store;
-                    if (args.length > 2 && Set.of("add", "set", "remove", "key", "test", "list", "auto").contains(args[2].toLowerCase())) return modelsCommand(of, args);
+                    if (args.length > 2 && Set.of("add", "set", "remove", "key", "test", "list", "auto", "lookup", "use").contains(args[2].toLowerCase())) return modelsCommand(of, args);
                     int rc = modelsCommand(of, new String[]{args[0], args[1], "list"});
                     System.out.println();
                     System.out.print(Arrays.asList(args).contains("--all") ? Models.describeAll() : Models.describeThisMachine());
@@ -2715,6 +2717,7 @@ public final class LibrarianCli {
             @Override public boolean atTheTerminal() { return true; }
             @Override public String helpExtra() { return Chrome.now().t("up and down arrows go through what you typed before, Ctrl-R searches it, Ctrl-C clears the line, Ctrl-D leaves"); }
         };
+        final String[] defaultSig = {Config.get("RESEARCHZOSHO_DRIVE", "") + "\0" + Config.get("RESEARCHZOSHO_MODEL", "")};
         while (true) {
             System.out.println();
             String line = ioH[0].readLine("> ");
@@ -2733,12 +2736,17 @@ public final class LibrarianCli {
                 ioH[0].historyAt(ChatIo.historyFile(store));
             }
             if (current[0].gone()) System.out.println("  " + Chrome.now().t("This conversation was deleted elsewhere, so a fresh one is open: {0}.", front.open()));   // the page deleted it while this chat sat open: nothing goes back into it
+            String nowSig = Config.get("RESEARCHZOSHO_DRIVE", "") + "\0" + Config.get("RESEARCHZOSHO_MODEL", "");
+            if (!nowSig.equals(defaultSig[0])) {
+                defaultSig[0] = nowSig;
+                if (current[0].model().isEmpty() || current[0].model().equals(ModelEntries.DEFAULT)) front.modelChanged(ModelEntries.defaultEntry());
+            }
             String taken;
             if (line.startsWith("/") || !libH[0].waitingForAnswer()) { System.out.print("  …"); System.out.flush(); }   // a field's reply may take the model a moment
             try { taken = ChatCommands.reply(store, Patrons.Patron.PERSON, "terminal", line, libH[0].waitingForAnswer(), front); }
             catch (IOException e) { taken = Chrome.now().t("That did not work: {0}", e.getMessage()); }
             System.out.print("\r   \r"); System.out.flush();
-            if (taken != null) { for (String l : ChatIo.plain(taken).split("\n")) System.out.println("  " + l); continue; }   // a report read in, a field's reply: words a model may have written
+            if (taken != null) { defaultSig[0] = Config.get("RESEARCHZOSHO_DRIVE", "") + "\0" + Config.get("RESEARCHZOSHO_MODEL", ""); for (String l : ChatIo.plain(taken).split("\n")) System.out.println("  " + l); continue; }   // a report read in, a field's reply: words a model may have written
             QuickTurn.Asked quickly = QuickTurn.parse(line);   // a quick answer or a draft check: what it does, and the most time it takes
             if (quickly != null && !quickly.words().isEmpty()) System.out.println("  " + QuickTurn.waiting(store, current[0], quickly.kind()));
             System.out.print("  …"); System.out.flush();
@@ -2750,6 +2758,11 @@ public final class LibrarianCli {
             libH[0].whenSaved(saved -> { String shown = forTerminal(store, current[0], saved, before); System.out.print("\r   \r"); synchronized (System.out) { System.out.println(ChatIo.plain(shown)); } printed[0] = saved; });
             try { reply = libH[0].say(line, line); } catch (Exception e) { String away = Librarian.awayReply(e); reply = away.isEmpty() ? Chrome.now().t("(the model did not answer: {0})", e.getMessage()) : away; }
             finally { libH[0].whenSaved(null); }
+            String afterSig = Config.get("RESEARCHZOSHO_DRIVE", "") + "\0" + Config.get("RESEARCHZOSHO_MODEL", "");
+            if (!afterSig.equals(defaultSig[0])) {
+                defaultSig[0] = afterSig;
+                if (current[0].model().isEmpty() || current[0].model().equals(ModelEntries.DEFAULT)) front.modelChanged(ModelEntries.defaultEntry());
+            }
             if (printed[0] == null) {
                 String shown = forTerminal(store, current[0], reply, before);
                 System.out.print("\r   \r");
@@ -3083,17 +3096,17 @@ public final class LibrarianCli {
                     return 0;
                 }
                 case "add" -> {
-                    if (args.length < 6) { System.err.println("usage: researchzosho models add <name> <address or word: openrouter, anthropic, openai, gemini, nebius, huggingface> <model id> [--prices in/out/cache] [--effort e] [--cap dollars] [--note text] [--sees yes|no]\n  On openrouter, with no --prices, the prices are read from openrouter.ai's public list; researchzosho models set <name> --prices list reads them again."); return 2; }
+                    if (args.length < 6) { System.err.println("usage: researchzosho models add <name> <address or word: openrouter, anthropic, openai, gemini, nebius, huggingface> <model id> [--prices in/out/cache] [--effort e] [--cap dollars] [--note text] [--sees yes|no] [--fallbacks a,b]\n  On openrouter, with no --prices, the prices are read from openrouter.ai's public list; researchzosho models set <name> --prices list reads them again."); return 2; }
                     a.put("op", "add"); a.put("name", args[3]); a.put("drive", args[4]); a.put("model", args[5]);
-                    for (int i = 6; i + 1 < args.length; i += 2) switch (args[i]) { case "--prices" -> a.put("prices", args[i + 1]); case "--effort" -> a.put("effort", args[i + 1]); case "--cap" -> a.put("cap", args[i + 1]); case "--note" -> a.put("note", args[i + 1]); case "--sees" -> a.put("sees", args[i + 1]); default -> { System.err.println("unknown flag " + args[i]); return 2; } }
+                    for (int i = 6; i + 1 < args.length; i += 2) switch (args[i]) { case "--prices" -> a.put("prices", args[i + 1]); case "--effort" -> a.put("effort", args[i + 1]); case "--cap" -> a.put("cap", args[i + 1]); case "--note" -> a.put("note", args[i + 1]); case "--sees" -> a.put("sees", args[i + 1]); case "--fallbacks" -> a.put("fallbacks", args[i + 1]); default -> { System.err.println("unknown flag " + args[i]); return 2; } }
                     JsonNode r = p.models(a);
                     System.out.println(r.path("note").asText() + ServiceChoices.heldSaid());
                     return 0;
                 }
                 case "set" -> {
-                    if (args.length < 5) { System.err.println("usage: researchzosho models set <name> [--address a] [--model m] [--prices in/out/cache | --prices list] [--effort e] [--cap dollars] [--note text] [--tier A|B|C] [--sees yes|no]"); return 2; }
+                    if (args.length < 5) { System.err.println("usage: researchzosho models set <name> [--address a] [--model m] [--prices in/out/cache | --prices list] [--effort e] [--cap dollars] [--note text] [--tier A|B|C] [--sees yes|no] [--fallbacks a,b|none]"); return 2; }
                     a.put("op", "add"); a.put("name", args[3]);
-                    for (int i = 4; i + 1 < args.length; i += 2) switch (args[i]) { case "--tier" -> a.put("tier", args[i + 1]); case "--address", "--drive" -> a.put("drive", args[i + 1]); case "--model" -> a.put("model", args[i + 1]); case "--prices" -> a.put("prices", args[i + 1]); case "--effort" -> a.put("effort", args[i + 1]); case "--cap" -> a.put("cap", args[i + 1]); case "--note" -> a.put("note", args[i + 1]); case "--sees" -> a.put("sees", args[i + 1]); default -> { System.err.println("unknown flag " + args[i]); return 2; } }
+                    for (int i = 4; i + 1 < args.length; i += 2) switch (args[i]) { case "--tier" -> a.put("tier", args[i + 1]); case "--address", "--drive" -> a.put("drive", args[i + 1]); case "--model" -> a.put("model", args[i + 1]); case "--prices" -> a.put("prices", args[i + 1]); case "--effort" -> a.put("effort", args[i + 1]); case "--cap" -> a.put("cap", args[i + 1]); case "--note" -> a.put("note", args[i + 1]); case "--sees" -> a.put("sees", args[i + 1]); case "--fallbacks" -> a.put("fallbacks", args[i + 1]); default -> { System.err.println("unknown flag " + args[i]); return 2; } }
                     System.out.println(p.models(a).path("note").asText() + ServiceChoices.heldSaid());
                     return 0;
                 }
@@ -3133,7 +3146,29 @@ public final class LibrarianCli {
                     }
                     return st == Crews.DriveState.ANSWERS ? 0 : 1;
                 }
-                default -> { System.err.println("usage: researchzosho models [list | add … | set <name> --tier A|B|C … | remove <name> | key <host> <key> | test <name> | auto [--chat|--quick]]"); return 2; }
+                case "lookup" -> {
+                    a.put("op", "lookup");
+                    if (args.length > 3) a.put("drive", args[3]);
+                    if (args.length > 4) a.put("query", String.join(" ", Arrays.copyOfRange(args, 4, args.length)));
+                    System.out.println(ModelLookup.format(p.models(a)));
+                    return 0;
+                }
+                case "use" -> {
+                    if (args.length < 4) { System.err.println("usage: researchzosho models use <name | address | host | bedrock:region> [<model>] [--save <name>]"); return 2; }
+                    a.put("op", "use");
+                    String target = args[3], modelArg = "", saveAs = "";
+                    for (int i = 4; i < args.length; i++) {
+                        if (args[i].equals("--save") && i + 1 < args.length) saveAs = args[++i];
+                        else if (modelArg.isEmpty()) modelArg = args[i];
+                    }
+                    boolean isDrive = target.matches("(?i)^https?://.*") || target.toLowerCase(Locale.ROOT).startsWith("bedrock") || ModelEntries.knownHost(target) != null;
+                    if (isDrive) a.put("drive", target); else a.put("name", target);
+                    if (!modelArg.isEmpty()) a.put("model", modelArg);
+                    if (!saveAs.isEmpty()) a.put("name", saveAs);
+                    System.out.println(p.models(a).path("note").asText() + ServiceChoices.heldSaid());
+                    return 0;
+                }
+                default -> { System.err.println("usage: researchzosho models [list | lookup [local|gguf|<host>|<url>] [query] | use <name|drive> [model] | add … | set <name> --tier A|B|C … | remove <name> | key <host> <key> | test <name> | auto [--chat|--quick]]"); return 2; }
             }
         } catch (ProtocolError e) { System.err.println(e.getMessage()); return 1; }
     }
@@ -3238,7 +3273,7 @@ public final class LibrarianCli {
                 }
                 JsonNode r = p.settings(a);
                 System.out.println(r.path("note").asText() + (r.path("set").asBoolean(false) && !r.path("value").asText().isEmpty() ? " (" + r.path("value").asText() + ")" : "")
-                        + ServiceChoices.heldSaid()
+                        + ServiceChoices.heldSaid() + (ServiceChoices.heldSaid().isEmpty() ? "" : HouseRules.fromItsNextStart(r.path("key").asText()))
                         + (given != null && !given.file().isEmpty() ? " The value was read from " + given.file() + "." : ""));
                 return 0;
             }
@@ -3742,8 +3777,12 @@ public final class LibrarianCli {
     }
 
     static int survey(LibraryStore store, String[] args) throws Exception {
-        if (args.length < 3) { System.err.println("usage: researchzosho survey <folder|file|url> [--kind repo|paper|site|issues] [--pick 1,3] [--do \"what to research\"]\n       researchzosho survey --from <report id> [--top 5] [--do \"what to research\"]   the repositories a report names, each cloned and read"); return 2; }
+        if (args.length < 3) { System.err.println("usage: researchzosho survey <folder|file|url> [--kind repo|paper|site|issues] [--pick 1,3] [--do \"what to research\"]\n       researchzosho survey --from <report id> [--top 5] [--do \"what to research\"]   the repositories a report names, each cloned and read\n       researchzosho survey ui-audit <url|html-file> [--no-dark] [--no-mobile] [--wireframe]   CodeZaiku $0 headless Chromium UI audit\n       researchzosho repo analyze|map|impact|spec|products <target> […]   CodeZaiku map, impact, deep analysis, rebuild spec, or cross-repo products"); return 2; }
         if (args[2].equals("--from")) return surveyFrom(store, args);
+        String subOp = args[2].toLowerCase(Locale.ROOT);
+        if (Set.of("analyze", "map", "impact", "spec").contains(subOp)) return repoCodeZaiku(store, args);
+        if (subOp.equals("products")) return repoProductsCli(store, args);
+        if (subOp.equals("ui-audit") || subOp.equals("ui_audit")) return uiAuditCli(store, args);
         var a = new ObjectMapper().createObjectNode();
         String what = args[2];
         if (what.startsWith("db:")) a.put("database", what.substring(3));
@@ -3793,6 +3832,145 @@ public final class LibrarianCli {
         }
         System.out.println("  researchzosho jobs follows them");
         return 0;
+    }
+
+    /** {@code researchzosho repo analyze|map|impact|spec <path|url|name> […]}: CodeZaiku codebase analysis commands. */
+    static int repoCodeZaiku(LibraryStore store, String[] args) throws IOException {
+        String op = args[2].toLowerCase(Locale.ROOT);
+        if (args.length < 4) {
+            System.err.println("usage: researchzosho repo " + op + " <path|url|name>" + (op.equals("impact") ? " <file-or-component>" : " [options]"));
+            return 2;
+        }
+        ObjectNode a = new ObjectMapper().createObjectNode().put("op", op);
+        String what = args[3];
+        if (Repos.isUrl(what)) a.put("url", what);
+        else if (what.contains("/") || what.contains("\\") || what.equals(".") || what.equals("..") || what.startsWith("~") || Files.isDirectory(Path.of(what))) {
+            a.put("path", Path.of(what.replaceFirst("^~", System.getProperty("user.home", "."))).toAbsolutePath().normalize().toString());
+        } else a.put("name", what);
+
+        ArrayNode extras = null;
+        ArrayNode excludes = null;
+        try {
+            for (int i = 4; i < args.length; i++) {
+                String flag = args[i];
+                switch (flag) {
+                    case "--depth" -> a.put("depth", flagValue(args, i++));
+                    case "--subpath" -> a.put("subpath", flagValue(args, i++));
+                    case "--exclude" -> {
+                        if (excludes == null) excludes = a.putArray("excludes");
+                        excludes.add(flagValue(args, i++));
+                    }
+                    case "--focus" -> a.put("focus", flagValue(args, i++));
+                    case "--lens-name" -> a.put("lens_name", flagValue(args, i++));
+                    case "--from-lens" -> a.put("from_lens", flagValue(args, i++));
+                    case "--optimize" -> a.put("optimize", flagValue(args, i++));
+                    case "--model" -> a.put("model", flagValue(args, i++));
+                    case "--fast-model" -> a.put("fast_model", flagValue(args, i++));
+                    case "--max-usd" -> a.put("max_usd", Double.parseDouble(flagValue(args, i++)));
+                    case "--target-stack" -> a.put("target_stack", flagValue(args, i++));
+                    case "--scope" -> a.put("scope", flagValue(args, i++));
+                    case "--out" -> a.put("out_dir", flagValue(args, i++));
+                    case "--no-fix-findings" -> a.put("fix_findings", false);
+                    case "--catch-up" -> a.put("catch_up", true);
+                    case "--fresh" -> a.put("fresh", true);
+                    case "--preflight", "--dry-run" -> a.put("preflight_only", true);
+                    case "--yes", "--approve-spend" -> a.put("approve_spend", true);
+                    case "--mode" -> a.put("mode", flagValue(args, i++));
+                    case "--query" -> a.put("query", flagValue(args, i++));
+                    case "--from" -> a.put("from", flagValue(args, i++));
+                    case "--to" -> a.put("to", flagValue(args, i++));
+                    case "--limit" -> a.put("limit", Integer.parseInt(flagValue(args, i++)));
+                    case "--target" -> a.put("target", flagValue(args, i++));
+                    case "--extra" -> {
+                        if (extras == null) extras = a.putArray("extra_paths");
+                        String ex = flagValue(args, i++);
+                        extras.add(Repos.isUrl(ex) ? ex : Path.of(ex.replaceFirst("^~", System.getProperty("user.home", "."))).toAbsolutePath().normalize().toString());
+                    }
+                    default -> {
+                        if (op.equals("impact") && !flag.startsWith("-") && !a.has("target")) a.put("target", flag);
+                        else { System.err.println("unknown flag " + flag); return 2; }
+                    }
+                }
+            }
+        } catch (IllegalArgumentException e) { System.err.println(e.getMessage()); return 2; }
+        a.putObject("patron").put("did", "person").put("name", System.getProperty("user.name", "person")).put("runtime", "cli");
+        LibraryProtocol p = new LibraryProtocol(store);
+        try {
+            ObjectNode r = p.repo(a);
+            if (!r.path("summary").asText("").isBlank()) System.out.println(r.path("summary").asText());
+            if (!r.path("html_url").asText("").isBlank()) System.out.println("  Interactive HTML Explorer: " + r.path("html_url").asText());
+            if (!r.path("spec_bundle_url").asText("").isBlank()) System.out.println("  Rebuild spec bundle: " + r.path("spec_bundle_url").asText());
+            if (!r.path("build_command").asText("").isBlank()) System.out.println("  Build in CodeZaiku: " + r.path("build_command").asText());
+            if (!r.path("preflight").asText("").isBlank()) System.out.println("\n" + r.path("preflight").asText());
+            else if (!r.path("text").asText("").isBlank()) System.out.println("\n" + r.path("text").asText());
+            if (r.hasNonNull("job_id")) System.out.println("  researchzosho jobs follows " + r.path("job_id").asText());
+            return 0;
+        } catch (ProtocolError e) { System.err.println(e.getMessage()); return 1; }
+    }
+
+    /** {@code researchzosho repo products [list|stitch|link|unlink|ignore-missing] [repos…] [--name <product>] [--target <id>]}. */
+    static int repoProductsCli(LibraryStore store, String[] args) throws IOException {
+        ObjectNode a = new ObjectMapper().createObjectNode().put("op", "products");
+        String action = "list";
+        int idx = 3;
+        if (idx < args.length && !args[idx].startsWith("-") && CodeZaiku.PRODUCT_ACTIONS.contains(args[idx].toLowerCase(Locale.ROOT))) {
+            action = args[idx++].toLowerCase(Locale.ROOT);
+        }
+        a.put("action", action);
+        ArrayNode repos = null;
+        try {
+            for (int i = idx; i < args.length; i++) {
+                String flag = args[i];
+                switch (flag) {
+                    case "--name" -> a.put("product_name", flagValue(args, i++));
+                    case "--target" -> a.put("target", flagValue(args, i++));
+                    default -> {
+                        if (flag.startsWith("-")) { System.err.println("unknown flag " + flag); return 2; }
+                        if ("ignore-missing".equals(action) || "ignore".equals(action)) a.put("target", flag);
+                        else { if (repos == null) repos = a.putArray("repos"); repos.add(flag); }
+                    }
+                }
+            }
+        } catch (IllegalArgumentException e) { System.err.println(e.getMessage()); return 2; }
+        a.putObject("patron").put("did", "person").put("name", System.getProperty("user.name", "person")).put("runtime", "cli");
+        try {
+            ObjectNode r = new LibraryProtocol(store).repo(a);
+            if (!r.path("summary").asText("").isBlank()) System.out.println(r.path("summary").asText());
+            if (!r.path("html_url").asText("").isBlank()) System.out.println("  Interactive HTML Explorer: " + r.path("html_url").asText());
+            if (!r.path("text").asText("").isBlank()) System.out.println("\n" + r.path("text").asText());
+            return 0;
+        } catch (ProtocolError e) { System.err.println(e.getMessage()); return 1; }
+    }
+
+    /** {@code researchzosho survey|repo ui-audit <url|html-file> [--no-dark] [--no-mobile] [--wireframe] [--settle-ms <ms>]}. */
+    static int uiAuditCli(LibraryStore store, String[] args) throws IOException {
+        if (args.length < 4) {
+            System.err.println("usage: researchzosho survey ui-audit <url|html-file> [--no-dark] [--no-mobile] [--wireframe] [--settle-ms <ms>]");
+            return 2;
+        }
+        ObjectNode a = new ObjectMapper().createObjectNode().put("op", "ui_audit");
+        if (args[1].equals("repo")) a.put("kind", "repo");
+        String what = args[3];
+        if (what.startsWith("http://") || what.startsWith("https://")) a.put("url", what);
+        else a.put("path", Path.of(what.replaceFirst("^~", System.getProperty("user.home", "."))).toAbsolutePath().normalize().toString());
+        try {
+            for (int i = 4; i < args.length; i++) {
+                switch (args[i]) {
+                    case "--no-dark" -> a.put("dark", false);
+                    case "--no-mobile" -> a.put("mobile", false);
+                    case "--wireframe" -> a.put("wireframe", true);
+                    case "--settle-ms" -> a.put("settle_ms", Integer.parseInt(flagValue(args, i++)));
+                    default -> { System.err.println("unknown flag " + args[i]); return 2; }
+                }
+            }
+        } catch (IllegalArgumentException e) { System.err.println(e.getMessage()); return 2; }
+        a.putObject("patron").put("did", "person").put("name", System.getProperty("user.name", "person")).put("runtime", "cli");
+        try {
+            ObjectNode r = new LibraryProtocol(store).survey(a);
+            if (!r.path("summary").asText("").isBlank()) System.out.println(r.path("summary").asText());
+            if (!r.path("text").asText("").isBlank()) System.out.println("\n" + r.path("text").asText());
+            return 0;
+        } catch (ProtocolError e) { System.err.println(e.getMessage()); return 1; }
     }
 
     /**

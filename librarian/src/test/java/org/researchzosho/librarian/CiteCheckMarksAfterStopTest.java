@@ -125,14 +125,14 @@ class CiteCheckMarksAfterStopTest {
         assertEquals(List.of("- The ferry carried up to 900 passengers and twelve cars. [1]", "The fast tier scored 97%. [1]"), flags.stream().map(Researcher.Flag::sentence).toList());
         assertTrue(marked.substring(flags.get(1).end()).startsWith(" The deep tier scored 94%. [1]"), "the next sentence is not in the span: " + marked.substring(flags.get(1).end()));
         List<ObjectNode> revisions = List.of(
-                RevisionAfterChecksTest.J.createObjectNode().put("n", 1).put("revised", "- The ferry carried up to 220 passengers and twelve cars. [1]").put("why", "the page says 220"),
+                RevisionAfterChecksTest.J.createObjectNode().put("n", 1).put("revised", "- The motor vessel MV Corrie, which carried up to 220 passengers and twelve cars. [1]").put("why", "the page says 220"),
                 RevisionAfterChecksTest.J.createObjectNode().put("n", 2).put("revised", "").put("why", "nothing supports it"));
         Researcher.Drive d = RevisionAfterChecksTest.drive(revisions);
         Researcher r = new Researcher(d, d, new ResearcherTest.FakeTools(), s -> { }, 1, store);
         Map<Integer, String> textByRef = new HashMap<>(Map.of(1, CiteCheckAttributionTest.FERRY));
         Researcher.Revision rev = r.revise(marked, "", REFS, textByRef, Set.of(), new Researcher.Budget(0), new ArrayList<>());
         assertEquals(2, rev.changed(), rev.changes().toString());
-        assertEquals(String.join("\n", "## Answer", "", "- The ferry carried up to 220 passengers and twelve cars. [1]", " The deep tier scored 94%. [1]", "That is all.").replace("\n ", "\n"),
+        assertEquals(String.join("\n", "## Answer", "", "- The motor vessel MV Corrie, which carried up to 220 passengers and twelve cars. [1]", " The deep tier scored 94%. [1]", "That is all.").replace("\n ", "\n"),
                 rev.text().replace("\n ", "\n"), "the revision in the flagged sentence's place, checked again against its page; the sentence after it as written");
     }
 

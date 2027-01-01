@@ -12,6 +12,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -34,7 +35,12 @@ class ReportPageTest {
         store.write(new Finding("F-0002-exeligmos", "The exeligmos is three saros cycles", List.of("eclipses"), Finding.State.draft, Finding.ClaimType.extraction, Finding.Confidence.medium,
                 "model:test", Instant.ofEpochMilli(now - 3_600_000).toString(), "2026-11-01", Finding.Volatility.stable, "", List.of(new Finding.Source("https://eclipse.example/exeligmos", "", "the article")), List.of(), null, "Three saros cycles."));
         store.write(new Investigation("I-0001-why-eclipses-repeat", "Why do eclipses repeat?", Finding.State.accepted, "model:test", Instant.ofEpochMilli(now - 3_600_000).toString(), List.of("F-0001-saros", "F-0002-exeligmos"), List.of("What is the exeligmos used for?"), "## Answer\n\nEclipses repeat because of the saros.\n"));
-        store.write(new Investigation("I-0002-acme", "Corporate history of Acme Corp.: a full dossier.", Finding.State.accepted, "patron:test", "2026-10-24T10:00:00Z", List.of(), List.of(), "## Question\n\nAcme Corp.\n\n## Answer\n\nFounded in 1999.\n"));
+        LocalDate today = LocalDate.now();
+        LocalDate acmeDay = today.getMonthValue() == 10 && (today.getDayOfMonth() == 24 || today.getDayOfMonth() == 25)
+                ? LocalDate.of(today.getYear(), 4, 12) : LocalDate.of(today.getYear(), 10, 24);
+        String acmeIso = acmeDay + "T12:00:00Z";
+        String acmeDayOnly = Pages.dayTime(acmeDay.toString());
+        store.write(new Investigation("I-0002-acme", "Corporate history of Acme Corp.: a full dossier.", Finding.State.accepted, "patron:test", acmeIso, List.of(), List.of(), "## Question\n\nAcme Corp.\n\n## Answer\n\nFounded in 1999.\n"));
         Jobs jobs = new Jobs(store, j -> "");
         Path month = jobs.dir().resolve("done").resolve("2026-11"); Files.createDirectories(month);
         ObjectNode done = M.createObjectNode(); done.put("job_id", "J-0007"); done.put("kind", "research"); done.put("state", "done"); done.put("patron", "person"); done.put("drive", "http://homebox:8212");
@@ -63,7 +69,7 @@ class ReportPageTest {
             assertTrue(h.indexOf("investigation · <span class=\"badge accepted\">") > fold, "the record's line is inside the fold, not at the head");
             // a report without a run's record says what it has and who filed it
             String bare = get(c, base + "/entry/I-0002-acme").body();
-            assertTrue(bare.contains("<p class=\"state done\">Done 24 Oct, ") && bare.contains("Report filed; 0 claims, 0 open questions.</p>") && bare.contains("<dt>The run</dt><dd>No record of the run that filed it; the report was filed by patron:test.</dd>"), bare);
+            assertTrue(bare.contains("<p class=\"state done\">Done " + acmeDayOnly + ", ") && bare.contains("Report filed; 0 claims, 0 open questions.</p>") && bare.contains("<dt>The run</dt><dd>No record of the run that filed it; the report was filed by patron:test.</dd>"), bare);
             // opened from Past, the report stands beside the chat: the conversation with its strip under the composer, the reading with a way to close it
             String side = get(c, base + "/entry/I-0001-why-eclipses-repeat?beside=1").body();
             for (String g : new String[]{"<body class=\"fill\">", "<main class=\"split\">", "<div class=\"cols\"><section class=\"conv\">", "id=\"chat-say\"", "id=\"runs-strip\" class=\"strip below\"", "<section class=\"reading\"><a class=\"back small\" href=\"/past\">← Past</a>",
@@ -73,9 +79,9 @@ class ReportPageTest {
             assertFalse(side.contains("id=\"runs-strip\" class=\"strip side\""), "the strip is under the composer, not beside: three columns would be too many");
             // the dossier: its state line, and beside the chat from Past
             String doss = get(c, base + "/dossier?subject=Acme%20Corp").body();
-            assertTrue(doss.contains("<p class=\"state done\">Last run 24 Oct. 0 claims from 1 report.</p>"), doss);
+            assertTrue(doss.contains("<p class=\"state done\">Last run " + acmeDayOnly + ". 0 claims from 1 report.</p>"), doss);
             String dside = get(c, base + "/dossier?subject=Acme%20Corp&beside=1").body();
-            assertTrue(dside.contains("<main class=\"split\">") && dside.contains("<p class=\"kicker\">Dossier · organization · opened from Past · <a href=\"/dossier?subject=Acme%20Corp\">its own page</a></p>") && dside.contains("<h1>Acme Corp</h1><p class=\"state done\">Last run 24 Oct."), dside);
+            assertTrue(dside.contains("<main class=\"split\">") && dside.contains("<p class=\"kicker\">Dossier · organization · opened from Past · <a href=\"/dossier?subject=Acme%20Corp\">its own page</a></p>") && dside.contains("<h1>Acme Corp</h1><p class=\"state done\">Last run " + acmeDayOnly + "."), dside);
             String past = get(c, base + "/past").body();
             assertTrue(past.contains("href=\"/entry/I-0001-why-eclipses-repeat?beside=1\"") && past.contains("href=\"/dossier?subject=Acme%20Corp&amp;beside=1\""), "Past's rows open beside the chat: " + past);
         } finally { d.stop(); }

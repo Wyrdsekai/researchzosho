@@ -147,7 +147,7 @@ final class AppSignIn {
         byte[] bytes = html.getBytes(StandardCharsets.UTF_8);
         x.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
         x.getResponseHeaders().set("Cache-Control", "no-store");
-        x.getResponseHeaders().set("Content-Security-Policy", Pages.POLICY + "; frame-ancestors 'none'");
+        x.getResponseHeaders().set("Content-Security-Policy", Pages.POLICY);
         x.getResponseHeaders().set("X-Frame-Options", "DENY");
         x.getResponseHeaders().set("Referrer-Policy", "no-referrer");
         x.sendResponseHeaders(status, bytes.length);
@@ -322,6 +322,10 @@ final class AppSignIn {
             o.putArray("revocation_endpoint_auth_methods_supported").add("none");
             o.put("client_id_metadata_document_supported", true);
             o.put("authorization_response_iss_parameter_supported", true);
+            // the service's own terms and privacy policy, when whoever runs it set their addresses (RFC 8414; 0.8.12)
+            String terms = AccountPages.paper(AccountPages.TERMS), privacy = AccountPages.paper(AccountPages.PRIVACY);
+            if (!terms.isEmpty()) o.put("op_tos_uri", terms);
+            if (!privacy.isEmpty()) o.put("op_policy_uri", privacy);
         } else {
             // the path form names its own address; the root form names the agents' address, the one people are given (an MCP client asks
             // the root only when a 401 did not say where to look, and every 401 here does)
@@ -495,7 +499,7 @@ final class AppSignIn {
         if (!me.active()) { refusedPage(svc, x, who, 403, AccountActs.notActiveSaid(svc.store, me)); return; }
         List<String[]> grants = grants(svc, me, a.level());
         if (grants.isEmpty()) { refusedPage(svc, x, who, 403, t("You have no library to connect an app to.")); return; }
-        if (svc.store.appConnections(me.id()).size() >= MOST) { refusedPage(svc, x, who, 403, t("You have {0} connected apps already. Remove one on your account page first.", MOST)); return; }
+        if (standing(svc.store, me.id()).size() >= MOST) { refusedPage(svc, x, who, 403, t("You have {0} connected apps already. Remove one on your account page first.", MOST)); return; }
         String handle = AccountStore.secret(24);
         svc.store.appRequestPut(hash(handle), hash(who.session()), Statement.M.writeValueAsString(a.json()), now(), REQUEST_MS);
         page(x, 200, approvalPage(svc, who, a, handle, grants));
@@ -610,7 +614,7 @@ final class AppSignIn {
         boolean given = false;
         if (grant.length == 2) for (String[] g : grants(svc, me, a.level())) if (g[0].equals(grant[0] + ":" + grant[1])) { given = true; break; }
         if (!given) { refusedPage(svc, x, who, 403, t("That library is not one you can open.")); return; }
-        if (svc.store.appConnections(me.id()).size() >= MOST) { refusedPage(svc, x, who, 403, t("You have {0} connected apps already. Remove one on your account page first.", MOST)); return; }
+        if (standing(svc.store, me.id()).size() >= MOST) { refusedPage(svc, x, who, 403, t("You have {0} connected apps already. Remove one on your account page first.", MOST)); return; }
         if (svc.store.appRequestTake(hash(handle), session, now(), REQUEST_MS) == null) { refusedPage(svc, x, who, 403, t("This request was used already, or it ran out. Start again from the app.")); return; }
         String code = AccountStore.secret(32);
         ObjectNode c = a.json();
@@ -713,7 +717,7 @@ final class AppSignIn {
         if (p.get("resource") != null && !b.path("resource").asText().equals(ours(p.get("resource")))) { oauthJson(x, 400, oauthError("invalid_target", "resource is not the address the code was asked for.")); return; }
         String account = b.path("account").asText(), library = b.path("library").asText(), level = b.path("level").asText();
         if (!mayNow(store, account, library, level)) { oauthJson(x, 400, oauthError("invalid_grant", "The person may no longer open that library so.")); return; }
-        if (store.appConnections(account).size() >= MOST) { oauthJson(x, 400, oauthError("invalid_grant", "The person has " + MOST + " connected apps already.")); return; }   // approved several before turning one in (L9)
+        if (standing(store, account).size() >= MOST) { oauthJson(x, 400, oauthError("invalid_grant", "The person has " + MOST + " connected apps already.")); return; }   // approved several before turning one in (L9)
         AccountStore.AppConnection made = new AccountStore.AppConnection("C-" + AccountStore.id("").substring(0, 12), account, library, level, client, b.path("name").asText(""), b.path("site").asText(""), b.path("resource").asText(), now, now);
         String access = ACCESS + AccountStore.secret(32), refresh = REFRESH + AccountStore.secret(32);
         if (!store.appCodeRedeem(hash(code), made, hash(access), now + ACCESS_MS, hash(refresh), now)) {   // another turned it in a moment before: both end
@@ -814,9 +818,20 @@ final class AppSignIn {
 
     // ---- the account page, the command line ----
 
+    /**
+     * A person's connections that stand: every one but those to a library that is out of service. An app connected to a library
+     * that was let go opens nothing; before 0.8.12 it was still listed on the person's account page as connected, and counted
+     * against the most they may have. It is kept, and stands again if whoever runs the service brings the library back.
+     */
+    static List<AccountStore.AppConnection> standing(AccountStore store, String account) throws IOException {
+        List<AccountStore.AppConnection> out = new ArrayList<>();
+        for (AccountStore.AppConnection c : store.appConnections(account)) { AccountStore.Library l = store.library(c.library()); if (l == null || !l.gone()) out.add(c); }
+        return out;
+    }
+
     /** "Connected apps" on the account page: each connection, with Remove; shown while apps sign in here, or while the person has one. */
     static void section(StringBuilder b, AccountService svc, AccountStore.Account me) throws IOException {
-        List<AccountStore.AppConnection> all = svc.store.appConnections(me.id());
+        List<AccountStore.AppConnection> all = standing(svc.store, me.id());
         if (all.isEmpty() && !on()) return;
         int days = idleDays();
         b.append("<h2>").append(t("Connected apps")).append("</h2><p class=\"k\">");
@@ -852,7 +867,7 @@ final class AppSignIn {
         List<String> out = new ArrayList<>();
         for (AccountStore.AppConnection c : store.appConnections(account)) {
             AccountStore.Library l = store.library(c.library());
-            out.add("app \"" + (c.name().isEmpty() ? "(no name)" : c.name()) + "\" (" + (c.site().isEmpty() ? "a program on their computer" : c.site()) + "), " + (l == null ? c.library() : l.name()) + ", "
+            out.add("app \"" + (c.name().isEmpty() ? "(no name)" : c.name()) + "\" (" + (c.site().isEmpty() ? "a program on their computer" : c.site()) + "), " + (l == null ? c.library() : l.name() + (l.gone() ? " (out of service)" : "")) + ", "
                     + (c.level().equals(Statement.READ) ? "reads" : "reads and writes") + ", connected " + Instant.ofEpochMilli(c.madeAt()).atZone(ZoneId.systemDefault()).toLocalDate() + ", last used " + Instant.ofEpochMilli(c.usedAt()).atZone(ZoneId.systemDefault()).toLocalDate());
         }
         return out;

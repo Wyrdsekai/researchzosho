@@ -140,8 +140,9 @@ class AcquisitionsTest {
     @Test
     void urlExtractionStripsTrailingPunctuationAndDedupes() {
         var urls = Acquisitions.urls("see https://a.org/x), then (https://b.org/y]. "
-                + "again https://a.org/x.");
-        assertEquals(List.of("https://a.org/x", "https://b.org/y"), urls);
+                + "again https://a.org/x. Also - not supported by https://a.org/x: and `https://c.org:8080/z`: "
+                + "and raw/repos/demo/src/App.java:10-20.");
+        assertEquals(List.of("https://a.org/x", "https://b.org/y", "https://c.org:8080/z", "raw/repos/demo/src/App.java:10-20"), urls);
     }
 
     @Test

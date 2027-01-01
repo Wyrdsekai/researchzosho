@@ -146,6 +146,10 @@ fun Test.suite(home: String, emptied: TaskProvider<Delete>) {
     // and openrouter.ai's price list is not read when a test adds an OpenRouter entry with no prices (PriceList.FETCH): a test of the
     // reading serves the list on the loopback and stands the fetch in.
     systemProperty("researchzosho.pricelist", "off")
+    // and model lookup does not scan this box's local ports or ask Hugging Face Hub during the suite (ModelLookup): tests stand them in.
+    systemProperty("researchzosho.model_lookup", "off")
+    // and CodeZaiku auto-detection does not launch this box's codezaiku binary during the suite (CodeZaiku): tests stand it in.
+    systemProperty("researchzosho.codezaiku", "off")
     // and openrouter.ai's key address is not asked what is left on a key before a run (ProviderLeft.WAIT): the test of that line answers
     // with a stand-in of its own
     systemProperty("researchzosho.provider_left", "off")
@@ -171,7 +175,7 @@ fun Test.suite(home: String, emptied: TaskProvider<Delete>) {
     maxHeapSize = "2g"
     systemProperty("user.home", testHome.path)
     // classes in parallel JVMs, each with a home of its own under this one (ForkHome): -PtestForks=N or RZ_TEST_FORKS=N; by default half
-    // the machine's processors, at least two and at most four (GitHub's four-core and three-core runners take 2, the Mac mini 4). lain's chain and gates say 3: its
+    // the machine's processors, at least two and at most four (GitHub's four-core and three-core runners take 2, the Mac mini 4). The build box's chain and gates say 3: its
     // cores are shared with the owner's work and the live library. One less than the processors (3 on four) left a four-core runner
     // with nothing to spare, and tests that count on a step taking under a quarter of a second failed there (0.8.1's public CI).
     maxParallelForks = ((findProperty("testForks") ?: System.getenv("RZ_TEST_FORKS"))?.toString()?.toIntOrNull()

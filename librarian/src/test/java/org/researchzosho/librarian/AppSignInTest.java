@@ -134,6 +134,89 @@ class AppSignInTest {
         }
     }
 
+    /**
+     * A library let go: the app connected to it and the key made for it open nothing, and the person's account page no longer shows
+     * them as if they did (until 0.8.12 both stayed listed, and the app counted against the most a person may connect). Whoever runs the
+     * service sees them marked; brought back, the library has them again.
+     */
+    @Test
+    void anAppAndAKeyOfALibraryLetGoOpenNothingAndAreNotShownAsStanding(@TempDir Path tmp) throws Exception {
+        start(tmp);
+        Person ada = person("Ada");
+        AccountStore.Library other = AccountService.newLibrary(store, AccountService.root(), ada.account(), "Tide tables");
+        String client = app("Harbour app", CALLBACK);
+        String token = connect(ada, client, SITE + "/mcp", other.id() + ":write").path("access_token").asText();
+        String stays = connect(ada, client, SITE + "/mcp", ada.library().id() + ":read").path("access_token").asText();
+        String key = store.mintKey(ada.account().id(), other.id(), "write", "the tide program").secret();
+        assertEquals(200, mcp("/mcp", token, rpc(1, "tools/list", null)).statusCode());
+        assertEquals(200, send("POST", "/v1/status", "{}", "Content-Type", "application/json", "Authorization", "Bearer " + key).statusCode());
+        String before = ada.browser().get("/account").body();
+        assertTrue(before.contains("the tide program") && before.split("<q>Harbour app</q>", -1).length == 3, "the key and both connections are on her page: " + before);
+        assertEquals(2, AppSignIn.standing(store, ada.account().id()).size());
+        // she lets the library go, on her account page
+        HttpResponse<String> gone = ada.browser().post("/account", "op=library-let-go&library=" + enc(other.id()) + "&confirm=yes");
+        assertEquals(303, gone.statusCode(), gone.body());
+        assertTrue(store.library(other.id()).gone(), store.library(other.id()).state());
+        assertTrue(List.of(401, 403).contains(mcp("/mcp", token, rpc(1, "tools/list", null)).statusCode()), "the app opens nothing");
+        assertEquals(403, send("POST", "/v1/status", "{}", "Content-Type", "application/json", "Authorization", "Bearer " + key).statusCode(), "nor does the key");
+        assertEquals(200, mcp("/mcp", stays, rpc(1, "tools/list", null)).statusCode(), "her other library's connection stands");
+        String after = ada.browser().get("/account").body();
+        assertFalse(after.contains("the tide program"), "the key of the library let go is not shown as a key she has: " + after);
+        assertEquals(2, after.split("<q>Harbour app</q>", -1).length, "one connection is shown, the one that stands: " + after);
+        assertEquals(1, AppSignIn.standing(store, ada.account().id()).size(), "and one is counted");
+        assertEquals(2, store.appConnections(ada.account().id()).size(), "the other is kept, not ended");
+        // whoever runs the service sees which is which
+        List<String> lines = AppSignIn.lines(store, ada.account().id());
+        assertEquals(1, lines.stream().filter(l -> l.contains(other.name() + " (out of service)")).count(), lines.toString());
+        assertEquals(1, lines.stream().filter(l -> !l.contains("(out of service)")).count(), lines.toString());
+        // brought back: hers again, as they were
+        store.libraryState(other.id(), "active");
+        String back = ada.browser().get("/account").body();
+        assertTrue(back.contains("the tide program") && back.split("<q>Harbour app</q>", -1).length == 3, back);
+    }
+
+    /**
+     * A service's own terms and privacy policy (0.8.12): whoever runs it sets their addresses, and every page the service answers itself
+     * links to them, the sign-in page among them; an app reads them in the sign-in's description. Unset, nothing is linked or said, and
+     * nothing but a web address is ever written into a page.
+     */
+    @Test
+    void theServicesTermsAndPrivacyPolicyAreLinkedOnItsOwnPagesAndToldToAnApp(@TempDir Path tmp) throws Exception {
+        start(tmp);
+        Person ada = person("Ada");
+        String bare = new Browser().get("/login").body();
+        assertFalse(bare.contains(">Terms</a>") || bare.contains(">Privacy policy</a>"), "unset: no link: " + bare);
+        JsonNode none = M.readTree(send("GET", AppSignIn.SERVER_DOC, null).body());
+        assertTrue(none.path("op_tos_uri").isMissingNode() && none.path("op_policy_uri").isMissingNode(), none.toString());
+        set(AccountPages.TERMS, "https://service.example/terms?v=2&lang=en");
+        set(AccountPages.PRIVACY, "https://service.example/privacy");
+        String terms = "<a href=\"https://service.example/terms?v=2&amp;lang=en\">Terms</a>", privacy = "<a href=\"https://service.example/privacy\">Privacy policy</a>";
+        Map<String, String> pages = new LinkedHashMap<>();
+        pages.put("the sign-in page", new Browser().get("/login").body());
+        pages.put("a join link that does not open", new Browser().get("/join?code=nothing").body());
+        pages.put("the account page", ada.browser().get("/account").body());
+        pages.put("the page that asks to connect an app", ada.browser().get(query(app("An app", CALLBACK), CALLBACK, SITE + "/mcp", null, "s-1")).body());
+        for (var p : pages.entrySet()) {
+            assertTrue(p.getValue().contains(terms) && p.getValue().contains(privacy), p.getKey() + " links to both: " + p.getValue());
+            assertTrue(p.getValue().indexOf(terms) > p.getValue().indexOf("<footer>"), p.getKey() + ": in the page's foot");
+        }
+        JsonNode told = M.readTree(send("GET", AppSignIn.SERVER_DOC, null).body());
+        assertEquals("https://service.example/terms?v=2&lang=en", told.path("op_tos_uri").asText());
+        assertEquals("https://service.example/privacy", told.path("op_policy_uri").asText());
+        // one of the two alone
+        set(AccountPages.TERMS, null);
+        String one = new Browser().get("/login").body();
+        assertTrue(one.contains(privacy) && !one.contains(">Terms</a>"), one);
+        // a setting takes a web address alone, and a value that is none (written into the store by another road) is never a link
+        assertFalse(Settings.refuse(Settings.named("accounts_terms"), "javascript:alert(1)").isEmpty());
+        assertFalse(Settings.refuse(Settings.named("accounts_privacy"), "a page of ours").isEmpty());
+        assertEquals("", Settings.refuse(Settings.named("accounts_privacy"), "https://service.example/privacy"));
+        set(AccountPages.TERMS, "javascript:alert(1)");
+        String odd = new Browser().get("/login").body();
+        assertFalse(odd.contains("javascript:") || odd.contains(">Terms</a>"), odd);
+        assertTrue(M.readTree(send("GET", AppSignIn.SERVER_DOC, null).body()).path("op_tos_uri").isMissingNode());
+    }
+
     record Person(AccountStore.Account account, AccountStore.Library library, Browser browser) { }
 
     /** A person with an account and a library of their own, signed in in a browser of their own (a sign-in is a proof that it is them, now). */
@@ -746,7 +829,9 @@ class AppSignInTest {
         // a library's own page, passed on: as the library sends it
         HttpResponse<String> library = ada.browser().get("/");
         assertEquals(200, library.statusCode(), library.body().substring(0, Math.min(300, library.body().length())));
-        assertFalse(library.headers().firstValue("X-Frame-Options").isPresent(), "a library's page is not the service's to change");
+        // it forbids being shown inside another site's page itself, as every page does since 0.8.12
+        assertEquals("DENY", library.headers().firstValue("X-Frame-Options").orElse(""), "a library's own page says it too");
+        assertTrue(library.headers().firstValue("Content-Security-Policy").orElse("").contains("frame-ancestors 'none'"), library.headers().map().toString());
         set(RateLimits.Limit.PAGES.setting(), "1 per minute");
         Browser busy = new Browser(); busy.cookies.putAll(ada.browser().cookies);
         busy.get("/account");

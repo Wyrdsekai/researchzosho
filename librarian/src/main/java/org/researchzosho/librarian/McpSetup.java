@@ -191,7 +191,7 @@ final class McpSetup {
     static String describe(LibraryStore store, McpServers.Server s, String answer) {
         StringBuilder b = new StringBuilder();
         McpServers.Preset p = McpServers.presetOf(s);
-        b.append(s.name).append(" — ").append(p != null ? p.title() + ", at " + s.url : s.stdio() ? "a program this computer starts: " + s.where() : "a server at " + s.url).append(".\n");
+        b.append(s.name).append(" — ").append(p != null ? (p.stdio() ? p.title() + ": " + s.where() : p.title() + ", at " + s.url) : s.stdio() ? "a program this computer starts: " + s.where() : "a server at " + s.url).append(".\n");
         if (answer != null) b.append("  ").append(answer.isEmpty() ? "It answers" + (s.protocol.isBlank() ? "" : " (MCP " + s.protocol + (s.serverInfo.isBlank() ? "" : ", " + Untrusted.line(s.serverInfo, 60)) + ")") + "." : answer).append('\n');
         else if (!s.lastError.isBlank()) b.append("  The last time it was asked, it did not answer: ").append(s.lastError).append('\n');
         if (!s.stdio() && !s.keySetting.isBlank()) b.append("  ").append(keyLine(s)).append('\n');
@@ -261,6 +261,14 @@ final class McpSetup {
         s.name = name;
         s.added = Instant.now().toString().replaceFirst("\\.\\d+Z$", "Z");
         if (old != null) { s.allowed = old.allowed; s.forbidden = old.forbidden; s.readers = old.readers; s.cap = old.cap; s.tools = old.tools; }
+        if (command.isEmpty() && url.isEmpty() && preset != null && preset.stdio()) {
+            if (Hosted.on(store) || Hosted.any()) throw ProtocolError.forbidden(Pages.t(Hosted.MACHINE));
+            List<String> resolved = preset.name().equals("codezaiku") ? CodeZaiku.mcpCommand() : List.of();
+            if (resolved.isEmpty()) throw ProtocolError.unavailable(CodeZaiku.notInstalledMessage());
+            command.addAll(resolved);
+            s.preset = preset.name();
+            if (!args.has("timeout")) s.timeoutSeconds = 180;
+        }
         if (!command.isEmpty()) {
             s.transport = "stdio"; s.command = command;
             args.path("env").properties().forEach(e -> s.env.put(e.getKey(), e.getValue().asText("")));
@@ -285,7 +293,7 @@ final class McpSetup {
         }
         if (args.has("readers")) s.readers = args.path("readers").asBoolean(false);
         if (args.has("links")) s.links = args.path("links").asBoolean(false);
-        else if (old == null) s.links = !s.preset.isBlank();   // a search engine's server the library knows by name finds things outside; a keeper's own server is not taken to
+        else if (old == null) s.links = !s.preset.isBlank() && !s.stdio();   // a search engine's server the library knows by name finds things outside; a keeper's own or stdio server is not taken to
         if (args.has("cap")) s.cap = Math.max(0, args.path("cap").asInt(0));
         if (args.has("timeout")) s.timeoutSeconds = Math.max(1, Math.min(3600, args.path("timeout").asInt(60)));
         String value = args.path("header_value").asText("").strip();
@@ -324,7 +332,7 @@ final class McpSetup {
 
     static McpServers.Preset hostPreset(String url) {
         String h = McpServers.host(url);
-        for (McpServers.Preset p : McpServers.presets()) if (h.equalsIgnoreCase(McpServers.host(p.url()))) return p;
+        for (McpServers.Preset p : McpServers.presets()) if (!p.stdio() && h.equalsIgnoreCase(McpServers.host(p.url()))) return p;
         return null;
     }
 
@@ -389,7 +397,7 @@ final class McpSetup {
 
     static final String USAGE = "usage: researchzosho mcp add <name> -- <command and its arguments…>   a server this computer starts\n"
             + "       researchzosho mcp add <name> <https address> [--header-key <setting>] [--header <name>]   a server at an address\n"
-            + "       researchzosho mcp add exa | tavily   a search engine's server, by its name alone\n"
+            + "       researchzosho mcp add exa | tavily | codezaiku   a built-in preset, by its name alone\n"
             + "       (add also takes --env NAME=VALUE, --readers, --links, --cap <calls a month>, --timeout <seconds>)\n"
             + "       researchzosho mcp list · tools <name> · call <name> <tool> [<arguments as JSON>] · remove <name>\n"
             + "       researchzosho mcp allow <name> <tool> · forbid <name> <tool> · readers <name> on|off · links <name> on|off · cap <name> <calls>|off";

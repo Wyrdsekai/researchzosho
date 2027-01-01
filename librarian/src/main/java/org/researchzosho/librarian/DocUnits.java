@@ -131,6 +131,7 @@ public final class DocUnits {
      */
     static Doc pdf(PdfReading.Read r, String name) {
         List<Unit> out = new ArrayList<>();
+        int tableId = 0;
         for (PdfLayout.Page p : r.pages()) {
             for (PdfLayout.Block b : p.blocks()) {   // a page not read holds no blocks, or only the lines of a garbled page that are words
                 String t = b.text().strip();
@@ -140,6 +141,18 @@ public final class DocUnits {
                     case PdfLayout.HEADING -> out.add(Unit.heading(b.level() <= 1 ? 2 : 3, t));
                     case PdfLayout.CAPTION -> out.add(Unit.of(CAPTION, t));
                     case PdfLayout.PARA -> out.add(Unit.of(PARA, t));
+                    case PdfLayout.TABLE -> {
+                        tableId++;
+                        int rowIdx = -1;
+                        for (String line : t.split("\n")) {
+                            String s = line.strip();
+                            if (s.length() <= 1 || !s.startsWith("|") || !s.endsWith("|") || TABLE_SEP.matcher(s).matches()) continue;
+                            rowIdx++;
+                            for (String cell : s.substring(1, s.length() - 1).split("(?<!\\\\)\\|", -1)) {
+                                out.add(Unit.cell(tableId, rowIdx, rowIdx == 0, cell.strip().replace("\\|", "|")));
+                            }
+                        }
+                    }
                     default -> { }
                 }
             }

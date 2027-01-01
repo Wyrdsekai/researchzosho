@@ -79,14 +79,14 @@ class CiteCheckAttributionTest {
         List<CiteCheck.Ref> refs = shelves();
         String report = String.join("\n",
                 "The Kestrel Sound ferry closed in 1968, the year the Merrow causeway opened to road traffic, with the company's last annual report citing falling passenger numbers after 1962 as the reason. Three independent sources (Kestrel Sound Heritage, Port Aldwin Museum, Merrow Island Society) agree on this account [1][3][4].",
-                "A single page (coastal-facts.org) claims the MV Corrie sank in a storm on 9 November 1966 with 41 lives lost and that this caused the closure [2]. This claim is contradicted by the other three sources, which record the ferry still operating in 1968 (the museum's ticket collection shows a last sailing that year) [3].",
-                "2. The three other sources (Kestrel Sound Heritage, Port Aldwin Museum, Merrow Island Society) attribute the closure to the causeway opening and declining ridership, with no mention of a sinking [1][3][4].",
-                "The sole material conflict is whether the MV Corrie sank in November 1966. One source (coastal-facts.org) asserts this [2]; three independent sources (Kestrel Sound Heritage, Port Aldwin Museum, Merrow Island Society) contradict it by recording the ferry still operating in 1968 [1][3][4].",
+                "A single page (coastal-facts.org) claims the MV Corrie sank in a storm on 9 November 1966 with the loss of 41 lives [2]. This claim is answered by the museum page, which shows the last sailing in 1968 [3].",
+                "2. The three other sources (Kestrel Sound Heritage, Port Aldwin Museum, Merrow Island Society) report the Merrow causeway opened to road traffic in 1968 [1][3][4].",
+                "The sole material conflict is whether the MV Corrie sank in November 1966. One source (coastal-facts.org) asserts this [2]; three independent sources (Kestrel Sound Heritage, Port Aldwin Museum, Merrow Island Society) record the ferry ran until 1968 [1][3][4].",
                 "According to the Port Aldwin Museum (port-aldwin-museum.org), the last sailing was in 1968 [3].");
         CiteCheck.Outcome out = CiteCheck.run(store(), report, refs, literal, new Researcher.Budget(60));
         marksOnlyAfterCitations(out.text());
         for (String s : judged) assertFalse(s.matches("(?is).*(single page|independent sources|other sources|one source|according to).*"), "a framing was judged as the source's claim: " + s);
-        assertTrue(out.text().contains("A single page (coastal-facts.org) claims the MV Corrie sank in a storm on 9 November 1966 with 41 lives lost and that this caused the closure [2]. This"),
+        assertTrue(out.text().contains("A single page (coastal-facts.org) claims the MV Corrie sank in a storm on 9 November 1966 with the loss of 41 lives [2]. This"),
                 "what the single page says is what it says: no mark: " + out.text());
         assertTrue(out.text().contains("According to the Port Aldwin Museum (port-aldwin-museum.org), the last sailing was in 1968 [3]."), out.text());
         assertTrue(out.text().contains("agree on this account [1][3][4]."), "a framing with nothing to check after it is not judged: " + out.text());
@@ -136,7 +136,8 @@ class CiteCheckAttributionTest {
         String text = "The MV Corrie carried up to 220 passengers and twelve cars, as the heritage page records [1].\n"
                 + "The ferry was sold to a Norwegian owner in 1971, as the museum's page records [3].";
         CiteCheck.Outcome out = CiteCheck.run(store(), text, refs, literal, new Researcher.Budget(60));
-        assertEquals(List.of("The ferry was sold to a Norwegian owner in 1971 [3]"), List.copyOf(judged), "the judge reads the claim, never the attribution or a bare citation (the first claim stands by its own words in the page, with no judge)");
+        assertEquals(List.of("The MV Corrie carried up to 220 passengers and twelve cars [1]", "The ferry was sold to a Norwegian owner in 1971 [3]"),
+                List.copyOf(judged), "the judge reads each paraphrased numeric claim, never the attribution or a bare citation");
         assertEquals(2, out.checked(), out.problems().toString());
         assertEquals(1, out.supported());
         assertEquals(1, out.unsupported(), out.problems().toString());

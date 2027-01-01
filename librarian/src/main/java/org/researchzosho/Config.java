@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 
@@ -42,6 +43,8 @@ public final class Config {
 
     public static final String PREFIX = "RESEARCHZOSHO_";
     static final String LEGACY_PREFIX = "CODEZAIKU_";
+    /** ResearchZosho's own CodeZaiku-integration settings whose shorthand starts with {@code codezaiku.} and must not have {@link #LEGACY_PREFIX} stripped. */
+    private static final Set<String> CODEZAIKU_OWN_KEYS = Set.of("CODEZAIKU_MAX_USD", "CODEZAIKU_OPTIMIZE");
 
     /** Settings whose CodeZaiku spelling carried a {@code LIBRARIAN_} infix. */
     private static final Map<String, String> LEGACY_ALIAS = Map.of(
@@ -260,7 +263,10 @@ public final class Config {
         out.add(key);
         String alias = LEGACY_ALIAS.get(key);
         if (alias != null) out.add(alias);
-        if (key.startsWith(PREFIX)) out.add(LEGACY_PREFIX + key.substring(PREFIX.length()));
+        if (key.startsWith(PREFIX)) {
+            String rest = key.substring(PREFIX.length());
+            if (!CODEZAIKU_OWN_KEYS.contains(rest)) out.add(LEGACY_PREFIX + rest);
+        }
         return out;
     }
 
@@ -504,7 +510,7 @@ public final class Config {
     /** {@code drive}, {@code RESEARCHZOSHO_DRIVE} and {@code CODEZAIKU_DRIVE} name the same setting. */
     static String normalize(String key) {
         String k = key.trim().toUpperCase(Locale.ROOT).replace('.', '_').replace('-', '_');
-        if (k.startsWith(LEGACY_PREFIX)) k = k.substring(LEGACY_PREFIX.length());
+        if (k.startsWith(LEGACY_PREFIX) && !CODEZAIKU_OWN_KEYS.contains(k)) k = k.substring(LEGACY_PREFIX.length());
         if (k.startsWith(PREFIX)) k = k.substring(PREFIX.length());
         return PREFIX + k;
     }

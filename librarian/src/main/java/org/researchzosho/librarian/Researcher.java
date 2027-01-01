@@ -842,6 +842,39 @@ public final class Researcher {
     private Set<String> wallsSeenAtStart = null;
     private final AtomicInteger readsInRun = new AtomicInteger();   // shelf pages read this run — sources too
     private final Set<String> fetchedInRun = Collections.synchronizedSet(new LinkedHashSet<>());   // every source a worker read this run
+    private final AtomicInteger sourceFollowups = new AtomicInteger();   // workers bounced once to fetch sources they cited from search snippets alone
+    private final AtomicInteger loopBreaks = new AtomicInteger();   // ping-pong or stagnation loop interventions
+    private final Map<String, List<String>> capturedSeedsOf = new ConcurrentHashMap<>();   // long already-captured pages matching a round-2 gap
+
+    /**
+     * HTTP(S) URLs a worker cited in its notes (or summary when notes hold none) that were neither fetched in this run
+     * nor already failed. Returns empty if any cited web source was actually fetched.
+     */
+    List<String> unfetchedCitedUrls(List<String> noteSources, String summary, Set<String> fetchedCanonHere, Set<String> failedUrls) {
+        Set<String> cited = new LinkedHashSet<>();
+        if (noteSources != null) {
+            for (String s : noteSources) cited.addAll(Acquisitions.urls(s));
+        }
+        if (cited.isEmpty() && summary != null && !summary.isBlank()) {
+            cited.addAll(Acquisitions.urls(summary));
+        }
+        if (cited.isEmpty()) return List.of();
+        Set<String> fetchedCanon = new HashSet<>(fetchedCanonHere);
+        synchronized (fetchedInRun) {
+            for (String u : fetchedInRun) fetchedCanon.add(Fetch.canonical(u));
+        }
+        List<String> unfetched = new ArrayList<>();
+        for (String u : cited) {
+            String canon = Fetch.canonical(u);
+            if (fetchedCanon.contains(canon)) return List.of(); // at least one cited web source was actually read
+            if (store != null) {
+                try { if (RawCapture.find(store, u) != null) return List.of(); } catch (IOException ignored) { }
+            }
+            if (failedUrls != null && failedUrls.contains(canon)) continue;
+            unfetched.add(u);
+        }
+        return unfetched;
+    }
     private final AtomicInteger servedFromRun = new AtomicInteger();   // fetches answered from a page another reader read this run
 
     /**
@@ -864,10 +897,18 @@ public final class Researcher {
             String[] r = RawCapture.read(rp);
             String text = r[2] == null ? "" : r[2];
             String find = args.path("find").asText("").strip();
-            int at = find.isEmpty() ? -1 : text.toLowerCase(Locale.ROOT).indexOf(find.toLowerCase(Locale.ROOT));
-            int from = at < 0 ? 0 : Math.max(0, at - PAGE_CHARS / 3);
-            String body = text.substring(from, Math.min(text.length(), from + PAGE_CHARS));
-            return "source: " + hit + (r[1] == null || r[1].isEmpty() ? "" : " — " + r[1]) + "\n(read earlier this run by another reader; the same page, from the library's copy)\n" + body;
+            int offset = Math.max(0, args.path("offset").asInt(0));
+            String body;
+            if (offset > 0) {
+                body = WebFetchTool.sliceOrExcerpt(text, find, offset);
+            } else {
+                int at = find.isEmpty() ? -1 : text.toLowerCase(Locale.ROOT).indexOf(find.toLowerCase(Locale.ROOT));
+                int from = at < 0 ? 0 : Math.max(0, at - PAGE_CHARS / 3);
+                body = text.substring(from, Math.min(text.length(), from + PAGE_CHARS));
+            }
+            String rangeNote = WebFetchTool.sliceHint(text.length(), offset, body.length());
+            return "source: " + hit + (r[1] == null || r[1].isEmpty() ? "" : " — " + r[1])
+                    + "\n(read earlier this run by another reader; served from the library's cached copy)\n" + body + rangeNote;
         } catch (Exception e) { return null; }
     }
 
@@ -1071,6 +1112,18 @@ public final class Researcher {
     public static Drive watchedJudge(String workersDrive, String workersModel, Declines.Notes notes) {
         String[] seat = judgeSeat(workersDrive, workersModel);
         return watched(seat[0], seat[1], "judge", notes);
+    }
+
+    /** A named entry's drive, watched for declines and wrapped with its opt-in availability fallback chain when configured. */
+    public static Drive watchedEntry(ModelEntries.Entry entry, LibraryStore store, String seat, Declines.Notes notes, Consumer<FallbackDrive.Switch> onSwitch) {
+        if (entry == null) return watched(Config.get("RESEARCHZOSHO_DRIVE", "http://localhost:8080"), Config.get("RESEARCHZOSHO_MODEL", "local-model"), seat, notes);
+        return FallbackDrive.wrap(entry, store, e -> watched(e.drive(), e.model(), seat, notes), onSwitch);
+    }
+
+    /** A named entry's calm chat drive, watched for declines and wrapped with its opt-in availability fallback chain when configured. */
+    public static Drive watchedChatEntry(ModelEntries.Entry entry, LibraryStore store, Consumer<FallbackDrive.Switch> onSwitch) {
+        if (entry == null) return watchedChat(Config.get("RESEARCHZOSHO_DRIVE", "http://localhost:8080"), Config.get("RESEARCHZOSHO_MODEL", "local-model"));
+        return FallbackDrive.wrap(entry, store, e -> watchedChat(e.drive(), e.model()), onSwitch);
     }
 
     /** The conversation's seat (calm, the judgment seat when one is set), watched. */
@@ -1292,6 +1345,7 @@ public final class Researcher {
         unaffordableFromPlan.clear();
         int rounds = 0;
         seedsOf.clear();
+        capturedSeedsOf.clear();
         for (int round = 1; round <= ROUNDS && !open.isEmpty(); round++) {
             rounds = round;
             // With a deadline and a second round possible, the first round stops at three fifths of the time, so the
@@ -1337,7 +1391,12 @@ public final class Researcher {
                         + (windDown > 0 ? " once " + RunPictures.minutes(windDown) + " min are kept for them to finish their last turns and write their reports" : "") + " — recorded as open questions, not researched thinly");
                 break;
             }
-            for (String q : missing) { List<String> seeds = seedsFor(q, String.join("\n", evidence)); if (!seeds.isEmpty()) { seedsOf.put(q, seeds); log.accept("round " + (round + 1) + ": \"" + Acquisitions.compress(q, 50) + "\" starts from " + seeds.size() + " page(s) named in round " + round); } }
+            for (String q : missing) {
+                List<String> seeds = seedsFor(q, String.join("\n", evidence));
+                if (!seeds.isEmpty()) { seedsOf.put(q, seeds); log.accept("round " + (round + 1) + ": \"" + Acquisitions.compress(q, 50) + "\" starts from " + seeds.size() + " page(s) named in round " + round); }
+                List<String> captured = capturedSeedsFor(q);
+                if (!captured.isEmpty()) { capturedSeedsOf.put(q, captured); log.accept("round " + (round + 1) + ": \"" + Acquisitions.compress(q, 50) + "\" matches " + captured.size() + " already-captured page(s) in raw/"); }
+            }
             open.addAll(missing);
             subsAsked.addAll(missing);
             subCount += missing.size();
@@ -1404,6 +1463,23 @@ public final class Researcher {
         if (entry != null) { runStats.put("model_entry", entry.name()); runStats.put("model", entry.model()); runStats.put("host", entry.host()); if (entry.prices() != null) runStats.put("cost", Math.round(wholeCost() * 100) / 100.0); }
         runStats.put("fetches_distinct", fetchedInRun.size());
         runStats.put("fetches_served_from_run", servedFromRun.get());
+        if (sourceFollowups.get() > 0) runStats.put("worker_source_followups", sourceFollowups.get());
+        if (loopBreaks.get() > 0) runStats.put("loop_breaks", loopBreaks.get());
+        List<FallbackDrive.Switch> fbSwitches = new ArrayList<>();
+        if (drive instanceof FallbackDrive fd) fbSwitches.addAll(fd.switches());
+        if (judge instanceof FallbackDrive fd && judge != drive) fbSwitches.addAll(fd.switches());
+        if (!fbSwitches.isEmpty()) {
+            ArrayNode arr = runStats.putArray("model_fallbacks");
+            StringBuilder fbNote = new StringBuilder("## Model failover\n\n");
+            for (FallbackDrive.Switch sw : fbSwitches) {
+                arr.add(sw.summary());
+                String line = "Model failover: " + sw.summary() + ".";
+                notes.add(line);
+                log.accept(line);
+                fbNote.append("- ").append(sw.summary()).append('\n');
+            }
+            answer = answer + "\n\n" + fbNote.toString().strip();
+        }
         runStats.put("shelf_reads", readsInRun.get());
         // what the checks made of the report, for the filing: whether its write-up answered the question, and whether it waits for the keeper's eye
         runStats.put("topic", syn.topic() == null ? "" : syn.topic().word());
@@ -2196,7 +2272,7 @@ public final class Researcher {
             props.putObject("original").put("type", "string").put("description", "the sentence as flagged");
             props.putObject("revised").put("type", "string").put("description", "the sentence as it should read; empty to leave it out");
             props.putObject("why").put("type", "string").put("description", "what the evidence supports");
-            p.putArray("required").add("revised");
+            p.putArray("required").add("n").add("revised");
             return p;
         }
         @Override public String execute(JsonNode args) { calls.add(args); return "noted"; }
@@ -2285,15 +2361,32 @@ public final class Researcher {
             if (!tool.name().equals(call.path("function").path("name").asText())) continue;
             tool.execute(parseArgs(call.path("function").path("arguments")));
         }
-        // each proposal to its sentence: by number, else by its words
+        // each proposal to its sentence: by number, else by its words; if a model emitted unindexed calls
+        // in 1-to-1 correspondence with the remaining slots, align them positionally (each still goes through the check)
+        boolean[] assigned = new boolean[sent.size()];
+        List<JsonNode> unindexed = new ArrayList<>();
         for (JsonNode c : tool.calls) {
             int i = c.path("n").asInt(0) - 1;
             if (i < 0 || i >= sent.size()) {
                 String orig = foldWords(c.path("original").asText(""));
                 for (int j = 0; j < sent.size() && i < 0; j++) { String f = foldWords(sent.get(j).sentence()); if (!orig.isEmpty() && (f.equals(orig) || (orig.length() >= 20 && (f.contains(orig) || orig.contains(f))))) i = j; }
+                if (i < 0 && !c.has("n") && orig.isEmpty() && c.has("revised") && c.get("revised").isTextual()) { unindexed.add(c); continue; }
             }
             if (i < 0 || i >= sent.size()) continue;
+            assigned[i] = true;
             revised[from + i] = c.path("revised").asText("").strip(); why[from + i] = c.path("why").asText("").strip();
+        }
+        if (!unindexed.isEmpty()) {
+            List<Integer> open = new ArrayList<>();
+            for (int j = 0; j < sent.size(); j++) if (!assigned[j]) open.add(j);
+            if (open.size() == unindexed.size()) {
+                for (int uIdx = 0; uIdx < open.size(); uIdx++) {
+                    int slot = open.get(uIdx);
+                    JsonNode c = unindexed.get(uIdx);
+                    revised[from + slot] = c.path("revised").asText("").strip();
+                    why[from + slot] = c.path("why").asText("").strip();
+                }
+            }
         }
         return null;
     }
@@ -2843,7 +2936,13 @@ public final class Researcher {
         if (databases && Databases.any()) { byName.put("db_schema", new DbSchemaTool()); byName.put("db_query", new DbQueryTool(store)); }
         if (store != null) { byName.put("read_pages", new PagesTool(store, held())); byName.put("product_safety", new ProductSafetyTool(store)); byName.put("my_shelf", new MyShelfTool(store)); }
         List<String> repos = store == null ? List.of() : codeSettles(ask, CodeTool.reposIn(store, ask.question()));
-        if (!repos.isEmpty()) byName.put("read_code", new CodeTool(store, repos));
+        if (!repos.isEmpty()) {
+            byName.put("read_code", new CodeTool(store, repos));
+            if (CodeZaiku.available() && !Hosted.on(store)) {
+                byName.put("repo_map", new CodeZaikuTools.MapTool(store, repos));
+                byName.put("repo_impact", new CodeZaikuTools.ImpactTool(store, repos));
+            }
+        }
         boolean picturesOffered = pictures.offered(ask);
         if (picturesOffered) for (Tool t : pictures.toolsFor(sub)) byName.put(t.name(), t);   // image_search and image_judge (0.7.0): a picture judged yes is kept and is evidence
         byName.put(notebook.name(), notebook);
@@ -2854,9 +2953,9 @@ public final class Researcher {
         boolean findOne = Fields.goalsForRun(store, ask).stream().anyMatch(g -> g.name().equals("choose")) && YoutubeProfile.findOne(ask.question());
         if (findOne) { for (String n : RANKED_SEARCHES) byName.remove(n); places = Map.of(); }
         List<Instrument> table = Instruments.forRun(store, byName, places, ask, priorArt);   // the grouped names join the old ones in one table
-        // the keeper's MCP servers' tools that research may call, the ones that match this sub-question best on a small model's table; a shelves-only ask reaches no outside server
+        // the keeper's MCP servers' tools that research may call, with read-only overflow discovery on large frontier models when more tools exist than fit directly
         Set<String> mcp = new HashSet<>();
-        if (store != null && ask.web()) for (Instrument i : McpSources.pick(McpSources.instruments(store, mcpFor), ask.question() + " " + untagged(sub), brain.tier())) { table.add(i); mcp.add(i.name()); }
+        if (store != null && ask.web()) for (Instrument i : McpSources.pickWithOverflow(McpSources.instruments(store, mcpFor), ask.question() + " " + untagged(sub), brain.tier(), drive == null ? "" : drive.model())) { table.add(i); mcp.add(i.name()); }
         for (Instrument i : table) byName.putIfAbsent(i.name(), i.asTool());
         Goal goal = goalOf(sub);   // a sub-question a worker chose to pursue carries its goal's rules
         BooleanSupplier exhausted = ask.web() ? tools.exhausted() : () -> false;
@@ -2869,9 +2968,11 @@ public final class Researcher {
                 + "\n\n" + brain.preamble(table) + runGoals(ask, goal) + conventionRules(ask) + (goal == null ? "" : "\n\nTHIS SUB-QUESTION CARRIES THE GOAL " + goal.name() + ": " + goal.words() + (goal.decisionRules().isBlank() ? "" : " " + goal.decisionRules())));
         List<String> seeds = seedsOf.getOrDefault(sub, List.of());
         String seedBlock = seeds.isEmpty() ? "" : "\n\nPAGES NAMED IN THE FIRST ROUND AND NOT YET READ — start with web_fetch on these, and search only for what they do not settle:\n- " + String.join("\n- ", seeds);
+        List<String> capturedSeeds = capturedSeedsOf.getOrDefault(sub, List.of());
+        String capturedBlock = capturedSeeds.isEmpty() ? "" : "\n\nALREADY CAPTURED IN THIS RUN — these long pages in the library's cache mention terms from this gap; check them with web_fetch (using a specific `find` or `offset`) before running new web searches:\n- " + String.join("\n- ", capturedSeeds);
         history.addObject().put("role", "user").put("content",
                 "RESEARCH QUESTION (the whole ask, for context):\n" + ask.question()
-                + "\n\nYOUR SUB-QUESTION — research THIS, and only this:\n" + untagged(sub) + seedBlock
+                + "\n\nYOUR SUB-QUESTION — research THIS, and only this:\n" + untagged(sub) + seedBlock + capturedBlock
                 + "\n\n" + (priorArt && byName.containsKey("patents") ? priorArtStart() : startWith(ask, sub, seeds.isEmpty(), byName.containsKey("record_search"))) + " Note every fact the moment a fetched source shows it.");
         ArrayNode all = marked(toolsArray(byName.values()), mark);
         ArrayNode onlyDone = marked(toolsArray(List.of(done)), mark);
@@ -2879,9 +2980,12 @@ public final class Researcher {
         boolean closingNoteOffered = false;
         int cap = budget.roundCap() > 0 ? budget.roundCap() : Math.min(WORKER_TURNS, Math.max(2, budget.perWorkerCap()));
         Map<String, Integer> spins = new HashMap<>();
+        LoopGuard loopGuard = new LoopGuard();
         Map<String, Integer> calls = new LinkedHashMap<>();
-        boolean finished = false, bounced = false, noteBounced = false;
+        boolean finished = false, bounced = false, noteBounced = false, sourcesBounced = false;
         int fetchedHere = 0;
+        Set<String> failedUrls = new HashSet<>();
+        Set<String> fetchedCanonHere = new HashSet<>();
         int turnsRun = 0;
         int nctx = drive.contextWindow();
         boolean traced = trace != null && trace.on();
@@ -2908,7 +3012,9 @@ public final class Researcher {
                         ? "The searches stopped surfacing new sources. Call done now with your summary."
                         : "This is your last turn. Call done now with your summary of what the sources established.");
             }
-            trimHistory(history, nctx);
+            ArrayNode offeredTools = deadline ? (closingNote ? noteAndDone : onlyDone) : all;
+            double activeScale = driveAddress != null ? scaleOf(driveAddress, drive.model()) : tokenScale;
+            trimHistory(history, offeredTools, nctx, CLEAR_AT, clearTo(), KEPT_TURNS, activeScale);
             ObjectNode assistant;
             long[] called = CALLED.get();
             called[0] = 0; called[1] = 0;   // this turn's model calls, measured on the run's clock (turnMeasured)
@@ -2917,7 +3023,7 @@ public final class Researcher {
                 try (var step = Declines.step("research this sub-question with the tools, note what the sources show, and finish with a summary: " + Acquisitions.compress(sub, 300), true)) {
                     // a light decision through the brain: the loop's own call around the model, the brain's tools beside the table's except on the deadline turn
                     Brain.Context ctx = new Brain.Context(ask, goal == null ? "" : goal.name(), List.of(), table, budget, List.of(), history);
-                    assistant = brain.decide(ctx, Brain.Weight.LIGHT, this::chat, deadline ? (closingNote ? noteAndDone : onlyDone) : all, workerOutBudget(history, nctx), deadline ? Set.of() : Brain.BRAIN_TOOLS).assistant();
+                    assistant = brain.decide(ctx, Brain.Weight.LIGHT, this::chat, offeredTools, workerOutBudget(history, nctx), deadline ? Set.of() : Brain.BRAIN_TOOLS).assistant();
                 }
             } catch (Stopped e) {
                 throw e;   // a person stopped the run: out of the worker, out of the round, out of the run
@@ -2952,6 +3058,7 @@ public final class Researcher {
                 String place = null;   // the place the table's search looked in
                 boolean ran = false;   // the tool itself was called: a bounced call is no search
                 Tool t = byName.get(name);
+                String loopNudge = null;
                 if (deadline && !done.name().equals(name) && !(closingNote && notebook.name().equals(name))) {
                     observation = "Only `done` is available on this turn."; how = "deadline";
                 } else if (Brain.BRAIN_TOOLS.contains(name)) {
@@ -2963,6 +3070,9 @@ public final class Researcher {
                     observation = "You already ran exactly this call; the result has not changed. Do something different: "
                             + "another query, another source, or note what you have and move on.";
                     how = "spin";
+                } else if ((loopNudge = loopGuard.beforeCall(name, args)) != null) {
+                    observation = loopNudge;
+                    how = "loop";
                 } else {
                     calls.merge(name, 1, Integer::sum);
                     ran = true;
@@ -3019,6 +3129,10 @@ public final class Researcher {
                 else if (ran && name.equals("search")) { if (place != null) logPlaceSearch(place, args, observation); }   // the table's search, under the place it looked in
                 else if (ran && name.equals(RunPictures.SEARCH)) logPlaceSearch("images", args, observation);   // a picture search is a search of the run, under its own place
                 observation = cut(observation);
+                if (ran) {
+                    String stag = loopGuard.afterCall(name, args, observation);
+                    if (!stag.isEmpty()) observation += stag;
+                }
                 if (lane != null && "web_search".equals(name) && !observation.startsWith("ERROR") && !lane.inLanguage(args.path("query").asText(""))) {
                     observation += lane.wrongLanguageNote();   // evidence, not a gate: the results stand, and the worker is told what they are
                 }
@@ -3035,21 +3149,43 @@ public final class Researcher {
                         noteBounced = true; cap += 2;
                         observation = "You read " + fetchedHere + " source(s) and noted nothing. Call note for each fact you will rely on "
                                 + "(claim, source URL, quote), then done again.";
+                    } else if (!sourcesBounced && !bounced && !deadline && !notebook.isEmpty() && ask.web() && byName.containsKey("web_fetch")
+                            && fetchedHere == 0
+                            && (calls.getOrDefault("web_search", 0) + calls.getOrDefault("search", 0) + calls.getOrDefault("scholar_search", 0)) > 0) {
+                        // Worker answered from search snippets without actually fetching its cited URLs:
+                        // give it one cheap follow-up in the same conversation rather than dropping or retrying the lane.
+                        List<String> unfetched = unfetchedCitedUrls(notebook.sources(), done.summary(), fetchedCanonHere, failedUrls);
+                        if (!unfetched.isEmpty()) {
+                            sourcesBounced = true; cap += 2;
+                            sourceFollowups.incrementAndGet();
+                            List<String> shown = unfetched.size() > 5 ? unfetched.subList(0, 5) : unfetched;
+                            observation = "None of the web source URL(s) you cited were actually fetched in this run: "
+                                    + String.join(", ", shown)
+                                    + ". Call web_fetch on at least one of them to verify your claims against the actual page, "
+                                    + "update your notes if needed, then call done again.";
+                        } else {
+                            finished = true;
+                        }
                     } else {
                         finished = true;
                     }
                 } else if (("read_pages".equals(name) || "read_code".equals(name) && "read".equals(args.path("op").asText(""))) && !observation.startsWith("ERROR")) {
                     fetchedHere++;   // a shelf document read is a source read: the note discipline and the gate count it
                     readsInRun.incrementAndGet();
-                } else if (mcp.contains(name) && observation.startsWith("source: ")) {
+                } else if ((mcp.contains(name) || McpSources.MCP_CALL.equals(name)) && observation.startsWith("source: ")) {
                     fetchedHere++;   // what an MCP server answered is a source read: the note discipline counts it, and a claim cited to its locator was read this run
                     String src = observation.substring(8).split(" — |\\n", 2)[0].strip();
                     if (!src.isEmpty()) fetchedInRun.add(src);
                     observation += "\n\n(Before your next step: note each fact this result showed — note(claim, source, quote), with its mcp:// locator or an address it names as the source.)";
+                } else if ("web_fetch".equals(name) && observation.startsWith("ERROR")) {
+                    String reqUrl = args.path("url").asText("").strip();
+                    if (!reqUrl.isEmpty()) failedUrls.add(Fetch.canonical(reqUrl));
                 } else if ("web_fetch".equals(name) && !observation.startsWith("ERROR")) {
                     fetchedHere++;
+                    String reqUrl = args.path("url").asText("").strip();
+                    if (!reqUrl.isEmpty()) fetchedCanonHere.add(Fetch.canonical(reqUrl));
                     String src = observation.startsWith("source: ") ? observation.substring(8).split(" — |\\n", 2)[0].strip() : "";
-                    if (!src.isEmpty()) fetchedInRun.add(src);
+                    if (!src.isEmpty()) { fetchedInRun.add(src); fetchedCanonHere.add(Fetch.canonical(src)); }
                     observation += "\n\n(Before your next search: note each fact this source showed — note(claim, source, quote). "
                             + "A fact you do not note is lost when your turns run out. To read more of this page, fetch it again "
                             + "with a different `find`.)";
@@ -3062,6 +3198,7 @@ public final class Researcher {
             if (acted != null && acted.size() > 1) trace.next(idsBefore(acted));   // the next turn reads every answer of this one, not only the last
             turnMeasured(measured, deadline || finished);   // the turn that wrote the summary is a closing turn: offered only done, or done taken
         }
+        loopBreaks.addAndGet(loopGuard.breaks());
         log.accept("worker \"" + Acquisitions.compress(sub, 50) + "\": " + turnsRun + " turn(s), calls " + calls
                 + ", " + notebook.size() + " note(s), summary " + done.summary().length() + " chars, "
                 + (finished ? "finished" : "cut off"));
@@ -3121,7 +3258,10 @@ public final class Researcher {
     /** For a run about a repository the library holds: what the worker is told about read_code; "" for any other run. */
     static String codeRule(List<String> repos) {
         if (repos.isEmpty()) return "";
-        return "\n\nTHE CODE: read_code reads the files of " + String.join(", ", repos) + " as they are on disk. A README, a design document or an issue says what "
+        String cz = CodeZaiku.available() && !Hosted.any()
+                ? " repo_map (module overview, component details, dependency paths, search) and repo_impact (blast radius, co-change couplings, hotspots) query CodeZaiku's $0 architectural map; use them to orient quickly, then verify exact behavior at file and line level with read_code."
+                : "";
+        return "\n\nTHE CODE: read_code reads the files of " + String.join(", ", repos) + " as they are on disk." + cz + " A README, a design document or an issue says what "
                 + "is planned as often as what is built, so settle what the software does from the code: grep for the feature, read the file, and note the claim with "
                 + "the file and line numbers read_code showed as its source, written raw/repos/<repository>/<path>:<line>. A claim you found only in a document is "
                 + "noted as what that document says.\n\n";
@@ -3143,7 +3283,10 @@ public final class Researcher {
     /** The planner's side of the same rule. */
     private String codeForThePlan(Ask ask) {
         if (store == null || codeSettles(ask, CodeTool.reposIn(store, ask.question())).isEmpty()) return "";
-        return "The repository's own files can be read (read_code). Write each sub-question about what the software does so that its answer is settled from the code "
+        String cz = CodeZaiku.available() && !Hosted.on(store)
+                ? " CodeZaiku's architectural map (repo_map, repo_impact) is also available at $0 for module topology, dependency paths, and coupling checks."
+                : "";
+        return "The repository's own files can be read (read_code)." + cz + " Write each sub-question about what the software does so that its answer is settled from the code "
                 + "and cites the file and line.\n\n";
     }
 
@@ -3382,12 +3525,18 @@ public final class Researcher {
             if (a < 0 || b <= a) return missing;
             JsonNode v = J.readTree(raw.substring(a, b + 1));
             if (!v.path("sufficient").asBoolean(true)) {
-                // ranked: critical and central first (enterprise-deep-research's gap matrix); a four-minute second round spends on the top one
+                // ranked: genuinely new gaps ahead of rewordings of already-supported questions, then critical & central first
+                List<String> supported = supportedQuestions(evidence);
                 List<JsonNode> gaps = new ArrayList<>();
                 for (JsonNode q : v.path("missing")) if (q.isObject() ? !q.path("question").asText("").isBlank() : q.isTextual() && !q.asText().isBlank()) gaps.add(q);
-                gaps.sort(Comparator.comparingInt(Researcher::gapPriority));
+                gaps.sort(Comparator.comparingInt((JsonNode q) -> isRewording(q.isObject() ? q.path("question").asText() : q.asText(), supported) ? 1 : 0)
+                        .thenComparingInt(Researcher::gapPriority));
                 for (JsonNode q : gaps) {
                     String text = (q.isObject() ? q.path("question").asText() : q.asText()).strip();
+                    if (isExactDuplicateGap(text, supported)) {
+                        log.accept("critic: \"" + Acquisitions.compress(text, 60) + "\" repeats an already-supported sub-question — skipped");
+                        continue;
+                    }
                     if (declinedSubs.stream().anyMatch(d -> d.equalsIgnoreCase(text) || Frontier.jaccard(Frontier.terms(d), Frontier.terms(text)) >= SAME_WORDS)) {
                         log.accept("critic: \"" + Acquisitions.compress(text, 60) + "\" asks what the model declined — not sent round");
                         continue;   // a declined sub-question is not proposed back, in its own words or mostly the same ones
@@ -3429,6 +3578,88 @@ public final class Researcher {
         StringBuilder b = new StringBuilder(heading).append(":\n");
         for (String s : declinedSubs) b.append("- ").append(Acquisitions.compress(s, 200)).append('\n');
         return b.append('\n').toString();
+    }
+
+    /** Sub-questions in {@code evidence} that recorded at least one sourced note (rewordings of these rank behind genuinely new gaps). */
+    static List<String> supportedQuestions(List<String> evidence) {
+        List<String> out = new ArrayList<>();
+        if (evidence == null) return out;
+        for (String piece : evidence) {
+            if (piece == null || !piece.startsWith("SUB-QUESTION: ")) continue;
+            if (!piece.contains("— source: ")) continue;
+            int nl = piece.indexOf('\n');
+            String q = (nl > 0 ? piece.substring("SUB-QUESTION: ".length(), nl) : piece.substring("SUB-QUESTION: ".length())).strip();
+            if (!q.isEmpty()) out.add(untagged(q));
+        }
+        return out;
+    }
+
+    /**
+     * Whether {@code question} appears to reword one of {@code others}: compares shared content terms
+     * against the shorter question (threshold 60% when the shorter has at least 5 content terms).
+     * Used to order genuinely new gaps ahead of rewordings without blindly discarding questions that
+     * change only a country or date.
+     */
+    static boolean isRewording(String question, Iterable<String> others) {
+        if (question == null || others == null) return false;
+        Set<String> words = Frontier.terms(question);
+        if (words.size() < 5) return false;
+        for (String other : others) {
+            Set<String> ow = Frontier.terms(other);
+            int shorter = Math.min(words.size(), ow.size());
+            if (shorter < 5) continue;
+            int shared = 0;
+            for (String w : words) if (ow.contains(w)) shared++;
+            if (shared >= 0.6 * shorter) return true;
+        }
+        return false;
+    }
+
+    /** Whether {@code question} is virtually identical (>= 85% overlap and same numbers) to an already-supported sub-question. */
+    static boolean isExactDuplicateGap(String question, Iterable<String> supported) {
+        if (question == null || supported == null) return false;
+        Set<String> words = Frontier.terms(question);
+        if (words.size() < 4) return false;
+        List<String> qNums = CiteCheck.numbers(question);
+        for (String other : supported) {
+            if (question.equalsIgnoreCase(other)) return true;
+            Set<String> ow = Frontier.terms(other);
+            if (Frontier.jaccard(words, ow) >= 0.85 && qNums.equals(CiteCheck.numbers(other))) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Already-captured long pages from this run whose stored full text matches a round-2 gap's content words:
+     * lets the round-2 worker check unseen/displaced slices in {@code raw/} before hitting web search again.
+     */
+    List<String> capturedSeedsFor(String sub) {
+        if (store == null || sub == null || sub.isBlank()) return List.of();
+        Set<String> terms = new HashSet<>();
+        for (String w : Frontier.terms(sub)) if (w.length() >= 4) terms.add(w);
+        if (terms.size() < 2) return List.of();
+        List<String> urls;
+        synchronized (fetchedInRun) { urls = new ArrayList<>(fetchedInRun); }
+        Map<String, Integer> scored = new LinkedHashMap<>();
+        int checked = 0;
+        for (String u : urls) {
+            if (!u.startsWith("http://") && !u.startsWith("https://")) continue;
+            if (++checked > 40) break;
+            try {
+                Path rp = RawCapture.find(store, u);
+                if (rp == null) continue;
+                String[] r = RawCapture.read(rp);
+                String body = r[2] == null ? "" : r[2];
+                if (body.length() <= PAGE_CHARS) continue; // short pages were already shown in full
+                String lower = body.toLowerCase(Locale.ROOT);
+                int hits = 0;
+                for (String t : terms) if (lower.contains(t)) hits++;
+                if (hits >= 2) scored.put(u, hits);
+            } catch (Exception ignored) { }
+        }
+        List<String> out = new ArrayList<>(scored.keySet());
+        out.sort((a, b) -> Integer.compare(scored.get(b), scored.get(a)));
+        return out.size() > 3 ? new ArrayList<>(out.subList(0, 3)) : out;
     }
 
     /** 1 = critical and central … 4 = an extension off to the side; a bare string is 2. */
@@ -4312,6 +4543,7 @@ public final class Researcher {
     /** The worker's notebook: claim + source + quote, kept outside the model's context. */
     static final class Notebook implements Tool {
         private final List<String> notes = new ArrayList<>();
+        private final List<String> noteSources = new ArrayList<>();
         @Override public String name() { return "note"; }
         @Override public String description() {
             return "Record one fact the moment a fetched source shows it: the claim, the source (URL, or a citation "
@@ -4337,10 +4569,12 @@ public final class Researcher {
             String posted = Citations.arxivPosted(source);
             if (posted.isEmpty()) posted = Citations.arxivPosted(claim);
             notes.add("- " + claim + " — source: " + source + (posted.isEmpty() ? "" : " (arXiv, posted " + posted + ")") + (quote.isEmpty() ? "" : " — quote: \"" + Acquisitions.compress(quote, 300) + "\""));
+            noteSources.add(source);
             return "noted (" + notes.size() + "). Keep going, or call done when your sub-question is answered.";
         }
         synchronized boolean isEmpty() { return notes.isEmpty(); }
         synchronized int size() { return notes.size(); }
+        synchronized List<String> sources() { return List.copyOf(noteSources); }
         synchronized String render() { return String.join("\n", notes); }
     }
 
@@ -5387,10 +5621,10 @@ public final class Researcher {
     static final int KEPT_TURNS = 2;
 
     /** A reader's history: over {@link #CLEAR_AT} of the window, its oldest tool answers are cleared down to {@link #clearTo}. */
-    static int trimHistory(ArrayNode history, int nctx) { return trimHistory(history, nctx, CLEAR_AT, clearTo(), KEPT_TURNS); }
+    static int trimHistory(ArrayNode history, int nctx) { return trimHistory(history, null, nctx, CLEAR_AT, clearTo(), KEPT_TURNS, tokenScale); }
 
     /** The history kept just under {@code share} of the window, its OLDEST tool answers cleared first: as every caller had it before 2026-12-02. */
-    static int trimHistory(ArrayNode history, int nctx, double share) { return trimHistory(history, nctx, share, share, 0); }
+    static int trimHistory(ArrayNode history, int nctx, double share) { return trimHistory(history, null, nctx, share, share, 0, tokenScale); }
 
     /**
      * Once the history passes {@code at} of the window, its OLDEST tool answers are cleared, down to {@code to}. The answers to the last
@@ -5398,15 +5632,25 @@ public final class Researcher {
      * model has not read yet is never cleared for the lower mark. With {@code to} equal to {@code at} this is the rule as it was.
      */
     static int trimHistory(ArrayNode history, int nctx, double at, double to, int keptTurns) {
+        return trimHistory(history, null, nctx, at, to, keptTurns, tokenScale);
+    }
+
+    /**
+     * Same as above, counting {@code tools} schemas alongside {@code history} using the server-calibrated
+     * {@code scale} and recounting the whole surviving list after each clear so CJK/JSON/schema estimates
+     * never drift out of sync with the provider window.
+     */
+    static int trimHistory(ArrayNode history, ArrayNode tools, int nctx, double at, double to, int keptTurns, double scale) {
         int ctx = Math.max(nctx, 8000);
         int limit = (int) (ctx * at), floor = Math.min(limit, (int) (ctx * to));
-        if (historyTokens(history) <= limit) return 0;
+        int toolTokens = tools == null ? 0 : estTokens(tools.toString(), scale);
+        if (toolTokens + historyTokens(history, scale) <= limit) return 0;
         int kept = history.size();   // from here on, the answers to the last keptTurns model turns
         for (int i = history.size() - 1, seen = 0; i >= 0 && seen < keptTurns; i--) if ("assistant".equals(history.get(i).path("role").asText())) { kept = i + 1; seen++; }
         if (keptTurns > 0 && kept == history.size()) kept = 0;   // no model turn yet: nothing has been read
         int trimmed = 0;
         for (int i = 0; i < history.size(); i++) {
-            int total = historyTokens(history);
+            int total = toolTokens + historyTokens(history, scale);
             if (total <= floor) break;
             JsonNode m = history.get(i);
             if ("tool".equals(m.path("role").asText()) && m.path("content").asText("").length() > 200) {
@@ -5422,9 +5666,12 @@ public final class Researcher {
     }
 
     /** The history's size as the trimming reckons it. */
-    static int historyTokens(ArrayNode history) {
+    static int historyTokens(ArrayNode history) { return historyTokens(history, tokenScale); }
+
+    /** The history's size reckoned with server-calibrated scale {@code scale}. */
+    static int historyTokens(ArrayNode history, double scale) {
         int total = 0;
-        for (JsonNode m : history) total += estTokens(m.path("content").asText("")) + estTokens(m.path("tool_calls").toString()) + 8;
+        for (JsonNode m : history) total += estTokens(m.path("content").asText(""), scale) + estTokens(m.path("tool_calls").toString(), scale) + 8;
         return total;
     }
 

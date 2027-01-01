@@ -116,7 +116,7 @@ class ConnectTest {
             assertTrue(init.contains("\"protocolVersion\"") && init.contains("\"id\":1"), init);
             assertNull(Remote.rpc("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"), "a notification gets no line");
             String list = Remote.rpc("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
-            assertTrue(list.contains("library_ask") && !list.contains("codezaiku"), list);
+            assertTrue(list.contains("\"name\":\"library_ask\"") && !list.contains("\"name\":\"codezaiku"), list);
             String call = Remote.rpc("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"library_status\",\"arguments\":{}}}");
             assertTrue(call.contains("\"id\":3") && call.contains("result"), call);
             Config.set(Remote.TOKEN, "wrong");

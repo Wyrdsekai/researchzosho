@@ -129,6 +129,9 @@ class PagePolicyTest {
                 if (!r.headers().firstValue("Content-Type").orElse("").startsWith("text/html")) continue;
                 pages++;
                 assertEquals(Pages.POLICY, r.headers().firstValue("Content-Security-Policy").orElse(""), path);
+                // no page is shown inside another site's page (0.8.12): said in the policy, and for a browser that does not read that, beside it
+                assertTrue(Pages.POLICY.endsWith("; frame-ancestors 'none'"), Pages.POLICY);
+                assertEquals("DENY", r.headers().firstValue("X-Frame-Options").orElse(""), path);
                 assertEquals(List.of(), breaks(r.body()), path);
                 for (Attr a : tags(r.body())) if (a.tag().equals("script") && a.name().equals("src")) scripts.add(a.value());
                 pick |= r.body().contains(Pages.TICK);

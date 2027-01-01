@@ -193,8 +193,9 @@ class UnspacedPassagesTest {
 
     @Test
     void theMechanicalPassAndTheOverruleCountAJapaneseClauseInWordsWorth() {
-        // the clause's numbers on the page settle it, as in English
-        assertEquals("supported", CiteCheck.mechanical("白鷺海峡大橋の中央支間長は1,870メートルである", JA));
+        // verbatim numeric sentence on the page settles it; paraphrased or wrong figure goes to the judge
+        assertEquals("supported", CiteCheck.mechanical("全長は3,560メートル、中央支間長は1,870メートルである", JA));
+        assertEquals("", CiteCheck.mechanical("白鷺海峡大橋の中央支間長は1,870メートルである", JA));
         assertEquals("", CiteCheck.mechanical("白鷺海峡大橋の中央支間長は1,990メートルである", JA));
         // no number: a stretch worth eight words, as it stands in the page
         assertTrue(CiteCheck.overlapInSource("橋の両端には展望台があり、晴れた日には遠くの島々が見える", JA, 8));

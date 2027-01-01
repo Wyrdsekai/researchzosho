@@ -280,7 +280,7 @@ public final class CiteCheck {
         String src = source.replace(",", "");
         Figures.Read read = null;
         for (String n : nums) {
-            if (src.contains(n)) continue;
+            if (Pattern.compile("(?<!\\d)" + Pattern.quote(n) + "(?!\\d)").matcher(src).find()) continue;
             if (read == null) read = Figures.read(source);
             BigDecimal v;
             try { v = Figures.norm(new BigDecimal(n)); } catch (NumberFormatException e) { return false; }
@@ -304,14 +304,61 @@ public final class CiteCheck {
     /** Letters and digits only, in lower case; character references decoded first, so a page saved as "project&#x27;s" matches "project's". */
     static String norm(String s) { return Entities.decode(s).toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ").strip(); }
 
-    /** The mechanical verdict for a clause against its source, before any judge: supported when its numbers all sit in the source, or an eight-word run does. */
+    /**
+     * Strip citation markers and URLs from a clause before comparing it against source text so that
+     * trailing citations like {@code [1]} or {@code (Author 2026)} do not block an exact claim match.
+     */
+    private static final Pattern TRAILING_CITE_PAREN = Pattern.compile("\\s*(?:\\([^()]{1,120}\\)|（[^（）()]{1,120}）)\\s*[.。！？]?\\s*$");
+
+    static String claimTextForMatch(String clause) {
+        if (clause == null) return "";
+        String c = MDLINK.matcher(clause).replaceAll(m -> Matcher.quoteReplacement(m.group(1)));
+        c = URL.matcher(c).replaceAll(" ");
+        c = BRACKET.matcher(c).replaceAll(" ");
+        c = TRAILING_CITE_PAREN.matcher(c).replaceAll("");
+        return c.strip();
+    }
+
+    /**
+     * Whether the whole normalized claim stands verbatim inside the normalized source (with grouped
+     * number formats aligned via {@link Figures#plainDigits}). Used to certify numeric clauses
+     * mechanically without letting a matching number on a different subject or inverted direction pass.
+     */
+    static boolean exactClaimInSource(String clause, String source) {
+        if (clause == null || source == null || source.isEmpty()) return false;
+        String stripped = claimTextForMatch(clause);
+        if (stripped.isEmpty()) return false;
+        Figures.Convention cc = Figures.convention(stripped);
+        String plainClause = Figures.plainDigits(stripped, cc, Figures.spaceGroups(stripped));
+        if (cc != Figures.Convention.DOT_GROUPS) plainClause = plainClause.replaceAll("(?<=\\d),(?=\\d{3}(?!\\d))", "");
+        Figures.Convention sc = Figures.convention(source);
+        String plainSource = Figures.plainDigits(source, sc, Figures.spaceGroups(source));
+        if (sc != Figures.Convention.DOT_GROUPS) plainSource = plainSource.replaceAll("(?<=\\d),(?=\\d{3}(?!\\d))", "");
+        if (Pieces.anyUnspaced(plainClause)) {
+            String nc = Pieces.Norm.of(Entities.decode(plainClause)).text();
+            if (nc.length() < 4) return false;
+            String ns = Pieces.Norm.of(Entities.decode(plainSource)).text();
+            return ns.contains(nc);
+        }
+        String nc = norm(plainClause);
+        if (nc.isEmpty() || nc.split(" ").length < 3) return false;
+        String ns = norm(plainSource);
+        return (" " + ns + " ").contains(" " + nc + " ");
+    }
+
+    /**
+     * The mechanical verdict for a clause against its source, before any judge: a clause with
+     * two-or-more-digit numbers auto-passes only when its numbers sit in the source and the whole
+     * normalized claim matches verbatim (preventing swapped-subject or inverted-direction numeric
+     * claims from bypassing the judge); a non-numeric clause passes on an eight-word verbatim run.
+     */
     static String mechanical(String clause, String source) {
         if (source == null || source.isEmpty()) return "";
         // the address a clause cites is not part of the claim: its digits (a video's moment, a page number in a path) are not the clause's numbers
-        clause = URL.matcher(clause).replaceAll(" ");
-        List<String> nums = numbers(clause);
-        if (!nums.isEmpty()) return numbersInSource(clause, source) ? "supported" : "";   // a number the source lacks is for the judge, never a pass
-        return overlapInSource(clause, source, 8) ? "supported" : "";
+        String withoutUrls = URL.matcher(clause).replaceAll(" ");
+        List<String> nums = numbers(withoutUrls);
+        if (!nums.isEmpty()) return numbersInSource(withoutUrls, source) && exactClaimInSource(clause, source) ? SUPPORTED : "";
+        return overlapInSource(withoutUrls, source, 8) ? SUPPORTED : "";
     }
 
     /** One numbered reference: locator, resolved edition (or ""), and the words a citation might use for it. */
@@ -936,8 +983,8 @@ public final class CiteCheck {
             boolean overruled = false;
             try { verdict = judge(judge, clause, excerpt(source, clause)); }
             catch (Declined d) { problems.add(declinedHere(clause)); return new Decision("", null, false, false, failed, "", problems, d, false); }
-            if (verdict.equals(UNSUPPORTED) && !numbers(clause).isEmpty() && numbersInSource(clause, source) && overlapInSource(clause, source, 5)) {
-                // the judge's no against the source's own words: set aside, counted as a false negative, not marked
+            if (verdict.equals(UNSUPPORTED) && !numbers(clause).isEmpty() && numbersInSource(clause, source) && exactClaimInSource(clause, source)) {
+                // the judge's no against the source's own verbatim words: set aside, counted as a false negative, not marked
                 overruled = true; verdict = SUPPORTED;
                 problems.add("judge overruled (the source holds the clause's numbers and words): " + Acquisitions.compress(clause, 100));
             } else if (verdict.equals(UNSUPPORTED) && take.getAsBoolean()) {
@@ -1400,13 +1447,13 @@ public final class CiteCheck {
         return q.split(" ").length >= 3 && norm(source).contains(q);
     }
 
-    /** The sentences of a text a check reads, stripped: no heading, nothing under a heading of sources or references, no reference line. */
+    /** The sentences of a text a check reads, stripped: no heading, nothing under a heading of sources, references, or the meta-process checked-by section, no reference line. */
     static List<String> statements(String text) {
         List<String> out = new ArrayList<>();
         boolean inSources = false;
         for (String raw : sentences(text)) {
             String sentence = raw.strip();
-            if (sentence.startsWith("#")) { inSources = sentence.toLowerCase(Locale.ROOT).matches("#+\\s*(sources|references|bibliography|further reading)\\b.*"); continue; }
+            if (sentence.startsWith("#")) { inSources = sentence.toLowerCase(Locale.ROOT).matches("#+\\s*(sources|references|bibliography|further reading|how each point was checked)\\b.*"); continue; }
             if (inSources) continue;
             if (sentence.matches("^\\[\\d{1,3}\\]\\s*\\S*://.*") || sentence.matches("^(\\[\\d{1,3}\\]\\s*[^|]*\\|\\s*)+.*")) continue;   // a reference line, or a "[1] url | [2] url" list
             out.add(sentence);

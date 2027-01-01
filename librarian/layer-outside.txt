@@ -72,6 +72,7 @@ stream	librarian/FamilyNamePages.java	1	a print stream over bytes in memory or a
 stream	librarian/HelpersInstall.java	4	a print stream over bytes in memory or a null stream; no file
 stream	librarian/LibrarianCli.java	1	a print stream over a log opened through java.nio (Files.newOutputStream); no file named by text
 stream	librarian/LibraryProtocol.java	1	a print stream over bytes in memory or a null stream; no file
+stream	librarian/ModelInstall.java	1	a print stream over bytes in memory forwarding install lines to job progress; no file
 stream	librarian/ModelServer.java	1	a print stream over bytes in memory or a null stream; no file
 stream	librarian/Node.java	2	a print stream over bytes in memory or a null stream; no file
 stream	librarian/OperatorPages.java	1	a print stream over bytes in memory or a null stream; no file
@@ -94,6 +95,7 @@ pdf	librarian/DocPictures.java	1	a PDF loaded from bytes in memory
 pdf	librarian/ExportPdf.java	3	an export saved to bytes in memory; the machine's fonts read by their files
 pdf	librarian/PdfReading.java	1	a PDF loaded from bytes in memory
 xml	librarian/DocUnits.java	3	a document's XML parsed from text in memory, external entities refused
+xml	librarian/SerialChannels.java	1	a feed's XML parsed from bytes in memory, external entities refused
 xml	records/Ops.java	2	an answer's XML parsed from bytes in memory
 xml	records/RecordSources.java	1	an answer's XML parsed from bytes in memory
 xml	tools/Books.java	1	an answer's XML parsed from bytes in memory
@@ -103,6 +105,7 @@ xml	tools/PubMed.java	2	an answer's XML parsed from text in memory
 xml	tools/Recalls.java	1	an answer's XML parsed from bytes in memory
 program	drive/aws/AwsCredentials.java	1	the AWS command line for a session's credentials (the program's)
 program	librarian/ChildLibraries.java	1	a library's own process, which works through its own layer
+program	librarian/CodeZaiku.java	1	CodeZaiku CLI (analyze export and ui-audit); library repositories go through PlainCopies, outputs go through temporary scratch folders
 program	librarian/ComicHelper.java	3	the comic helper; the pictures it reads and writes go through PlainCopies
 program	librarian/ContainerLibraries.java	2	docker for a library's container, which works through its own layer
 program	librarian/Deployment.java	1	docker compose for the setup (the program's)

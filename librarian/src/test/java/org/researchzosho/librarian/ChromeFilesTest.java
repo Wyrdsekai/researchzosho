@@ -108,7 +108,7 @@ class ChromeFilesTest {
             Map.entry("Images", new Unread(2, "a verdict's word; the count of the pictures made of a head and a tail, every combination in the made list")),
             Map.entry("ImagesPage", new Unread(1, "a verdict's word; /images is among ChromeTest's pages")),
             Map.entry("ImagesTurn", new Unread(3, "a kind of thing, an aspect to match and where the words came from: literals of the switch beside each call, and the made list")),
-            Map.entry("Librarian", new Unread(9, "its own t delegate; runs(…) hands on its callers' literals; a choice's label and a field's offer (the made list); a job's state")),
+            Map.entry("Librarian", new Unread(10, "its own t delegate; runs(…) hands on its callers' literals; a choice's label and a field's offer (the made list); a job's state")),
             Map.entry("LibraryProtocol", new Unread(1, "Hosted.SETTING, which names Config.NOT_WRITABLE: a constant of another class, not a literal")),
             Map.entry("MapPage", new Unread(2, "a name's kind (KINDS) and a claim's state, from the lists beside the calls; /map is among ChromeTest's pages")),
             Map.entry("McpPage", new Unread(2, "a preset MCP server's title: the made list, for every preset")),

@@ -16,6 +16,10 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -168,6 +172,86 @@ final class PluginSpending implements Spending {
         into.put("began_at", Instant.ofEpochMilli(actual.beganAt()).toString());
         into.put("ended_at", Instant.ofEpochMilli(actual.endedAt()).toString());
     }
+
+    // ---- the plug-in's own values (0.8.12, SPENDING_PLUGIN.md, "The plug-in's own values") ----
+
+    static final String VALUES = "/values", CHANGE_VALUE = "/change-value";
+    /** The longest value a plug-in may hand over, in characters: a longer one is left out, never cut, since a change is made only while the value is still the one shown. */
+    static final int VALUE_MOST = 4_000;
+    /** The kinds of value a plug-in may say; anything else is shown as text. */
+    static final Set<String> TYPES = Set.of("dollars", "number", "choice", "text");
+
+    /** One of the plug-in's values, as it said it: its name, what it is in the person's language, the value now, its kind, its choices. */
+    record Value(String name, String what, String value, String type, List<String> choices) { }
+
+    /** The plug-in's values and its facts of today ({what, value} each). */
+    record Values(List<Value> values, List<String[]> today) { }
+
+    /** What a change of one value would do, or did: the value before and after, whether it was made, or the plug-in's refusal (null when none). */
+    record ValueChange(String name, String before, String after, boolean changed, String refused) { }
+
+    /**
+     * The plug-in's values, in the language of this thread ({@link Chrome}); null when the plug-in has none (it answered 404 or 405). An
+     * exception when it did not answer as the protocol says, within the five seconds a may-start has.
+     */
+    Values values() throws IOException {
+        ObjectNode c = claims("values", "val_" + UUID.randomUUID());
+        c.put("lang", Chrome.now().code);
+        HttpResponse<String> r = post(VALUES, c);
+        if (r.statusCode() == 404 || r.statusCode() == 405) return null;
+        JsonNode a;
+        try { a = r.statusCode() == 200 ? Statement.M.readTree(r.body()) : null; } catch (IOException notJson) { a = null; }
+        if (a == null || !a.path("values").isArray()) throw new IOException("The spending plug-in answered " + r.statusCode() + " to values, which is not its values.");
+        List<Value> values = new ArrayList<>();
+        for (JsonNode v : a.path("values")) {
+            String name = v.path("name").asText("");
+            if (!name.matches("[A-Za-z0-9_]{1,64}") || !v.path("value").isValueNode() || v.path("value").asText("").length() > VALUE_MOST) continue;   // a value with no good name, none, or too long a one is left out, not guessed at
+            String type = TYPES.contains(v.path("type").asText("")) ? v.path("type").asText() : "text";
+            List<String> choices = new ArrayList<>();
+            for (JsonNode ch : v.path("choices")) if (ch.isValueNode()) choices.add(cut(ch.asText(""), 64));
+            values.add(new Value(name, cut(v.path("what").asText(""), 300), v.path("value").asText(""), type, List.copyOf(choices)));
+        }
+        List<String[]> today = new ArrayList<>();
+        for (JsonNode f : a.path("today")) {
+            if (today.size() >= 20) break;
+            if (f.path("what").isValueNode() && f.path("value").isValueNode()) today.add(new String[]{cut(f.path("what").asText(""), 200), cut(f.path("value").asText(""), 100)});
+        }
+        return new Values(List.copyOf(values), List.copyOf(today));
+    }
+
+    /**
+     * A change of one of the plug-in's values: without {@code confirm}, what it would do and nothing changed; with it, made only while the
+     * value is still {@code before}. {@code who}: the sign-in name of the account that asks. An exception when the plug-in did not answer
+     * as the protocol says: with {@code confirm} it is then not known whether it made the change.
+     */
+    ValueChange changeValue(String name, String value, String who, boolean confirm, String before) throws IOException {
+        ObjectNode c = claims("change_value", "chv_" + UUID.randomUUID());
+        c.put("lang", Chrome.now().code);
+        c.put("name", name); c.put("value", value == null ? "" : value); c.put("who", who == null ? "" : who); c.put("confirm", confirm);
+        if (confirm) c.put("before", before == null ? "" : before);
+        HttpResponse<String> r = post(CHANGE_VALUE, c);
+        JsonNode a;
+        try { a = Statement.M.readTree(r.body()); } catch (IOException notJson) { a = null; }
+        if (a != null && a.path("refused").isTextual() && (r.statusCode() == 200 || r.statusCode() == 400)) return new ValueChange(name, "", "", false, cut(a.path("refused").asText(), 400));
+        if (r.statusCode() != 200 || a == null || !a.path("changed").isBoolean() || !a.path("before").isValueNode() || !a.path("after").isValueNode()
+                || a.path("before").asText("").length() > VALUE_MOST || a.path("after").asText("").length() > VALUE_MOST)
+            throw new IOException("The spending plug-in answered " + r.statusCode() + " to change-value, which is not an answer.");
+        boolean changed = a.path("changed").asBoolean();
+        if (changed && !confirm) throw new IOException("The spending plug-in said it changed a value it was only asked about.");
+        return new ValueChange(name, a.path("before").asText(""), a.path("after").asText(""), changed, null);
+    }
+
+    /** A signed call to the plug-in, with its whole answer within the time a may-start has. */
+    private HttpResponse<String> post(String path, ObjectNode claims) throws IOException {
+        AccountStore.Signing s = store.signing();
+        String token = Statement.signJson(s.key(), s.kid(), claims, Statement.SPEND_TYP);
+        try {
+            return within(HttpRequest.newBuilder(URI.create(url + path)).timeout(Duration.ofMillis(ANSWER_MS)).header("Content-Type", "application/jwt")
+                    .POST(HttpRequest.BodyPublishers.ofString(token, StandardCharsets.US_ASCII)).build(), ANSWER_MS);
+        } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("interrupted"); }
+    }
+
+    private static String cut(String s, int most) { return s == null ? "" : s.length() <= most ? s : s.substring(0, most); }
 
     /** The sender of the spending plug-in's line of the outbox, on a thread of its own, started with the service; one process of the service sends at a time. */
     Sender sender(String holder) { Sender s = new Sender(holder); sender = s; s.start(); return s; }

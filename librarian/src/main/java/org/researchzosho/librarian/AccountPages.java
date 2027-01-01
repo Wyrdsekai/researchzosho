@@ -38,7 +38,7 @@ final class AccountPages {
     /** The addresses the service answers itself; every other address is a library's. */
     /** The page of whoever runs the service: every account's month, and the caps (0.8.0, stage 3, step 4). */
     static final String OPERATOR = "/operator";
-    private static final Set<String> OWN = Set.of("/login", "/login/oidc", "/login/oidc/callback", "/logout", "/join", "/account", OPERATOR);
+    private static final Set<String> OWN = Set.of("/login", "/login/oidc", "/login/oidc/callback", "/logout", "/join", "/account", OPERATOR, ServiceChat.CHANGE);
     static boolean own(String path) { return OWN.contains(path); }
 
     /** How long a sign-in, or proving it again, counts as proof that the person is at the browser (SEC 7); a test shortens it. */
@@ -147,22 +147,41 @@ final class AccountPages {
                 if (!post) { Pages.send(x, 200, operatorPage(svc, who, svc.noteShown(q, who.session()), q)); return; }
                 // an act the operator confirms: they show it is them first, as on the account page, when the last proof is older than five
                 // minutes (round F, S17: a page of a library in the same browser could post here in their name)
-                if ("yes".equals(form.get("confirm")) && !proven(svc, who)) {
-                    String typed = form.get("prove_password");
-                    x.getResponseHeaders().set("Cache-Control", "no-store");
-                    if (typed == null) { Pages.send(x, 200, provePage(svc, who, form, null, OPERATOR)); return; }
-                    RateLimits.Refused over = svc.limits.take(RateLimits.Limit.CHANGES, RateLimits.ofAccount(who.account().id()));
-                    if (over != null) { Pages.send(x, 429, provePage(svc, who, form, over.said(), OPERATOR)); return; }
-                    if (!who.account().hasPassword() || !Passwords.check(who.account().passwordHash(), typed)) { Pages.send(x, 200, provePage(svc, who, form, t("That is not your password."), OPERATOR)); return; }
-                    svc.store.sessionProven(who.session());
-                }
+                // the caps and the service's settings are changed by their post alone, with or without the field that says yes: they ask the
+                // proof whatever the post says (until 0.8.12 a post without that field changed them with no proof)
+                boolean acts = "yes".equals(form.get("confirm")) || CHANGED_BY_THEIR_POST.contains(form.getOrDefault("op", ""));
+                if (acts && !provenOrAsked(svc, x, who, form, OPERATOR)) return;
                 OperatorPages.Result r = OperatorPages.post(svc, who, x, form);   // an act on an account or a library (stage 4): asked on a page of its own first
                 if (r != null && !r.page().isEmpty()) { Pages.send(x, 200, r.page()); return; }
                 String note = r != null ? r.note() : operatorPost(svc, who, form), anchor = r != null ? r.anchor() : "service-settings".equals(form.get("op")) ? "settings" : "caps";
                 Pages.redirect(x, svc.noted(OPERATOR, note, who.session()) + (anchor == null || anchor.isEmpty() ? "" : "#" + anchor));
             }
+            case ServiceChat.CHANGE -> ServiceChat.page(svc, x, who, method, form);   // a change prepared in the chat, confirmed or cancelled (0.8.12)
             default -> Pages.redirect(x, "/account");
         }
+    }
+
+    /** The operator page's changes that are made by their post alone, with no question page before them: money, limits and the service's settings. */
+    static final Set<String> CHANGED_BY_THEIR_POST = Set.of("caps", "account-cap", "service-settings");
+
+    /**
+     * Whether this browser's person showed it is them in the last five minutes, or just now with the password the proof page asked for; when
+     * not, that page is sent ({@code action}: where it posts back, with the act's own fields) and false comes back. The operator's acts and a
+     * change confirmed from the chat ask it alike.
+     */
+    static boolean provenOrAsked(AccountService svc, HttpExchange x, AccountService.Who who, Map<String, String> form, String action) throws IOException { return provenOrAsked(svc, x, who, form, action, ""); }
+
+    /** The same, the page saying first what the proof is for ({@code about}, its HTML; "" for nothing). */
+    static boolean provenOrAsked(AccountService svc, HttpExchange x, AccountService.Who who, Map<String, String> form, String action, String about) throws IOException {
+        if (proven(svc, who)) return true;
+        String typed = form.get("prove_password");
+        x.getResponseHeaders().set("Cache-Control", "no-store");
+        if (typed == null) { Pages.send(x, 200, provePage(svc, who, form, null, action, about)); return false; }
+        RateLimits.Refused over = svc.limits.take(RateLimits.Limit.CHANGES, RateLimits.ofAccount(who.account().id()));
+        if (over != null) { Pages.send(x, 429, provePage(svc, who, form, over.said(), action, about)); return false; }
+        if (!who.account().hasPassword() || !Passwords.check(who.account().passwordHash(), typed)) { Pages.send(x, 200, provePage(svc, who, form, t("That is not your password."), action, about)); return false; }
+        svc.store.sessionProven(who.session());
+        return true;
     }
 
     /** This browser signed in to the account: a session, its secret in the cookie, in the account's own library until it opens another. */
@@ -228,11 +247,14 @@ final class AccountPages {
     static String provePage(AccountService svc, AccountService.Who who, Map<String, String> form, String note) throws IOException { return provePage(svc, who, form, note, "/account"); }
 
     /** The same for an act on another page ({@code action}): the operator's (round F, S17). */
-    static String provePage(AccountService svc, AccountService.Who who, Map<String, String> form, String note, String action) throws IOException {
+    static String provePage(AccountService svc, AccountService.Who who, Map<String, String> form, String note, String action) throws IOException { return provePage(svc, who, form, note, action, ""); }
+
+    /** The same, saying first what it is for ({@code about}, its HTML; "" for nothing). */
+    static String provePage(AccountService svc, AccountService.Who who, Map<String, String> form, String note, String action, String about) throws IOException {
         AccountStore.Account me = who.account();
         StringBuilder b = new StringBuilder();
         if (note != null) b.append("<p class=\"err\">").append(esc(note)).append("</p>");
-        b.append("<p>").append(t("Before this, show it is you. It is asked again after five minutes, so that a page that is not yours cannot do it in your name.")).append("</p>");
+        b.append(about).append("<p>").append(t("Before this, show it is you. It is asked again after five minutes, so that a page that is not yours cannot do it in your name.")).append("</p>");
         if (me.hasPassword()) {
             b.append("<form method=\"post\" action=\"").append(esc(action)).append("\" class=\"stack\">");
             // the act's own fields go with the form, except a key or a password: those never come back to the browser in a page, so they are
@@ -251,7 +273,8 @@ final class AccountPages {
         if (Oidc.configured() && svc.store.identityIssuer(me.id()) != null)
             b.append("<p>").append(me.hasPassword() ? t("Or sign in again with {0}, and then do it again.", esc(Oidc.name())) : t("Sign in again with {0}, and then do it again.", esc(Oidc.name())))
              .append(" <a class=\"btn\" href=\"/login/oidc?again=1\">").append(t("Sign in again with {0}", esc(Oidc.name()))).append("</a></p>");
-        b.append("<p><a href=\"/account\">").append(t("Back to your account")).append("</a></p>");
+        // a change confirmed from the chat goes back to the chat; every other act to the account page, as before
+        b.append(action.equals(ServiceChat.CHANGE) ? "<p><a href=\"/\">" + t("Back to the chat") + "</a></p>" : "<p><a href=\"/account\">" + t("Back to your account") + "</a></p>");
         return shell(svc, who, t("Show it is you"), b.toString());
     }
 
@@ -327,12 +350,34 @@ final class AccountPages {
                 .replace("<title>", "<meta http-equiv=\"refresh\" content=\"0;url=" + esc(to) + "\"><title>");
     }
 
+    /**
+     * The addresses of the service's own terms and of its privacy policy (0.8.12), set by whoever runs it. Every page the service
+     * answers itself links to them in its foot, the sign-in page among them, and an app that signs in reads them in the sign-in's
+     * description ({@link AppSignIn}). Unset: no link, and nothing said.
+     */
+    static final String TERMS = "RESEARCHZOSHO_ACCOUNTS_TERMS", PRIVACY = "RESEARCHZOSHO_ACCOUNTS_PRIVACY";
+
+    /** One of the two addresses as it is set: an http or https address, or "" (unset, or not such an address: a link is written into a page, so nothing else is). */
+    static String paper(String key) {
+        String v = Config.get(key);
+        return v == null || !v.strip().matches("^https?://\\S+$") ? "" : v.strip();
+    }
+
+    /** The links to the terms and the privacy policy as a page's foot carries them, each only when it is set; "" when neither is. */
+    static String papers() {
+        String terms = paper(TERMS), privacy = paper(PRIVACY);
+        StringBuilder b = new StringBuilder();
+        if (!terms.isEmpty()) b.append(" · <a href=\"").append(esc(terms)).append("\">").append(t("Terms")).append("</a>");
+        if (!privacy.isEmpty()) b.append(" · <a href=\"").append(esc(privacy)).append("\">").append(t("Privacy policy")).append("</a>");
+        return b.toString();
+    }
+
     static String shell(AccountService svc, AccountService.Who who, String title, String body) {
         String whoSaid = who == null ? "<a href=\"/login\">" + t("sign in") + "</a>" : esc(who.account().name()) + " · <a href=\"/account\">" + t("account") + "</a> · <form class=\"inline\" method=\"post\" action=\"/logout\"><button class=\"quiet\">" + t("sign out") + "</button></form>";
         return "<!doctype html><html lang=\"" + Chrome.now().code + "\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
                 + "<title>" + esc(title + " · ResearchZosho") + "</title><link rel=\"icon\" href=\"/favicon.ico\" type=\"image/png\">" + Pages.script("look-boot") + "<style>" + Pages.CSS + "</style></head><body>"
                 + "<header class=\"top\"><a class=\"brand\" href=\"/\">ResearchZosho</a><span class=\"ver\">" + esc(Version.number() == null ? "dev" : Version.number()) + "</span><span class=\"who\">" + whoSaid + "</span></header>"
-                + "<main><h1>" + esc(title) + "</h1>" + body + "</main><footer>ResearchZosho " + esc(Version.string()) + " · <a href=\"https://researchzosho.org\">researchzosho.org</a></footer></body></html>";
+                + "<main><h1>" + esc(title) + "</h1>" + body + "</main><footer>ResearchZosho " + esc(Version.string()) + " · <a href=\"https://researchzosho.org\">researchzosho.org</a>" + papers() + "</footer></body></html>";
     }
 
     /** What a browser is shown when a limit stops a page (stage 4): the sentence, and the way on: the same page again, or back. */
@@ -535,7 +580,8 @@ final class AccountPages {
         b.append("<p class=\"k\">").append(t("An assistant (Claude, ChatGPT or another agent) connects at {0} with a key, and is shown the tools made for it: {1}. Every tool is at {2}.",
                 "<code>" + esc(base + AgentTools.PATH) + "</code>", esc(String.join(", ", AgentTools.tools())), "<code>" + esc(base + AgentTools.EVERY) + "</code>"))
          .append("</p><pre>claude mcp add --transport http zosho ").append(esc(base + AgentTools.PATH)).append(" --header 'Authorization: Bearer rz_…'</pre>");
-        List<AccountStore.Key> keys = store.keys(me.id());
+        List<AccountStore.Key> keys = new ArrayList<>();   // every key but those of a library that is out of service: such a key opens nothing, and is back with the library (0.8.12)
+        for (AccountStore.Key k : store.keys(me.id())) { AccountStore.Library l = store.library(k.library()); if (l == null || !l.gone()) keys.add(k); }
         if (!keys.isEmpty()) {   // a table whose rows stack on a phone, each cell under its heading's word (the pages' own "stack"): nothing to scroll sideways
             b.append("<table class=\"stack\"><thead><tr><th>").append(t("key")).append("</th><th>").append(t("for")).append("</th><th>").append(t("library")).append("</th><th>").append(t("made")).append("</th><th>").append(t("last used")).append("</th><th></th></tr></thead><tbody>\n");
             for (AccountStore.Key k : keys) {
@@ -854,6 +900,7 @@ final class AccountPages {
         b.append("</select></label><label>").append(t("Value")).append("<br><input name=\"value\" size=\"10\"></label><button>").append(t("Set")).append("</button></form>")
          .append("<p class=\"k\">").append(t("An empty value, or the word default, puts the account back on the service's cap.")).append("</p>");
         serviceSettings(b);
+        ServiceChat.pluginValues(b, svc);   // the spending plug-in's own values, when it hands them over (0.8.12)
         OperatorPages.audit(b, svc, q);
         return shell(svc, who, t("Every account"), b.toString());
     }
@@ -907,7 +954,7 @@ final class AccountPages {
     }
 
     /** What a setting of the page is, in a few words. */
-    private static String settingLabel(String key) {
+    static String settingLabel(String key) {
         return switch (key) {
             case AccountService.SIGNUP -> t("Who gets an account by signing in");
             case Oidc.ALLOWED_DOMAIN -> t("The allowed mail domains, with commas between (for the choice domain)");
@@ -931,7 +978,7 @@ final class AccountPages {
     }
 
     /** What a setting of the page is when it is unset, as a value; "" where that takes more than a value to say (whether apps sign in hangs on the address). */
-    private static String settingDefault(String key) {
+    static String settingDefault(String key) {
         for (RateLimits.Limit l : RateLimits.Limit.values()) if (l.setting().equals(key)) return l.standard;
         return switch (key) {
             case FreeCalls.TOOLS -> String.join(", ", FreeCalls.UNSET_TOOLS);
@@ -968,6 +1015,7 @@ final class AccountPages {
             case Caps.MONTH_DOLLARS -> t("dollars a month"); case Caps.SEARCHES -> t("searches a month"); case Caps.FETCHES -> t("pages fetched a month");
             case Caps.JOBS_AT_ONCE -> t("jobs at once"); case Caps.JOB_MINUTES -> t("minutes a job"); case Caps.JOB_DOLLARS -> t("dollars a job"); case Caps.STORAGE_MB -> t("megabytes stored");
             case Caps.LIBRARIES -> t("libraries an account keeps");
+            case Caps.DAY_DOLLARS -> t("the free calls' dollars a day");
             default -> name;
         };
     }
@@ -1036,6 +1084,7 @@ final class AccountPages {
             case "app_password_ended" -> t("an app's connection ended, because the password was changed"); case "app_site_ended" -> t("an app's connection ended, because its site is no longer allowed here");
             case "operator_key_made" -> t("an operator key made"); case "operator_key_revoked" -> t("an operator key revoked");
             case ServiceChoices.ACT -> t("a setting of the whole service changed");
+            case "plugin_value_changed" -> t("a value of the spending plug-in changed");
             default -> act;
         };
     }
@@ -1061,7 +1110,9 @@ final class AccountPages {
         if (d.has("name") && d.has("value")) {
             String name = d.path("name").asText();
             said.add(d.path("value").asText().equals("default") ? t("{0} back to the service's", capName(name)) : t("{0} set to {1}", capName(name), capSaid(name, d.path("value").asLong())));
+            if (d.has("before")) said.add(d.path("before").asText().equals("default") ? t("before: the service's") : t("before: {0}", capSaid(name, d.path("before").asLong())));   // since 0.8.12
         }
+        if (d.has("plugin_value")) said.add(t("{0} from {1} to {2}", d.path("plugin_value").asText(), d.path("before").asText(""), d.path("after").asText("")));   // the spending plug-in's own value (0.8.12)
         if (d.has("days")) { long n = d.path("days").asLong(); said.add(n <= 0 ? t("removed at once") : Chrome.now().n(n, "with {0} day of grace", "with {0} days of grace")); }
         if (d.path("now").asBoolean(false)) said.add(t("removed at once"));
         if (d.has("to")) said.add(t("to {0}", d.path("to").asText()));
@@ -1079,6 +1130,7 @@ final class AccountPages {
         if (d.has("label")) said.add(t("the link for {0}", d.path("label").asText()));
         if (d.has("app")) said.add(d.path("app").asText().isEmpty() ? t("an app that gave no name") : t("the app {0}", d.path("app").asText()));
         if (d.has("archive_from")) said.add(d.path("archive_from").asText("").isEmpty() ? t("from its archive") : t("from its archive of {0}", d.path("archive_from").asText()));
+        if (d.path("chat").asBoolean(false)) said.add(t("asked for in the chat"));   // prepared in the chat, confirmed on the service's own page (0.8.12)
         if (d.has("limit")) said.add(t("the limit on {0}", switch (d.path("limit").asText()) {
             case "signin" -> t("failed sign-ins"); case "signup" -> t("new accounts"); case "join" -> t("join links opened"); case "changes" -> t("changes to the password and keys");
             case "address" -> t("requests with no account"); case "api" -> t("a program's requests"); default -> t("a browser's requests");

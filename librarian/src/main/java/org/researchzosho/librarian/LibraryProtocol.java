@@ -39,6 +39,9 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.researchzosho.drive.DriveClient;
+import org.researchzosho.drive.anthropic.Anthropic;
+import org.researchzosho.drive.aws.Bedrock;
+import org.researchzosho.drive.openai.OpenAI;
 import org.researchzosho.Config;
 import org.researchzosho.Stopping;
 import org.researchzosho.Version;
@@ -303,7 +306,11 @@ public final class LibraryProtocol {
     public ObjectNode search(JsonNode args) throws IOException {
         Patrons.Patron patron = Patrons.Patron.from(args);
         Patrons.check(store, patron, Patrons.Level.read);
-        String query = reqStr(args, "query");
+        ScholarlyFilters.Filter sf = ScholarlyFilters.parse(args);
+        String query = args.path("query").asText("").strip();
+        if (query.isEmpty() && !sf.active()) {
+            throw ProtocolError.invalidArgs("query is required (or specify a scholarly filter: doi, venue, retraction, or oa_version).");
+        }
         int k = args.path("k").asInt(args.path("limit").asInt(10));
         int offset = cursor(args);
         String subject = args.hasNonNull("subject") ? args.get("subject").asText() : null;
@@ -312,12 +319,26 @@ public final class LibraryProtocol {
         Map<String, String> how = new HashMap<>();   // the hits of a kind that must match: by its words, by meaning; the rest match only partly
         Map<String, LibrarianIndex.Match> where = new HashMap<>();   // a report's match: its question (about the words) or one of its sections (it mentions them)
         Set<String> allButOne = new HashSet<>();   // the hits that hold all but one of three words or more: after the matches, before the rest
+        ScholarlyFilters.Context sctx = ScholarlyFilters.Context.load(store);
         LibrarianIndex.Respelled respelled;
         List<LibrarianIndex.Hit> all;
-        try (LibrarianIndex.OneReader one = index.oneReader()) {   // one reader of the index for the whole search (0.8.5)
-            respelled = index.respell(query);   // a word no entry holds: the nearest one some entry does, said in the answer
-            String words = respelled.query();
-            all = kinds != null ? kept(index, words, offset + k + 1, subject, kinds, how, where, allButOne) : grouped(index, words, offset + k + 1, subject, how, where, allButOne);
+        if (query.isEmpty()) {
+            respelled = new LibrarianIndex.Respelled("", List.of());
+            all = sctx.browse(sf, kinds, subject, Math.max(offset + k + 1, 200));
+        } else {
+            int recall = sf.active() ? Math.max((offset + k + 1) * 8, 200) : offset + k + 1;
+            try (LibrarianIndex.OneReader one = index.oneReader()) {   // one reader of the index for the whole search (0.8.5)
+                respelled = index.respell(query);   // a word no entry holds: the nearest one some entry does, said in the answer
+                String words = respelled.query();
+                all = kinds != null ? kept(index, words, recall, subject, kinds, how, where, allButOne) : grouped(index, words, recall, subject, how, where, allButOne);
+            }
+            if (sf.active()) {
+                List<LibrarianIndex.Hit> filtered = new ArrayList<>();
+                for (LibrarianIndex.Hit h : all) {
+                    if (sctx.matches(h.kind(), h.id(), sf)) filtered.add(h);
+                }
+                all = filtered;
+            }
         }
         String used = respelled.query();
         ObjectNode r = envelope();
@@ -325,6 +346,10 @@ public final class LibraryProtocol {
         // its embeddings server, stopped while unused, starts in the background: this search went by words, and says so
         if (index.byWordsSaid() != null) r.put("note", index.byWordsSaid());
         if (kinds != null) r.put("kind", args.path("kind").asText("").strip().toLowerCase(Locale.ROOT));
+        if (!sf.doi().isEmpty()) r.put("doi", sf.doi());
+        if (!sf.venue().isEmpty()) r.put("venue", sf.venue());
+        if (!sf.retraction().isEmpty()) r.put("retraction", sf.retraction());
+        if (!sf.oaVersion().isEmpty()) r.put("oa_version", sf.oaVersion());
         ArrayNode hits = r.putArray("hits");
         int end = Math.min(all.size(), offset + k);
         for (int i = offset; i < end; i++) {
@@ -339,7 +364,7 @@ public final class LibraryProtocol {
                 LibrarianIndex.Match m = where.get(h.id());
                 if (m != null && "section".equals(m.in()) && !m.passage().isEmpty()) { snippet = m.passage(); o.put("section", m.section()); }   // the section that holds the words, from the index
                 else if (!h.section().isEmpty() && !h.snippet().isEmpty()) { snippet = h.snippet(); o.put("section", h.section()); }   // the section that matched best, from the index
-                else {   // a report in an older form, until the index is brought to this one: the passage found in its text
+                else if (!used.isEmpty()) {   // a report in an older form, until the index is brought to this one: the passage found in its text
                     List<Passages.Passage> ps = inv == null ? List.of() : Passages.best(inv.body(), used, 1);
                     if (!ps.isEmpty()) { snippet = ps.get(0).text(); o.put("section", ps.get(0).section()); }
                 }
@@ -348,17 +373,18 @@ public final class LibraryProtocol {
                 if (inv != null) o.put("day", String.valueOf(ReportList.day(inv)));
             }
             o.put("snippet", snippet);
-            wordForms(o, h.kind(), h.id(), h.title() + "\n" + snippet, used);   // a word held only in another form: which (0.8.5)
+            if (!used.isEmpty()) wordForms(o, h.kind(), h.id(), h.title() + "\n" + snippet, used);   // a word held only in another form: which (0.8.5)
             o.put("score", h.score());
             o.put("state", h.state());
-            if (MATCHED.contains(h.kind())) o.put("match", how.getOrDefault(h.id(), "partly"));   // a report, a claim, a summary: by its words, by meaning, or partly
-            if (MATCHED.contains(h.kind()) && !how.containsKey(h.id()) && allButOne.contains(h.id())) o.put("holds", ALL_BUT_ONE);
+            if (!used.isEmpty() && MATCHED.contains(h.kind())) o.put("match", how.getOrDefault(h.id(), "partly"));   // a report, a claim, a summary: by its words, by meaning, or partly
+            if (!used.isEmpty() && MATCHED.contains(h.kind()) && !how.containsKey(h.id()) && allButOne.contains(h.id())) o.put("holds", ALL_BUT_ONE);
+            sctx.metaOf(h.kind(), h.id()).writeTo(o);
             ArrayNode subs = o.putArray("subjects");
             for (String s : subjectsOf(h.id(), h.kind())) subs.add(s);
         }
         if (all.size() > offset + k) r.put("next_cursor", Integer.toString(offset + k));
         else r.putNull("next_cursor");
-        if (offset == 0) {   // names that sound like a name of the search, apart from the hits (0.8.5)
+        if (offset == 0 && !used.isEmpty()) {   // names that sound like a name of the search, apart from the hits (0.8.5)
             Set<String> shown = new HashSet<>();
             for (var h : all) shown.add(h.id());
             List<LibrarianIndex.SoundsLike> sounds = index.soundsLike(used, shown, kinds, subject);
@@ -1006,6 +1032,8 @@ public final class LibraryProtocol {
         if ((op.equals("find") || op.isEmpty()) && args.path("keep").asBoolean(false)) op = "collect";
         boolean keep = args.path("keep").asBoolean(false) || op.equals("keep") || op.equals("collect");
         Patrons.check(store, patron, keep ? Patrons.Level.write : Patrons.Level.read);
+        // a picture sent with the call is a file from the person's computer: said first, where the service takes no such file (0.8.12)
+        if (args.hasNonNull("bytes") && !args.path("bytes").asText().isBlank() && !HouseRules.uploads().equals(HouseRules.ALL)) throw ProtocolError.forbidden(HouseRules.noBytes());
         boolean paths = patron.person() || (patron.web() && !WebAccess.signInRequired());
         String collection = args.path("collection").asText("").strip();
         ObjectNode r = envelope();
@@ -1328,6 +1356,11 @@ public final class LibraryProtocol {
             throw ProtocolError.forbidden(Pages.t(Hosted.MACHINE));
         ObjectNode r = envelope();
         r.put("op", op);
+        if (op.equals("map")) return CodeZaiku.mapOp(store, patron, args, r);
+        if (op.equals("impact")) return CodeZaiku.impactOp(store, patron, args, r);
+        if (op.equals("analyze") || op.equals("spec")) return CodeZaiku.analyzeOrSpecOp(store, patron, op, args, r);
+        if (op.equals("products")) return CodeZaiku.productsOp(store, patron, args, r);
+        if (op.equals("ui_audit")) return CodeZaiku.uiAuditOp(store, patron, args, r);
         if (op.equals("survey")) {
             if (spec.isEmpty()) throw ProtocolError.invalidArgs("Give the thing to read: a path on this machine (a repository folder, a paper, an export), or a url (a repository, a paper, a page, a GitHub issues page).");
             Surveys.Kind kind;
@@ -2316,6 +2349,7 @@ public final class LibraryProtocol {
         String why = Settings.refuse(s, value);
         if (!why.isEmpty()) throw ProtocolError.invalidArgs(why);
         Settings.set(s, value);
+        if (s.key().equals(Settings.DRIVE) || s.key().equals("RESEARCHZOSHO_MODEL")) Pages.DRIVE_UP.forget();
         r.put("key", s.key()); r.put("name", s.shortName()); r.put("set", !value.isBlank()); r.put("value", Settings.shown(s, value));
         r.put("note", value.isBlank() ? s.shortName() + " is unset." : s.shortName() + " is set." + (s.key().equals("RESEARCHZOSHO_JOB_WORKERS") ? " It takes effect at the service's next restart." : "")
                 + (s.key().equals(AgentTools.SETTING) && !value.isBlank() && !AgentTools.saidOf(s.shortName(), value).isEmpty() ? " " + AgentTools.saidOf(s.shortName(), value) : ""));   // a name that is no tool, said (2026-12-05)
@@ -2354,6 +2388,13 @@ public final class LibraryProtocol {
         Hosted.call(store, "models");
         Patrons.Patron patron = Patrons.Patron.from(args);
         Patrons.check(store, patron, Patrons.Level.write);
+        String op = args.path("op").asText("list").strip().toLowerCase(Locale.ROOT);
+        if (Set.of("install", "stop", "uninstall", "prune").contains(op)) {
+            if (PhoneRules.isPhone(patron) || (!patron.person() && !(patron.web() && !WebAccess.signInRequired())))
+                throw ProtocolError.forbidden("Only the person who keeps this library on this machine may install, stop, uninstall or prune the local model server.");
+            ObjectNode r = envelope();
+            return op.equals("install") ? ModelInstall.fileInstall(store, patron, args, r) : ModelInstall.manage(op, args, r);
+        }
         return modelEntries(args, envelope());
     }
 
@@ -2366,6 +2407,8 @@ public final class LibraryProtocol {
         try {
             switch (op) {
                 case "list" -> { r.set("default", ModelEntries.defaultNode(M)); r.set("models", ModelEntries.list(M)); r.put("summary", ModelEntries.summary()); r.put("config_file", Config.userConfigPath().toString()); }
+                case "lookup" -> ModelLookup.lookup(args.path("drive").asText(""), args.path("query").asText(""), args.path("limit").asInt(25), r);
+                case "use" -> useModel(args, r);
                 case "add" -> {
                     String name = args.path("name").asText("").strip();
                     String pricesAsked = args.hasNonNull("prices") ? args.path("prices").asText().strip() : null;
@@ -2373,7 +2416,8 @@ public final class LibraryProtocol {
                     ModelEntries.Entry before = name.isEmpty() || name.equalsIgnoreCase(ModelEntries.DEFAULT) ? null : ModelEntries.get(name);
                     ModelEntries.Entry e = ModelEntries.put(name, args.hasNonNull("drive") ? args.path("drive").asText() : null, args.hasNonNull("model") ? args.path("model").asText() : null,
                             readList ? null : pricesAsked, args.hasNonNull("effort") ? args.path("effort").asText() : null,
-                            args.hasNonNull("cap") ? args.path("cap").asText() : null, args.hasNonNull("note") ? args.path("note").asText() : null, args.hasNonNull("tier") ? args.path("tier").asText() : null, args.hasNonNull("sees") ? args.path("sees").asText() : null);
+                            args.hasNonNull("cap") ? args.path("cap").asText() : null, args.hasNonNull("note") ? args.path("note").asText() : null, args.hasNonNull("tier") ? args.path("tier").asText() : null, args.hasNonNull("sees") ? args.path("sees").asText() : null, args.hasNonNull("fallbacks") ? args.path("fallbacks").asText() : null);
+                    if (e.name().equals(ModelEntries.DEFAULT)) Pages.DRIVE_UP.forget();
                     // a local entry is probed for pictures at once (its calls are free) when its server answers now and nothing said; a hosted one is not, since the call is paid
                     String pictures;
                     if (e.sees() != null) pictures = e.seesText() + (args.hasNonNull("sees") ? ", as said" : "") + ".";
@@ -2389,7 +2433,7 @@ public final class LibraryProtocol {
                     if (e.sees() != null) r.put("sees", e.sees());
                     r.put("sees_text", e.seesText());
                     if (!ModelPlaces.said(e).isEmpty()) r.put("where", ModelPlaces.said(e));   // who serves it and who is left out, or where its host is run from
-                    r.put("note", e.line() + (DriveClient.hostKey(e.host()) == null && e.hosted() && !e.name().equals(ModelEntries.DEFAULT) ? ". No key is kept for " + e.host() + " yet: researchzosho models key " + e.host() + " <key>" : "") + (pictures.isEmpty() ? "" : " " + pictures) + (prices.isEmpty() ? "" : " " + prices) + (ModelPlaces.said(e).isEmpty() ? "" : "\n" + ModelPlaces.said(e)));
+                    r.put("note", e.line() + (DriveClient.hostKey(e.host()) == null && e.hosted() && !Bedrock.is(e.drive()) && !e.name().equals(ModelEntries.DEFAULT) ? ". No key is kept for " + e.host() + " yet: researchzosho models key " + e.host() + " <key>" : "") + (pictures.isEmpty() ? "" : " " + pictures) + (prices.isEmpty() ? "" : " " + prices) + (ModelPlaces.said(e).isEmpty() ? "" : "\n" + ModelPlaces.said(e)));
                 }
                 case "remove" -> { String name = args.path("name").asText("").strip(); ModelEntries.remove(name); r.put("name", name.toLowerCase(Locale.ROOT)); r.put("note", "The entry " + name + " is gone."); }
                 case "test" -> {   // the entry's server asked for a completion now: answers, is starting, or does not answer
@@ -2398,7 +2442,7 @@ public final class LibraryProtocol {
                     ModelEntries.Entry e = ModelEntries.get(name);
                     if (e == null) throw ProtocolError.invalidArgs("No entry is named " + name + ". op=list names them.");
                     Crews.DriveState st = MODEL_PROBE.apply(e);
-                    boolean noKey = e.hosted() && DriveClient.hostKey(e.host()) == null;
+                    boolean noKey = e.hosted() && !Bedrock.is(e.drive()) && DriveClient.hostKey(e.host()) == null;
                     String state = st == Crews.DriveState.ANSWERS ? "answers" : st == Crews.DriveState.STARTING ? "starting" : "down";
                     r.put("name", e.name()); r.put("line", e.line()); r.put("answers", st == Crews.DriveState.ANSWERS); r.put("state", state);
                     String pictures = "";
@@ -2421,10 +2465,102 @@ public final class LibraryProtocol {
                     String end = Settings.end(value);
                     r.put("host", h); r.put("set", !value.isEmpty()); r.put("note", value.isEmpty() ? "The key for " + h + " is forgotten." : "A key is kept for " + h + (end.isEmpty() ? "" : " (ends with " + end + ")") + ". It goes to that host and nowhere else.");
                 }
-                default -> throw ProtocolError.invalidArgs("op is list, add, remove, key or test.");
+                default -> throw ProtocolError.invalidArgs("op is list, lookup, add, remove, key, test, use, install, stop, uninstall or prune.");
             }
         } catch (IllegalArgumentException e) { throw ProtocolError.invalidArgs(e.getMessage()); }
         return r;
+    }
+
+    /** Switch the library's default model to an existing named entry, or probe and switch to a server address / hosted provider / Bedrock. */
+    private static void useModel(JsonNode args, ObjectNode r) throws IOException {
+        String name = args.path("name").asText("").strip();
+        String drive = args.path("drive").asText("").strip();
+        String model = args.path("model").asText("").strip();
+        ModelEntries.Entry was = ModelEntries.defaultEntry();
+        String before = ModelEntries.where(was);
+        // 1. Existing saved entry by name (no new drive given)
+        if (drive.isEmpty()) {
+            if (name.isEmpty()) throw ProtocolError.invalidArgs("use needs either name (an existing model entry) or drive (a server address, host word, or bedrock:<region>).");
+            List<ModelEntries.Entry> hits = ModelEntries.get(name) != null ? List.of(ModelEntries.get(name)) : ModelEntries.resolveAll(name);
+            if (hits.isEmpty()) throw ProtocolError.invalidArgs(ModelEntries.noMatch(name));
+            if (hits.size() > 1) throw ProtocolError.invalidArgs("\"" + name + "\" matches more than one entry: " + hits.stream().map(ModelEntries.Entry::name).reduce((a, b) -> a + ", " + b).orElse("") + ". Name one specifically.");
+            ModelEntries.Entry target = hits.get(0);
+            if (!model.isEmpty() && !model.equals(target.model())) {
+                target = new ModelEntries.Entry(target.name(), target.drive(), model, target.prices(), target.effort(), target.cap(), target.note(), target.tierSet(), target.sees());
+            }
+            if (target.hosted() && !ModelEntries.keyKept(target)) throw ProtocolError.invalidArgs(ModelEntries.noKey(target));
+            ModelEntries.useAsDefault(target);
+            Pages.DRIVE_UP.forget();
+            r.put("changed", true).put("name", target.name()).put("before", before);
+            r.set("default", ModelEntries.defaultNode(M));
+            r.put("note", "The default is now " + target.name() + ": " + ModelEntries.where(ModelEntries.defaultEntry()) + ". It was " + before + ". Runs and chats that name no model use it from now on.");
+            return;
+        }
+        // 2. Amazon Bedrock
+        if (Bedrock.is(drive) && Settings.BEDROCK.matcher(drive).matches()) {
+            if (model.isEmpty()) {
+                ObjectNode look = ModelLookup.lookup(drive, "", 25, M.createObjectNode());
+                r.put("changed", false).put("drive", drive.toLowerCase(Locale.ROOT));
+                r.set("models", look.path("models"));
+                r.put("note", "Name the Bedrock model id to use. " + look.path("summary").asText(""));
+                return;
+            }
+            if (!name.isEmpty() && !name.equalsIgnoreCase(ModelEntries.DEFAULT))
+                ModelEntries.put(name, drive, model, args.hasNonNull("prices") ? args.path("prices").asText() : null,
+                        args.hasNonNull("effort") ? args.path("effort").asText() : null, args.hasNonNull("cap") ? args.path("cap").asText() : null,
+                        args.hasNonNull("note") ? args.path("note").asText() : null);
+            ModelEntries.put(ModelEntries.DEFAULT, drive, model, null, null, null, null);
+            Pages.DRIVE_UP.forget();
+            r.put("changed", true).put("before", before);
+            if (!name.isEmpty()) r.put("name", name.toLowerCase(Locale.ROOT));
+            r.set("default", ModelEntries.defaultNode(M));
+            r.put("note", "The default is now " + ModelEntries.where(ModelEntries.defaultEntry()) + ". It was " + before + ".");
+            return;
+        }
+        // 3. Server URL or hosted provider word
+        String base = ModelEntries.hostAddress(drive);
+        if (!base.matches("^https?://\\S+$"))
+            throw ProtocolError.invalidArgs("drive must start with http:// or https://, or be bedrock:<region>, or a host word (openrouter, anthropic, openai, gemini, nebius, huggingface, deepseek, moonshot).");
+        base = Config.driveBase(base);
+        boolean hosted = DriveClient.hostedApi(base) || Anthropic.is(base) || OpenAI.is(base);
+        String host = DriveClient.hostOf(base);
+        String key = hosted ? DriveClient.keyFor(base) : null;
+        if (hosted && key == null) {
+            throw ProtocolError.invalidArgs("No key is kept for " + (host == null ? base : host) + ". Keep one first: " + ModelEntries.keyLine(host == null ? base : host) + ". Nothing was changed.");
+        }
+        Setup.Probe probe = ModelLookup.PROBE;
+        List<String> ids = probe.models(base, key);
+        if (model.isEmpty()) {
+            if (ids == null) throw ProtocolError.invalidArgs("No model server answers at " + base + ". Nothing was changed.");
+            if (ids.size() == 1) model = ids.get(0);
+            else if (!ids.isEmpty()) {
+                r.put("changed", false).put("drive", base);
+                ArrayNode ms = r.putArray("models");
+                for (String id : ids) ms.add(id);
+                r.put("note", "The server at " + base + " serves " + ids.size() + " models (" + String.join(", ", ids.subList(0, Math.min(ids.size(), 15))) + (ids.size() > 15 ? ", …" : "") + "). Name the model to use. Nothing was changed.");
+                return;
+            }
+        } else if (ids != null && !ids.isEmpty() && !hosted && !ids.contains(model)) {
+            r.put("changed", false).put("drive", base);
+            ArrayNode ms = r.putArray("models");
+            for (String id : ids) ms.add(id);
+            throw ProtocolError.invalidArgs("The server at " + base + " does not serve a model called " + model + ". It serves: " + String.join(", ", ids) + ". Nothing was changed.");
+        }
+        String hello = probe.chat(base, model.isEmpty() ? "local-model" : model, key);
+        if (hello != null && hello.startsWith("!"))
+            throw ProtocolError.invalidArgs("The server at " + base + " answered, but " + (model.isEmpty() ? "the model" : model) + " did not reply (" + hello.substring(1) + "). Nothing was changed.");
+        if (!name.isEmpty() && !name.equalsIgnoreCase(ModelEntries.DEFAULT)) {
+            ModelEntries.Entry saved = ModelEntries.put(name, base, model.isEmpty() ? "local-model" : model,
+                    args.hasNonNull("prices") ? args.path("prices").asText() : null, args.hasNonNull("effort") ? args.path("effort").asText() : null,
+                    args.hasNonNull("cap") ? args.path("cap").asText() : null, args.hasNonNull("note") ? args.path("note").asText() : null);
+            pricesSaid(saved, null, args.hasNonNull("prices") ? args.path("prices").asText() : null, false);
+        }
+        ModelEntries.put(ModelEntries.DEFAULT, base, model.isEmpty() ? null : model, null, null, null, null);
+        Pages.DRIVE_UP.forget();
+        r.put("changed", true).put("before", before);
+        if (!name.isEmpty()) r.put("name", name.toLowerCase(Locale.ROOT));
+        r.set("default", ModelEntries.defaultNode(M));
+        r.put("note", "The default is now " + ModelEntries.where(ModelEntries.defaultEntry()) + ". It was " + before + ". Runs and chats that name no model use it from now on.");
     }
 
     /**
@@ -3449,7 +3585,7 @@ public final class LibraryProtocol {
                 ArrayNode arr = r.putArray("searches");
                 for (Serials.Shelf sh : Serials.shelves(store)) {
                     ObjectNode o = arr.addObject();
-                    o.put("name", sh.slug()); o.put("query", sh.query()); o.put("every_days", sh.everyDays()); o.put("last", sh.lastChecked());
+                    o.put("name", sh.slug()); o.put("query", sh.query()); o.put("channel", sh.channel().channel); o.put("every_days", sh.everyDays()); o.put("last", sh.lastChecked());
                     o.put("parked", sh.parked()); o.put("due", sh.due(LocalDate.now()));
                 }
             }
@@ -3458,10 +3594,12 @@ public final class LibraryProtocol {
                 String name = reqStr(args, "name").strip().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]+", "-").replaceAll("^-+|-+$", "");
                 String query = reqStr(args, "query").strip();
                 int every = args.path("every_days").asInt(7);
-                if (name.isEmpty() || query.length() < 3) throw ProtocolError.invalidArgs("A saved search needs a name and a query.");
+                if (name.isEmpty()) throw ProtocolError.invalidArgs("A saved search needs a name and a query.");
+                String invalid = SerialChannels.validate(query);
+                if (invalid != null) throw ProtocolError.invalidArgs(invalid);
                 if (every < 1 || every > 365) throw ProtocolError.invalidArgs("every_days must be between 1 and 365.");
                 Serials.add(store, name, query, every);
-                r.put("kept", true); r.put("name", name); r.put("query", query); r.put("every_days", every);
+                r.put("kept", true); r.put("name", name); r.put("query", query); r.put("channel", SerialChannels.Kind.of(query).channel); r.put("every_days", every);
             }
             case "remove" -> {
                 Patrons.check(store, patron, Patrons.Level.write);
@@ -3831,6 +3969,7 @@ public final class LibraryProtocol {
         List<String> names = ContentOffer.names(allow);
         if (names.size() > ContentPolicy.ALLOW_NAMES.size()) throw ProtocolError.invalidArgs(ALLOW_TAKES);
         for (String n : names) if (!ContentPolicy.ALLOW_NAMES.contains(n)) throw ProtocolError.invalidArgs("This library cannot let in \"" + n + "\". " + ALLOW_TAKES);
+        HouseRules.allow(names);   // under an account service: a category it lets nobody in, said with where a person can (0.8.12)
     }
 
     /**

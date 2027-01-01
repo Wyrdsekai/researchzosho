@@ -289,7 +289,9 @@ reader whose own page showed it, and to no other reader of the same library; a p
 asking shows its pictures to nobody. Writing a page looks no name up: whether an
 address in a model's words leads to this machine is read off the address as written. A tag that got into a
 page could not run and could not call out: the page's policy allows no script and no handler written into a page, and no
-picture, form or request to any other address.
+picture, form or request to any other address. No page is shown inside another site's page: the policy says so, and
+`X-Frame-Options: DENY` says it for a browser that does not read that part of it (every page since 0.8.12; until then only the
+pages of an account service's own).
 
 A link a model wrote in a report shows the host it leads to. A link a model wrote that leads back into the library is a
 link only to something the library holds for reading: an entry, a run's page, a kept picture, an exported file. An address
@@ -503,6 +505,39 @@ account keys it made: find them in the audit log's `key_made` entries under its 
 or on the person's account page), or suspend those accounts. A mail address it gives an account is taken as the operator's own
 word, as one typed at the command line is: someone who signs in through the identity provider with that address lands in that
 account. Keep the key out of code and logs, and send it only over https.
+
+### Running the service from the chat
+
+Whoever runs an account service can run it from the chat of a library they keep ([ACCOUNTS.md](docs/ACCOUNTS.md#running-the-service-from-the-chat)).
+A library reads strangers' pages all day, so it never holds the power to change the service:
+
+- A library's process can only ask the service to prepare a change. The service answers that route only from its own machine or a
+  node, and only under a statement it signed for the person's own post to the chat, in a browser, in a library they keep with nobody
+  else let in, while their account runs the service. No key's, app's or page load's statement says so, and the service checks all of it
+  again in its store when the library asks. A statement is good for a minute, and one message prepares at most four changes.
+- A change is carried out only on the service's own form, which the person's browser posts with their sign-in cookie. That cookie
+  cannot be read by a page's script, and the service takes it off every request it passes to a library, so no library has it. The form
+  is carried out only when it comes from the service's own site as a page sends it (a request a script makes in the background is
+  refused, by what the browser says of it), for the account that asked, within ten minutes, once, after the person showed it is them in
+  the last five minutes, and while the value is still the one the card showed.
+- The tool is on the chat's table only in a message the person typed, with no file. A change is prepared only before anything read
+  came into the turn, and a number in its new value must stand in the person's own words.
+
+- The page that asks for the password is the service's own, and says the change as the service keeps it, not as the library drew it.
+- The accounts' names, which their people chose, reach the model inside the fence every stranger's text is in, and nothing is prepared
+  after them in the same turn. Mail addresses are not given to it.
+
+What this leaves:
+
+- The card is drawn by the library. A library's process taken over by a fault could write something else on it than what the service
+  prepared. When the last proof is older than five minutes, the service's page says what it really is before the password is given;
+  within the five minutes, the operator's page says it after (the value, and the audit log).
+- A page read earlier in the same conversation can talk the model into preparing a card the person did not ask for, with a value that
+  holds no number. It changes nothing until the person confirms it, and it says what it changes.
+- Every library is at the service's one address ([ACCOUNTS.md, Limits of this version](docs/ACCOUNTS.md#limits-of-this-version)). A
+  library's process taken over by a fault, serving a script in a page of its own, could act in the person's browser: within five
+  minutes of their last proof it could post a card's Confirm. A current browser lets it do that only by opening the service's page
+  itself, in the tab or in a window, never in the background. The operator's page has the same limit.
 
 ### What the logs keep of what people ask
 

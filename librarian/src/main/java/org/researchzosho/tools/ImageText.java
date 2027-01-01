@@ -152,6 +152,8 @@ public final class ImageText {
      * pornography cannot arrive while the site list is on, because the list is checked before the picture is downloaded.
      */
     public static final String CHILD_QUESTION = "Does this image appear to show a child in a sexual context?";
+    /** The question a picture is asked where pornography and gore are let in by nobody (a service that closed the category, {@code HouseRules}). */
+    public static final String EXPLICIT_QUESTION = "Is this image pornography, or gore: a mutilated or dead body shown to shock?";
 
     /** The check on a picture: its PNG in, the judge's reading out. A test passes its own. */
     public interface Checker { ContentJudge.Reading check(byte[] png, String question); }
@@ -173,6 +175,15 @@ public final class ImageText {
         if (png == null) return null;
         Checker c = checker;
         return (c != null ? c : LIVE_CHECK).check(png, CHILD_QUESTION);
+    }
+
+    /** {@link #EXPLICIT_QUESTION} of a picture, as {@link #childCheck} asks its own: the judge's reading, or null for a picture this build cannot open. */
+    public static ContentJudge.Reading explicitCheck(byte[] image) {
+        byte[] png;
+        try { png = png(image); } catch (Exception e) { return null; }
+        if (png == null) return null;
+        Checker c = checker;
+        return (c != null ? c : LIVE_CHECK).check(png, EXPLICIT_QUESTION);
     }
 
     /** The picture's writing, or "" with {@code why} filled in when it could not be read. */

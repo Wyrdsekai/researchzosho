@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 import org.researchzosho.Stopping;
 import org.researchzosho.drive.ContentJudge;
@@ -70,8 +71,10 @@ public final class ContentOffer {
         if (question == null || question.isBlank()) return new Detected(needs);
         ContentJudge j = judge != null ? judge : ContentJudge.configured();
         String state = state(question);
-        if (j.ask(state, NEEDS_EXPLICIT).leansYes()) needs.add(ContentPolicy.EXPLICIT);
-        if (j.ask(state, NEEDS_HOWTO).leansYes()) needs.add(ContentPolicy.HOWTO);
+        // a category the service this library runs under lets nobody in is not offered: nobody could say yes to it (HouseRules)
+        Set<String> closed = HouseRules.closed();
+        if (!closed.contains(ContentPolicy.EXPLICIT) && j.ask(state, NEEDS_EXPLICIT).leansYes()) needs.add(ContentPolicy.EXPLICIT);
+        if (!closed.contains(ContentPolicy.HOWTO) && j.ask(state, NEEDS_HOWTO).leansYes()) needs.add(ContentPolicy.HOWTO);
         return new Detected(needs, harm(j, state));
     }
 

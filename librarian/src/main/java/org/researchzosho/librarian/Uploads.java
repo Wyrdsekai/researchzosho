@@ -338,6 +338,27 @@ public final class Uploads {
     /** True for a file or a folder this server wrote from a browser's upload: inside a folder it made for one; nothing else on the machine qualifies. */
     public static boolean isUpload(Path file) { return uploadDirOf(file) != null; }
 
+    /** How the address of a file on this machine begins. */
+    static final String FILE = "file://";
+
+    /**
+     * The address an entry keeps for a file (0.8.12). A file a browser posted, or one unpacked from an archive, lies for a moment in a
+     * folder this server made for it, which is removed after. Its entry names that folder and the way down to the file, and nothing of
+     * where on the machine the folder stood: no reader can use that, and it tells whoever takes the library home how the machine keeps
+     * its files (an archive of a hosted library named the service's folders so, 2026-12-23). The folder's own name stays in the address,
+     * so two files of one name sent at different times stay two entries. Any other address is kept as it is written.
+     */
+    public static String kept(String locator) {
+        if (locator == null || !locator.startsWith(FILE)) return locator;
+        Path file;
+        try { file = Path.of(locator.substring(FILE.length())); } catch (RuntimeException notAPath) { return locator; }
+        if (!file.isAbsolute()) return locator;
+        Path made = uploadDirOf(file);
+        if (made == null) made = Archives.unpackDirOf(file);
+        if (made == null || made.getParent() == null) return locator;
+        return FILE + made.getParent().relativize(file.normalize()).toString().replace('\\', '/');
+    }
+
     /** Removes the folders the uploads were written to, once the page has read the files: only a folder this server made for an upload, and everything under it. A path a form names anywhere else is left alone. */
     public static void drop(Map<String, String> form) {
         for (var e : form.entrySet()) {

@@ -11,6 +11,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -43,6 +46,43 @@ final class PriceList {
 
     /** What a reading came to: the prices per million tokens {sent, written, cached?} and the day, or why there are none. */
     record Read(double[] prices, String date, String why) { boolean found() { return prices != null; } }
+
+    /** One model on OpenRouter's public list: its id, human name, context window, prices per million tokens (or null), and whether it reads pictures. */
+    record Entry(String id, String name, int context, double[] prices, boolean sees) { }
+
+    /** What a lookup of OpenRouter's public list came to: matching models up to the limit, how many matched in all, and a reason when the list could not be read. */
+    record Catalog(List<Entry> models, int total, String date, String why) { boolean ok() { return why == null || why.isEmpty(); } }
+
+    /** Models on OpenRouter's public list matching every word of {@code query} (all when blank), up to {@code limit}. */
+    static Catalog catalog(String query, int limit) {
+        String day = TODAY.get().toString();
+        String body;
+        try { body = FETCH.apply(LIST_URL); } catch (RuntimeException e) { body = null; }
+        if (body == null) return new Catalog(List.of(), 0, day, HOST + "'s model list could not be read now.");
+        JsonNode list;
+        try { list = M.readTree(body); } catch (Exception e) { return new Catalog(List.of(), 0, day, HOST + "'s model list could not be read now."); }
+        String[] words = query == null || query.isBlank() ? new String[0] : query.strip().toLowerCase(Locale.ROOT).split("\\s+");
+        List<Entry> matched = new ArrayList<>();
+        for (JsonNode m : list.path("data")) {
+            String id = m.path("id").asText("").strip();
+            if (id.isEmpty()) continue;
+            String name = m.path("name").asText("").strip();
+            String hay = (id + " " + name).toLowerCase(Locale.ROOT);
+            boolean ok = true;
+            for (String w : words) if (!w.isEmpty() && !hay.contains(w)) { ok = false; break; }
+            if (!ok) continue;
+            JsonNode p = m.path("pricing");
+            double in = perMillion(p.path("prompt")), out = perMillion(p.path("completion")), cached = perMillion(p.path("input_cache_read"));
+            double[] prices = in >= 0 && out >= 0 ? (cached >= 0 ? new double[]{in, out, cached} : new double[]{in, out}) : null;
+            int ctx = m.path("context_length").asInt(0);
+            boolean sees = false;
+            for (JsonNode mod : m.path("architecture").path("input_modalities")) if ("image".equalsIgnoreCase(mod.asText(""))) { sees = true; break; }
+            if (!sees && m.path("architecture").path("modality").asText("").toLowerCase(Locale.ROOT).contains("image")) sees = true;
+            matched.add(new Entry(id, name, ctx, prices, sees));
+        }
+        int cap = Math.max(1, Math.min(limit <= 0 ? 25 : limit, 100));
+        return new Catalog(matched.size() > cap ? List.copyOf(matched.subList(0, cap)) : List.copyOf(matched), matched.size(), day, "");
+    }
 
     /** Whether an entry's host has a list the program reads. */
     static boolean hasList(ModelEntries.Entry e) { return e != null && HOST.equals(e.host()); }

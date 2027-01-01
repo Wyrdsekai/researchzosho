@@ -91,7 +91,7 @@ final class PhoneDoor implements Closeable {
      * Every answer's policy: the web app's, no frame of another site may hold the page, and the page's manifest comes from the door
      * itself (the web app's default-src 'none' would refuse it: Chrome then reports the page as having no manifest).
      */
-    static final String POLICY = Pages.POLICY + "; frame-ancestors 'none'; manifest-src 'self'";
+    static final String POLICY = Pages.POLICY + "; manifest-src 'self'";
 
     private final LibrarianDaemon d;
     private final LibraryStore store;

@@ -61,7 +61,7 @@ public final class WebFetchTool implements Tool {
     // Page excerpts must stay SMALL: a 9B has a ~16K-token window shared with history. 12K-char pages filled
     // the context after a few fetches (out_budget collapsed 16384 -> 1909) leaving no room to WRITE the answer —
     // the loop could only keep making small tool calls and never concluded. Keep excerpts tight.
-    private static final int MAX_CHARS = 2_500;
+    public static final int MAX_CHARS = 2_500;
     // REPETITION GUARD (same lever as the ops RemediationLoop): a small model fixates — it re-fetches the same
     // URL instead of synthesizing. Serve each URL once; on a repeat, refuse and push it to move on/conclude.
     private final Set<String> fetched = new HashSet<>();
@@ -75,8 +75,8 @@ public final class WebFetchTool implements Tool {
     @Override public String description() {
         return "Fetch a URL and return its readable text content. Use after web_search to actually READ a "
                 + "promising source. Long pages are EXCERPTED, not truncated: pass `find` with the specific "
-                + "thing you are looking for (e.g. 'sculpture 2009 height') and you get the passages that "
-                + "mention it, from anywhere in the page — not just the opening.";
+                + "thing you are looking for (e.g. 'sculpture 2009 height') to jump to matching passages, or "
+                + "pass `offset` (character index) to read another slice of an already-captured page without re-fetching.";
     }
 
     @Override public ObjectNode parametersSchema(ObjectMapper j) {
@@ -85,6 +85,7 @@ public final class WebFetchTool implements Tool {
         ObjectNode props = p.putObject("properties");
         props.putObject("url").put("type", "string");
         props.putObject("find").put("type", "string");
+        props.putObject("offset").put("type", "integer");
         p.putArray("required").add("url");
         return p;
     }
@@ -116,18 +117,27 @@ public final class WebFetchTool implements Tool {
         // what the library holds (a file, a saved result by its own locator, a claim or a report by its id) is never sent to the web as https://file:… or as a host of one word
         if (GivenAddresses.internal(url) || GivenAddresses.entryId(url)) return "ERROR: " + url.strip() + " is something the library holds, not a web address: read it with read_pages.";
         if (!url.startsWith("http://") && !url.startsWith("https://")) url = "https://" + url;
-        // The guard keys on url+find: re-reading the SAME page for a DIFFERENT thing is legitimate (the
-        // excerpt shown is question-relevant, so a new question genuinely shows new text) — what we refuse
-        // is the identical fetch, which is fixation.
+        // The guard keys on url+find+offset: re-reading the SAME page for a DIFFERENT thing or slice is
+        // legitimate (and served from the library's cached raw capture without hitting the network again) —
+        // what we refuse is the identical fetch, which is fixation.
         String findArg = args.path("find").asText("").strip().toLowerCase();
-        if (!fetched.add(url + "|" + findArg))
+        int offset = Math.max(0, args.path("offset").asInt(0));
+        if (!fetched.add(url + "|" + findArg + "|" + offset))
             return "ALREADY FETCHED: you have already read " + url
                     + (findArg.isBlank() ? "" : " looking for \"" + findArg + "\"")
+                    + (offset > 0 ? " at offset " + offset : "")
                     + " in this session — its content is above in your history. Do NOT repeat this fetch. "
-                    + "Fetch a DIFFERENT source, or re-read this one with a different `find` if you need "
-                    + "another part of it, or write the answer now and call task_done.";
+                    + "Fetch a DIFFERENT source, or re-read this one with a different `find` or `offset` if you need "
+                    + "another part of it, or write the answer now and call done.";
         String terms = args.path("find").asText("");
         if (terms.isBlank()) terms = focus;
+        // If this worker already fetched this URL (or requests an offset slice of a cached capture)
+        // and the URL is permitted by the run's fetch policy and SSRF checks, serve directly from
+        // the library's cached raw capture rather than making another HTTP request.
+        if (policy.fetchPolicy().leftOut(url) == null && safeForCache(url)) {
+            String cachedSlice = cachedSlice(url, terms, offset);
+            if (cachedSlice != null) return cachedSlice;
+        }
         // a PubMed Central article or a PubMed record is read through NCBI's E-utilities, the way PubMed Central lets programs read it: the
         // article's full text with its sections, or the abstract; an address on one of the run's lists goes the ordinary way, which leaves it out
         if (PubMed.reads(url) && policy.fetchPolicy().leftOut(url) == null) {
@@ -151,8 +161,15 @@ public final class WebFetchTool implements Tool {
             return copy != null ? copy : "ERROR: could not fetch " + url + " (" + e + ")";
         }
         Fetch.Result resp = page.fetched();
+        String requestedUrl = url;
         url = resp.url();   // after redirects — what was actually read is what gets cited
         if (resp.status() >= 400) {
+            boolean paywallStatus = resp.status() == 401 || resp.status() == 402 || resp.status() == 403 || resp.status() == 451;
+            if (paywallStatus) {
+                String bodyHead = resp.body() == null ? "" : new String(resp.body(), 0, Math.min(resp.body().length, 120_000), StandardCharsets.UTF_8);
+                String oa = throughOpenAccess(requestedUrl, url, bodyHead, terms, "HTTP " + resp.status());
+                if (oa != null) return oa;
+            }
             boolean turnedAway = resp.status() == 401 || resp.status() == 403 || resp.status() == 406 || resp.status() == 429 || resp.status() >= 500;
             if (turnedAway) {   // a site that turns a plain fetch away may let a browser in
                 String via = throughFirecrawl(url, terms, "HTTP " + resp.status());
@@ -184,6 +201,9 @@ public final class WebFetchTool implements Tool {
             // page were numbered references in a report. A wall is not a source; it is a fetch that failed — and a
             // request to the person, who may hold the paper or the access.
             String what = wall != null ? wall : "HTTP " + resp.status();
+            String htmlHead = "html".equals(doc.kind()) ? new String(bytes, 0, Math.min(bytes.length, 120_000), StandardCharsets.UTF_8) : "";
+            String oa = throughOpenAccess(requestedUrl, url, htmlHead, terms, what);   // legal open-access copy (OpenAlex / Unpaywall / Europe PMC) before paid browser or archive
+            if (oa != null) return oa;
             String via = throughFirecrawl(url, terms, what);   // Firecrawl's browser gets past most walls; the live page beats an old copy
             if (via != null) return via;
             String copy = archivedCopy(url, terms, what);   // an archive's copy, saved before the wall went up, is the page
@@ -192,11 +212,84 @@ public final class WebFetchTool implements Tool {
             return "ERROR: " + url + " answered with " + what + " instead of the page — recorded as a source request for the person. "
                     + "Try an open version (arXiv, a repository, the author's page) or another source." + Firecrawl.usedUp();
         }
-        if (text.strip().length() < 400 && bytes.length > 15_000 && new String(bytes, 0, Math.min(bytes.length, 6000), StandardCharsets.UTF_8).toLowerCase(Locale.ROOT).contains("<script")) {
-            String via = throughFirecrawl(url, terms, "a page built by scripts: " + text.strip().length() + " characters of text in " + bytes.length + " bytes");   // a script shell: the page is drawn in the browser
-            if (via != null) return via;
+        String previewNote = "";
+        String htmlHead = "html".equals(doc.kind()) ? new String(bytes, 0, Math.min(bytes.length, 120_000), StandardCharsets.UTF_8) : "";
+        String pageDoi = OpenAccess.extractDoi(requestedUrl, url, htmlHead);
+        if (!pageDoi.isEmpty() && OpenAccess.isSubscriptionPreview(text)) {
+            String oa = throughOpenAccess(requestedUrl, url, htmlHead, terms, "a subscription preview (abstract only)");
+            if (oa != null) return oa;
+            previewNote = "Note: the publisher returned a subscription preview / abstract rather than the full article, and no legal open-access copy was found.\n";
         }
-        return render(url, page, terms, "");
+        FetchSignals.Signals signals = "html".equals(doc.kind())
+                ? FetchSignals.inspect(new String(bytes, 0, Math.min(bytes.length, FetchSignals.MAX_INSPECT_CHARS), StandardCharsets.UTF_8), bytes.length, text, url)
+                : FetchSignals.NONE;
+        if (signals.needsEscalation()) {
+            String why = signals.reason(text.strip().length(), bytes.length);
+            String via = throughFirecrawl(url, terms, why);   // a browser renders client-side shells
+            if (via != null) return via;
+            if (text.strip().length() < 200) {
+                String copy = archivedCopy(url, terms, why);   // an archive may hold a pre-rendered copy
+                if (copy != null) return copy;
+            }
+        }
+        Map<String, String> pageMeta = pageDoi.isEmpty() ? Map.of() : Map.of("doi", pageDoi);
+        return render(url, page, terms, previewNote, signals, offset, pageMeta);
+    }
+
+    /** Check raw URL syntax before serving from cached raw capture (no live DNS needed for already-captured files). */
+    private static boolean safeForCache(String url) {
+        try {
+            Fetch.checkRawUrl(url);
+            URI u = URI.create(url);
+            String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
+            return ("http".equals(scheme) || "https".equals(scheme)) && u.getHost() != null && !u.getHost().isBlank();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /** Serve an explicit {@code offset} slice from an already-captured raw file in this library without re-fetching. */
+    private String cachedSlice(String url, String terms, int offset) {
+        if (offset <= 0) return null;
+        try {
+            LibraryStore into = policy.store();
+            LibraryStore lib = into != null ? into : Acquisitions.libraryExists() ? LibraryStore.open() : null;
+            if (lib == null) return null;
+            Path p = RawCapture.find(lib, url);
+            if (p == null) return null;
+            String[] r = RawCapture.read(p);
+            String full = r[2] == null ? "" : r[2];
+            if (full.isEmpty()) return null;
+            String title = Untrusted.line(r[1] == null ? "" : r[1], 120);
+            String shown = sliceOrExcerpt(full, terms, offset);
+            String rangeNote = sliceHint(full.length(), offset, shown.length());
+            String head = "source: " + url + (title.isEmpty() ? "" : " — " + title) + " — cached copy\n";
+            return head + Fence.wrap("SOURCE TEXT", shown) + "\n" + Fence.rule("SOURCE TEXT") + rangeNote;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Slice {@code text} from {@code offset} when positive, otherwise return full text or {@link #excerpt(String, String)}. */
+    public static String sliceOrExcerpt(String text, String terms, int offset) {
+        if (text == null) return "";
+        if (offset > 0) {
+            if (offset >= text.length()) return "(offset " + offset + " is past the end of the " + text.length() + "-character document)";
+            int end = Math.min(text.length(), offset + MAX_CHARS);
+            return text.substring(offset, end) + (end < text.length() ? "\n\n…[characters " + offset + "–" + end + " of " + text.length() + "]" : "");
+        }
+        return text.length() <= MAX_CHARS ? text : excerpt(text, terms);
+    }
+
+    /** Short hint outside the fence when a captured page exceeds one excerpt window. */
+    public static String sliceHint(int totalChars, int offset, int shownChars) {
+        if (totalChars <= MAX_CHARS) return "";
+        int nextOffset = offset > 0 ? Math.min(totalChars, offset + MAX_CHARS) : MAX_CHARS;
+        if (offset > 0 && offset + MAX_CHARS >= totalChars) {
+            return "\n(End of captured page: " + totalChars + " total characters.)";
+        }
+        return "\n(Full captured page is " + totalChars + " characters; to read more from the cached copy without re-fetching, "
+                + "call web_fetch with this url and a specific `find` term or `offset: " + nextOffset + "`.)";
     }
 
     /** How many pages one tool (one worker) reads through Firecrawl: each costs a credit, so a run reads a few this way, not a site. */
@@ -263,8 +356,66 @@ public final class WebFetchTool implements Tool {
         } catch (Exception e) { return null; }
     }
 
+    /** How many open-access paywall lookups one worker performs per session. */
+    static final int MOST_OA_LOOKUPS = 10;
+    /** How many candidate OA URLs to try per blocked article before giving up. */
+    static final int MOST_OA_CANDIDATES = 4;
+    private final AtomicInteger oaLookups = new AtomicInteger();
+
+    /**
+     * When a scholarly URL or publisher page hits a paywall, 401/402/403/451 block, or HTTP 200
+     * subscription preview, look up legal open-access copies via keyless resolvers (OpenAlex,
+     * Unpaywall, Europe PMC, optional CORE), try up to {@link #MOST_OA_CANDIDATES} distinct OA URLs
+     * through {@link PageCheck#fetch} (preserving full SSRF and content checks), and disclose the OA
+     * source and manuscript version ({@code publishedVersion} / {@code acceptedVersion} /
+     * {@code submittedVersion}). Returns null when no DOI or usable full-text OA copy is found.
+     */
+    private String throughOpenAccess(String requestedUrl, String finalUrl, String html, String terms, String why) {
+        if (oaLookups.incrementAndGet() > MOST_OA_LOOKUPS) return null;
+        List<OpenAccess.Copy> copies;
+        try { copies = OpenAccess.findAll(requestedUrl, finalUrl, html); }
+        catch (Stopping.Requested stop) { throw stop; }
+        catch (RuntimeException e) { return null; }
+        if (copies == null || copies.isEmpty()) return null;
+        int tried = 0;
+        for (OpenAccess.Copy copy : copies) {
+            if (copy == null || copy.url().isBlank()) continue;
+            if (copy.url().equalsIgnoreCase(requestedUrl) || copy.url().equalsIgnoreCase(finalUrl)) continue;
+            if (++tried > MOST_OA_CANDIDATES) break;
+            PageCheck.Page page;
+            try { page = PageCheck.fetch(copy.url(), Duration.ofSeconds(30), policy, terms); }
+            catch (Stopping.Requested stop) { throw stop; }
+            catch (Exception e) { continue; }
+            if (page.fetched().status() >= 400 || !page.kept() || page.doc() == null || page.doc().kind().startsWith("pdf-unreadable")) continue;
+            String text = page.doc().text();
+            if (text == null || text.isBlank() || Fetch.wall(page.doc().title(), text) != null) continue;
+            if (OpenAccess.isSubscriptionPreview(text)) continue;
+            OpenAccess.RESCUES_FOUND.incrementAndGet();
+            fetched.add(copy.url() + "|" + (terms == null ? "" : terms.strip().toLowerCase()) + "|0");
+            try {
+                String origin = (finalUrl != null && !finalUrl.isBlank()) ? finalUrl : requestedUrl;
+                String note = "open-access copy for " + origin + " (" + copy.disclosure() + ") — the publisher page answered " + why
+                        + ". Cite the DOI and note the manuscript version.\n";
+                return render(copy.url(), page, terms, note, FetchSignals.NONE, 0, copy.rawMetadata());
+            } catch (Exception ignored) { }
+        }
+        return null;
+    }
+
     /** A fetched page as the model sees it: the source line, the text within its fence, the pictures; the library keeps the full text. */
     private String render(String url, PageCheck.Page page, String terms, String firstLine) throws Exception {
+        return render(url, page, terms, firstLine, FetchSignals.NONE, 0, Map.of());
+    }
+
+    private String render(String url, PageCheck.Page page, String terms, String firstLine, FetchSignals.Signals signals) throws Exception {
+        return render(url, page, terms, firstLine, signals, 0, Map.of());
+    }
+
+    private String render(String url, PageCheck.Page page, String terms, String firstLine, FetchSignals.Signals signals, int offset) throws Exception {
+        return render(url, page, terms, firstLine, signals, offset, Map.of());
+    }
+
+    private String render(String url, PageCheck.Page page, String terms, String firstLine, FetchSignals.Signals signals, int offset, Map<String, String> extraMeta) throws Exception {
         Fetch.Result resp = page.fetched();
         byte[] bytes = resp.body();
         DocText.Doc doc = page.doc();
@@ -272,13 +423,24 @@ public final class WebFetchTool implements Tool {
         FETCHES_OK.incrementAndGet();
         // Raw tier: the FULL text is preserved with provenance at capture time (the model sees
         // the excerpt below; the library keeps the source). No library → no-op.
-        String published = publishedDate(new String(bytes, 0, Math.min(bytes.length, 200_000), StandardCharsets.UTF_8));
+        String rawHead = new String(bytes, 0, Math.min(bytes.length, 200_000), StandardCharsets.UTF_8);
+        String published = publishedDate(rawHead);
+        Map<String, String> more = new LinkedHashMap<>(RawCapture.eyeHead(doc));
+        if (extraMeta != null) more.putAll(extraMeta);
+        if (!more.containsKey("doi")) {
+            String d = OpenAccess.extractDoi(url, "html".equals(doc.kind()) ? rawHead : "");
+            if (!d.isEmpty()) more.put("doi", d);
+        }
+        if (!more.containsKey("venue") && "html".equals(doc.kind())) {
+            String v = OpenAccess.extractVenue(rawHead);
+            if (!v.isEmpty()) more.put("venue", v);
+        }
         LibraryStore into = policy.store();
         // a picture's writing, or a PDF's pages read by eye, are the seeing model's words: the copy says so (RawCapture.eyeHead)
         LibraryStore lib = into != null ? into : Acquisitions.libraryExists() ? LibraryStore.open() : null;
         if (lib != null) {
             boolean had = Files.exists(lib.rawDir().resolve(RawCapture.nameFor(url)));
-            Path kept = RawCapture.capture(lib, url, text, doc.title(), "researchzosho-web-fetch", "", published, RawCapture.eyeHead(doc));
+            Path kept = RawCapture.capture(lib, url, text, doc.title(), "researchzosho-web-fetch", "", published, more);
             // a page a run that let something in saved, and every later reading of it, on the record that holds it back with what that run filed
             if (kept != null && !policy.person()) HeldBack.read(lib, kept, policy.allow(), !had);
         }
@@ -288,7 +450,8 @@ public final class WebFetchTool implements Tool {
         String kindNote = "html".equals(doc.kind()) || "text".equals(doc.kind()) ? "" : " [" + doc.kind() + "]";
         String head = "source: " + url + (title.isEmpty() ? "" : " — " + title) + kindNote + " — fetched " + DateTimeFormatter.ISO_INSTANT.format(Instant.now().atZone(ZoneOffset.UTC).withSecond(0).withNano(0))
                 + (published == null || published.isBlank() ? "" : "; the page says it was published " + published) + "\n";   // the model has no clock: a price or a claim read here carries the time it was seen
-        String shown = text.length() <= MAX_CHARS ? text : excerpt(text, terms);
+        String shown = sliceOrExcerpt(text, terms, offset);
+        String rangeNote = sliceHint(text.length(), offset, shown.length());
         // the page's pictures, with their alt text, caption and address, so that the model can have one read by the model that reads pictures
         List<Picture> pics = "html".equals(doc.kind()) ? pictures(new String(bytes, 0, Math.min(bytes.length, 2_000_000), StandardCharsets.UTF_8), url) : List.of();
         if (!pics.isEmpty()) shown = shown + "\n\n" + pictureList(pics);
@@ -298,7 +461,10 @@ public final class WebFetchTool implements Tool {
         if (!links.isEmpty()) shown = shown + "\n\n" + links;
         // The page's text is FENCED with a per-process nonce: it is quoted evidence, and a page cannot
         // forge the closing marker to speak in the harness's voice (Wyrdsekai, 2026-09-07).
+        String signalNote = signals == null || !signals.any() ? "" : "\n" + signals.note();
         return firstLine + head + Fence.wrap("SOURCE TEXT", shown) + "\n" + Fence.rule("SOURCE TEXT")
+                + rangeNote
+                + signalNote
                 + (pics.isEmpty() ? "" : "\nThe page has " + pics.size() + " picture(s), listed at the end of its text. To have one read, call web_fetch with its address.");
     }
 

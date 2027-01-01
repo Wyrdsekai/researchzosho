@@ -199,7 +199,7 @@ public final class Acquisitions {
         // the shelves' locators count as sources too, and a file of a repository the library holds, with its lines, as read_code cites it
         Matcher m = Pattern.compile("(?:https?|file)://\\S+|\\braw/\\d{4}-\\d{2}-\\d{2}-[0-9a-f]{12}\\.md|\\braw/repos/[A-Za-z0-9._-]+/[^\\s)\\]>,;\"'`|]+").matcher(text);
         while (m.find()) {
-            String u = m.group().replaceAll("[)\\]>,.;\"']+$", "");
+            String u = m.group().replaceAll("[)\\]>,.;:\"'`]+$", "");
             if (!out.contains(u)) out.add(u);
         }
         Matcher a = Pattern.compile("(?i)arxiv[: ]+(\\d{4}\\.\\d{4,5})(v\\d+)?").matcher(text);

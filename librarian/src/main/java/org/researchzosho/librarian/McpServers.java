@@ -95,7 +95,7 @@ public final class McpServers {
             j.path("env").properties().forEach(e -> s.env.put(e.getKey(), e.getValue().asText("")));
             s.url = j.path("url").asText(""); s.header = j.path("header").asText(""); s.keySetting = j.path("key_setting").asText(""); s.preset = j.path("preset").asText("");
             s.readers = j.path("readers").asBoolean(false);
-            s.links = j.has("links") ? j.path("links").asBoolean(false) : !s.preset.isBlank();   // a list kept by an earlier version: the search engines' servers, as their answers were taken then
+            s.links = j.has("links") ? j.path("links").asBoolean(false) : !s.preset.isBlank() && !s.stdio();   // a list kept by an earlier version: the search engines' servers, as their answers were taken then
             for (JsonNode x : j.path("allowed")) s.allowed.add(x.asText());
             for (JsonNode x : j.path("forbidden")) s.forbidden.add(x.asText());
             s.timeoutSeconds = Math.max(1, j.path("timeout_seconds").asInt(60)); s.cap = Math.max(0, j.path("cap").asInt(0)); s.added = j.path("added").asText("");
@@ -116,19 +116,27 @@ public final class McpServers {
      * cap, the tools that only read (on research tables whatever their words say), and the tools that run the service's own research agent,
      * which cost more, take minutes and stay off a small model's table.
      */
-    public record Preset(String name, String title, String url, String keySetting, String header, int cap, Set<String> reads, Set<String> agents) { }
+    public record Preset(String name, String title, String url, String keySetting, String header, int cap, Set<String> reads, Set<String> agents) {
+        /** Whether this preset runs as a local stdio program on this computer (such as CodeZaiku) rather than a hosted HTTP server. */
+        public boolean stdio() { return url == null || url.isBlank(); }
+    }
 
     /**
-     * The default monthly call caps of the two presets: the limits of the search places of the same services (exa_monthly_limit, 714, which
+     * The default monthly call caps of the two hosted search presets: the limits of the search places of the same services (exa_monthly_limit, 714, which
      * keeps Exa under $5 a month at $7 per 1,000 searches; tavily_monthly_limit, 1,000, Tavily's free allowance; both read on 2026-11-04).
      */
     static final int EXA_CAP = 714, TAVILY_CAP = 1000;
+
+    /** CodeZaiku's strictly $0 read-only tools; coding, editing, recursive research, and spend-capable analysis tools stay off research tables unless explicitly allowed (LLM analysis runs through library_repo with explicit confirmation). */
+    static final Set<String> CODEZAIKU_READS = Set.of("query_repo_map", "impact_of", "analyze_products", "show_conventions", "job_status");
 
     static final List<Preset> PRESETS = List.of(
             new Preset("exa", "Exa, a search engine for the web with a reader of pages", "https://mcp.exa.ai/mcp", "RESEARCHZOSHO_EXA_KEY", "x-api-key", EXA_CAP,
                     Set.of("web_search_exa", "web_fetch_exa", "web_search_advanced_exa", "agent_run"), Set.of("agent_run")),
             new Preset("tavily", "Tavily, a search engine for the web with a reader and a crawler of pages", "https://mcp.tavily.com/mcp/", "RESEARCHZOSHO_TAVILY_KEY", "Authorization", TAVILY_CAP,
-                    Set.of("tavily_search", "tavily_extract", "tavily_crawl", "tavily_map", "tavily_research"), Set.of("tavily_research")));
+                    Set.of("tavily_search", "tavily_extract", "tavily_crawl", "tavily_map", "tavily_research"), Set.of("tavily_research")),
+            new Preset("codezaiku", "CodeZaiku, deep codebase analysis and architectural maps on this computer", "", "", "", 0,
+                    CODEZAIKU_READS, Set.of()));
 
     public static List<Preset> presets() { return PRESETS; }
 
@@ -145,7 +153,7 @@ public final class McpServers {
         if (p != null) return p;
         if (s.stdio() || s.url.isBlank()) return null;
         String host = host(s.url);
-        for (Preset x : PRESETS) if (host.equalsIgnoreCase(host(x.url()))) return x;
+        for (Preset x : PRESETS) if (!x.stdio() && host.equalsIgnoreCase(host(x.url()))) return x;
         return null;
     }
 
@@ -154,10 +162,14 @@ public final class McpServers {
     /**
      * Servers known by the name they give themselves, with the tools of theirs that only read: everything else of theirs stays off research
      * tables. A ResearchZosho library is one: its tools that shelve, file, tell or send are written as nouns, which no rule of words reads.
+     * CodeZaiku is another: only its strictly $0 read-only tools join research tables; coding, editing, recursive
+     * research, and spend-capable analysis tools stay off unless explicitly allowed.
      */
-    static final Map<String, Set<String>> ONLY_READS = Map.of("researchzosho", Set.of("library_ask", "library_search", "library_reports", "library_get", "library_read", "library_established",
-            "library_subjects", "library_status", "library_changes", "library_map", "library_perspectives", "library_explain", "library_sharpen", "library_help",
-            "library_dossier", "library_holdings", "library_look", "library_candidates", "library_sift", "library_records", "library_board", "library_patents", "library_patent_abstracts", "library_patent_claims"));
+    static final Map<String, Set<String>> ONLY_READS = Map.of(
+            "researchzosho", Set.of("library_ask", "library_search", "library_reports", "library_get", "library_read", "library_established",
+                    "library_subjects", "library_status", "library_changes", "library_map", "library_perspectives", "library_explain", "library_sharpen", "library_help",
+                    "library_dossier", "library_holdings", "library_look", "library_candidates", "library_sift", "library_records", "library_board", "library_patents", "library_patent_abstracts", "library_patent_claims"),
+            "codezaiku", CODEZAIKU_READS);
 
     /** The tools that only read of a server known by its own name, or null for a server not known so. */
     static Set<String> onlyReads(Server s) {
@@ -167,10 +179,10 @@ public final class McpServers {
 
     /** The setting a key of an MCP server lives in, as a secret setting: the keeper's own (RESEARCHZOSHO_MCP_…) or a preset's; null for any other name. */
     static Settings.Setting keySetting(String key) {
-        if (key == null) return null;
+        if (key == null || key.isBlank()) return null;
         if (key.startsWith(KEY_PREFIX) && key.length() > KEY_PREFIX.length())
             return new Settings.Setting(key, Settings.Kind.secret, "A key an MCP server of yours wants, sent in a header to that server and nowhere else (researchzosho mcp list names the server).", "");
-        for (Preset p : PRESETS) if (p.keySetting().equals(key))
+        for (Preset p : PRESETS) if (!p.keySetting().isEmpty() && p.keySetting().equals(key))
             return new Settings.Setting(key, Settings.Kind.secret, "A key for " + p.title() + " (" + host(p.url()) + "): its MCP server answers without one, slower and limited, and uses the key once it is set; the key is sent to that server alone.", "");
         return null;
     }
@@ -181,7 +193,7 @@ public final class McpServers {
         if (n.isEmpty()) return "";
         if (!n.startsWith(Config.PREFIX)) n = Config.PREFIX + n;
         for (Settings.Setting s : Settings.known()) if (s.key().equals(n)) return n;
-        for (Preset p : PRESETS) if (p.keySetting().equals(n)) return n;
+        for (Preset p : PRESETS) if (!p.keySetting().isEmpty() && p.keySetting().equals(n)) return n;
         return n.startsWith(KEY_PREFIX) ? n : KEY_PREFIX + n.substring(Config.PREFIX.length());
     }
 

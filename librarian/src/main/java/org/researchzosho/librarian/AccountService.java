@@ -231,6 +231,7 @@ public final class AccountService {
             if (path.startsWith("/static/") && method.equals("GET")) { Pages.staticFile(x, path.substring("/static/".length())); return; }
             if ((path.equals("/favicon.ico") || path.equals("/favicon.png")) && method.equals("GET")) { byte[] icon = LibrarianDaemon.favicon(); x.getResponseHeaders().set("Content-Type", "image/png"); x.getResponseHeaders().set("Cache-Control", "public, max-age=86400"); x.sendResponseHeaders(200, icon.length); try (OutputStream os = x.getResponseBody()) { os.write(icon); } return; }
             if (path.equals(ServiceAccess.PATH)) { internalAccess(x); return; }
+            if (path.equals(ServiceChat.PATH)) { internalService(x); return; }
             if (path.equals(Uses.START) || path.equals(Uses.END)) { internalUse(x, path.equals(Uses.START)); return; }
             if (path.equals(Uses.STATE)) { internalUseState(x); return; }
             if (path.equals(USAGE_INTERNAL)) { internalUsage(x); return; }
@@ -380,7 +381,10 @@ public final class AccountService {
         AccountStore.Signing signing = store.signing();
         // the statement names the start of the library it is made for: a start that has been replaced does not answer it
         // and the key or the app's connection the caller came with, by its id: a use started under it is written down as made with it (2026-12-09)
-        passOn(x, lib, method, byItself, who, epoch -> Statement.sign(signing.key(), signing.kid(), Statement.Claims.now(issuer, lib.id(), who.account().id(), who.account().name(), level, who.via()).epoch(epoch).by(who.key() == null ? "" : who.key().id())));
+        // the person's own post to the chat, in a browser, in the library they keep with nobody else in it, while they run the service: the one
+        // request whose turn may read the service and prepare a change of it (0.8.12, ServiceChat); checked again when the library asks
+        boolean runs = who.browser() && ServiceChat.chatPost(method, path) && ServiceChat.runs(store, who.account(), lib);
+        passOn(x, lib, method, byItself, who, epoch -> Statement.sign(signing.key(), signing.kid(), Statement.Claims.now(issuer, lib.id(), who.account().id(), who.account().name(), level, who.via()).epoch(epoch).by(who.key() == null ? "" : who.key().id()).runsService(runs)));
     }
 
     /**
@@ -983,6 +987,28 @@ public final class AccountService {
         catch (IOException e) { json(x, 400, error("invalid_args", e.getMessage())); }
     }
 
+    /**
+     * A library asks about the service, or prepares a change of it, for the person who runs it (0.8.12): only from this machine or a node,
+     * only under a statement this service signed for a browser's session, and the rest is ServiceChat's to check. Nothing here carries a
+     * change out: that is the person's own form, {@link ServiceChat#CHANGE}.
+     */
+    private void internalService(HttpExchange x) throws IOException {
+        Door door = door(x);
+        if (door == Door.CLOSED) { notServed(x); return; }
+        JsonNode args = args(x, door);
+        if (args == null) return;
+        String statement = x.getRequestHeaders().getFirst(Statement.HEADER);
+        Statement.Claims c;
+        try { c = Statement.read(statement, this::ownKey, issuer); } catch (IOException e) { refused(x, door, e.getMessage()); return; }
+        String lang = args.path("lang").asText("");
+        if (lang.matches("[a-z]{2}(-[A-Za-z]{2,4})?")) Chrome.here(lang);   // what the person is told, in their language
+        try {
+            if (c.free() || !Statement.SESSION.equals(c.via())) { json(x, 403, error("forbidden", ServiceChat.notHere())); return; }
+            ServiceChat.Answer a = ServiceChat.answer(this, c, args, statementHash(statement));
+            json(x, a.status(), a.body());
+        } finally { Chrome.clear(); }
+    }
+
     // ---- plumbing ----
 
     static ObjectNode error(String code, String message) { ObjectNode e = Statement.M.createObjectNode(); e.putObject("error").put("code", code).put("message", message); return e; }
@@ -1032,11 +1058,11 @@ public final class AccountService {
         } finally { Chrome.clear(); }
     }
 
-    /** A page this service answers itself: never framed (X-Frame-Options, and frame-ancestors in the page's policy, {@link Pages#send}). */
-    static void noFrames(HttpExchange x) {
-        x.getResponseHeaders().set("X-Frame-Options", "DENY");
-        x.setAttribute(Pages.NO_FRAMES, Boolean.TRUE);
-    }
+    /**
+     * What this service answers at a page's address of its own: never framed. Every page says so itself since 0.8.12 ({@link Pages#send},
+     * and frame-ancestors in the one policy); this says it on the service's other answers at those addresses too, a refusal or a way on.
+     */
+    static void noFrames(HttpExchange x) { x.getResponseHeaders().set("X-Frame-Options", "DENY"); }
 
     static void json(HttpExchange x, int status, JsonNode body) throws IOException {
         byte[] b = Statement.M.writeValueAsBytes(body);

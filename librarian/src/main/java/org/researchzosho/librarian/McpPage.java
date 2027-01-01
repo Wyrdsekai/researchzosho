@@ -71,8 +71,15 @@ final class McpPage {
         }
         for (McpServers.Preset p : McpServers.presets()) {
             if (all.stream().anyMatch(s -> p.name().equals(s.preset) || p.name().equals(s.name))) continue;
+            if (p.stdio() && (!p.name().equals("codezaiku") || !CodeZaiku.available())) continue;
+            String title = t(p.title());
+            if (p.stdio()) {
+                b.append("<p>").append(button("mcp-preset", p.name(), "", t("Add {0}", "CodeZaiku"), "btn")).append(" <span class=\"k\">")
+                 .append(t("{0}: runs on this computer when research needs it.", esc(title))).append("</span></p>");
+                continue;
+            }
             b.append("<p>").append(button("mcp-preset", p.name(), "", t("Add {0}", p.name().substring(0, 1).toUpperCase() + p.name().substring(1)), "btn")).append(" <span class=\"k\">")
-             .append(t("{0}: it works without a key, slower and limited, and uses yours once the setting {1} holds one.", esc(t(p.title())), esc(McpSetup.shortName(p.keySetting())))).append("</span></p>");   // one sentence, the server's own words in its place
+             .append(t("{0}: it works without a key, slower and limited, and uses yours once the setting {1} holds one.", esc(title), esc(McpSetup.shortName(p.keySetting())))).append("</span></p>");   // one sentence, the server's own words in its place
         }
         b.append("<h3>").append(t("Add a server")).append("</h3><form method=\"post\" action=\"/keep\" class=\"stack\"><input type=\"hidden\" name=\"op\" value=\"mcp-add\">")
          .append("<label>").append(t("A short name")).append(" <input name=\"name\" placeholder=\"docs\" size=\"16\" required></label>")

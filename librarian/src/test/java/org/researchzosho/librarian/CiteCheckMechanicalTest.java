@@ -3,6 +3,7 @@ package org.researchzosho.librarian;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -25,9 +26,56 @@ class CiteCheckMechanicalTest {
     void overlapAndTheMechanicalVerdict() {
         String source = "The Navigator holds a shared evidence graph and dispatches Searchers for the missing pieces, keeping its own context under 21.5K tokens.";
         assertTrue(CiteCheck.overlapInSource("Argus's navigator holds a shared evidence graph and dispatches searchers for the missing pieces (Argus).", source, 8));
-        assertEquals("supported", CiteCheck.mechanical("Argus keeps its navigator context under 21.5K tokens (Argus).", source));
+        assertEquals("supported", CiteCheck.mechanical("keeping its own context under 21.5K tokens (Argus).", source), "verbatim numeric claim auto-passes");
+        assertEquals("", CiteCheck.mechanical("Argus keeps its navigator context under 21.5K tokens (Argus).", source), "paraphrased numeric claim goes to the judge");
         assertEquals("", CiteCheck.mechanical("Argus keeps its navigator context under 12K tokens (Argus).", source), "a number the source lacks goes to the judge, never a pass");
         assertEquals("", CiteCheck.mechanical("Argus is a very different design from ours (Argus).", source), "no numbers and no eight-word run: the judge reads it");
+    }
+
+    @Test
+    void strictNumericPassRejectsSwappedSubjectInvertedSignAndSubstringNumbers() {
+        String source = "Company B revenue rose by 15% to 340,000 dollars in 2025 after launching Step 1 of the modular pipeline across three offices.";
+        assertEquals("", CiteCheck.mechanical("Company A revenue rose by 15% in 2025 [1].", source), "swapped subject with matching numbers must go to judge");
+        assertEquals("", CiteCheck.mechanical("Company B revenue fell by 15% in 2025 [1].", source), "inverted sign with matching numbers must go to judge");
+        assertFalse(CiteCheck.numbersInSource("About 3,400 boats passed.", source), "3400 must not match inside 340000");
+        assertEquals("supported", CiteCheck.mechanical("Company B revenue rose by 15% to 340,000 dollars in 2025 [1].", source), "exact numeric claim auto-passes");
+        // Single-digit labels like "Step 1" or "GPT-4" are not multi-digit figures, so they still take the 8-word overlap path.
+        assertEquals("supported", CiteCheck.mechanical("launching Step 1 of the modular pipeline across three offices [1].", source), "single-digit label takes word-overlap path");
+    }
+
+    @Test
+    void swappedNumericClaimIsNotOverruledAgainstJudge() {
+        String source = "Company B revenue rose by 15% across all regions in the first quarter.";
+        CiteCheck.Ref ref = new CiteCheck.Ref(1, "https://example.org/earnings", "", "Earnings");
+        Researcher.Drive judge = new Researcher.Drive() {
+            @Override public ObjectNode chat(ArrayNode m, ArrayNode t, int x, String c) { throw new UnsupportedOperationException(); }
+            @Override public String classify(ArrayNode messages, int maxTokens) {
+                if (messages.get(0).path("content").asText().contains("\"quote\"")) return "{\"quote\": \"none\"}";
+                return "{\"verdict\": \"unsupported\"}";
+            }
+            @Override public int contextWindow() { return 16384; }
+        };
+        CiteCheck.Decision d = CiteCheck.decide(
+                "Company A revenue rose by 15% across all regions in the first quarter.",
+                List.of(ref), Map.of(ref, source), judge, () -> true, false);
+        assertEquals(CiteCheck.UNSUPPORTED, d.verdict(), "swapped subject must not be mechanically overruled");
+        assertFalse(d.overruled());
+    }
+
+    @Test
+    void statementsSkipsHowEachPointWasCheckedMetaSection() {
+        String report = "## Answer\n\nSolid-state cells reach 350 Wh/kg in prototypes [1].\n\n"
+                + "## How each point was checked\n\n"
+                + "- Energy density: read in the article description [1]; no instrument teardown was available.\n"
+                + "- Cycle life: read in the review [2], not checked by lab test.\n\n"
+                + "## Conflicts and uncertainty\n\n"
+                + "Pilot costs remain uncertain at $370/kWh [3].\n\n"
+                + "## Sources\n\n[1] https://example.org/a\n";
+        List<String> stmts = CiteCheck.statements(report);
+        assertTrue(stmts.stream().anyMatch(s -> s.contains("350 Wh/kg")), stmts.toString());
+        assertTrue(stmts.stream().anyMatch(s -> s.contains("$370/kWh")), stmts.toString());
+        assertTrue(stmts.stream().noneMatch(s -> s.contains("no instrument teardown")), "checked-by meta bullets must not be cite-checked: " + stmts);
+        assertTrue(stmts.stream().noneMatch(s -> s.contains("not checked by lab test")), "checked-by meta bullets must not be cite-checked: " + stmts);
     }
 }
 

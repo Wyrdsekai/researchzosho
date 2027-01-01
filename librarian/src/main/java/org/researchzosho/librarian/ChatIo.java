@@ -4,6 +4,7 @@ import org.jline.reader.EndOfFileException;
 import org.jline.reader.LineReader;
 import org.jline.reader.LineReaderBuilder;
 import org.jline.reader.UserInterruptException;
+import org.jline.reader.impl.history.DefaultHistory;
 import org.jline.terminal.Terminal;
 import org.jline.terminal.TerminalBuilder;
 
@@ -12,6 +13,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Instant;
 
 import java.nio.file.Files;
 /**
@@ -79,6 +81,11 @@ public interface ChatIo extends AutoCloseable {
             this.terminal = terminal;
             try { Files.createDirectories(history.getParent()); } catch (IOException ignored) { }
             this.reader = LineReaderBuilder.builder().terminal(terminal)
+                    .history(new DefaultHistory() {
+                        @Override public void add(Instant time, String line) {
+                            super.add(time, line == null ? null : ChatCommands.redact(ModelsTurn.redact(line)));
+                        }
+                    })
                     .variable(LineReader.HISTORY_FILE, history)
                     .variable(LineReader.HISTORY_SIZE, 2000)
                     .option(LineReader.Option.HISTORY_IGNORE_DUPS, true)

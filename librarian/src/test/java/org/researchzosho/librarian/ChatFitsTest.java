@@ -87,13 +87,14 @@ class ChatFitsTest {
         new Librarian(store, server(1_000_000, probe), Librarian.person(), s).say("And before that?");
         String words = "When did the ferry stop running?";
         Sent p = probe.get(0);
-        // room for the tools, the instructions, these words and the reply, and little more: a third of it is more than the history may take
+        // room for the tools, the instructions, these words and the reply, and little more: tool-aware preflight compaction
+        // cuts the history beside the tools BEFORE the first request, so the turn succeeds on the first try with no overflow retry
         int window = p.tools() + p.instructions() + Researcher.estTokens(words) + Librarian.REPLY_TOKENS + 512 + 300;
         List<Sent> sent = new ArrayList<>();
         String reply = new Librarian(store, server(window, sent), Librarian.person(), s).say(words);
-        assertEquals("The ferry ran from 1911 to 1968.", reply, "answered on the second try: " + sent + " in " + window);
-        assertEquals(2, sent.size());
-        assertTrue(sent.get(1).all() <= window - Librarian.REPLY_TOKENS, "the second try left the reply its room: " + sent + " in " + window);
+        assertEquals("The ferry ran from 1911 to 1968.", reply, "answered on the first try with tool-aware compaction: " + sent + " in " + window);
+        assertEquals(1, sent.size());
+        assertTrue(sent.get(0).all() <= window - Librarian.REPLY_TOKENS, "the first try left the reply its room: " + sent + " in " + window);
         } finally { ChatTable.forced = null; }
     }
 }

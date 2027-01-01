@@ -9,6 +9,7 @@ api.anthropic.com
 api.ashbyhq.com
 api.census.gov
 api.company-information.service.gov.uk
+api.core.ac.uk
 api.crossref.org
 api.dailymotion.com
 api.data.gov
@@ -47,6 +48,7 @@ api.stackexchange.com
 api.tavily.com
 api.tokenfactory.nebius.com
 api.trove.nla.gov.au
+api.unpaywall.org
 api.us.socrata.com
 api.wikitree.com
 apidadosabertos.saude.gov.br
@@ -113,6 +115,7 @@ efts.sec.gov
 en.geneanet.org
 en.wikipedia.org
 engelschall.com
+europepmc.org
 eutils.ncbi.nlm.nih.gov
 export.arxiv.org
 files.mobilitydatabase.org
@@ -294,6 +297,7 @@ www.courts.go.jp
 www.curiouspastimes.co.uk
 www.curling.ca
 www.data.gouv.fr
+www.ebi.ac.uk
 www.ecfr.gov
 www.enshin.com
 www.erminestreetguard.co.uk

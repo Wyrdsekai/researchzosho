@@ -1730,6 +1730,12 @@ public final class Jobs {
                 String result;
                 boolean error = false;
                 // the models it uses held loaded however long its gaps between calls, let go when it ends (round C2)
+                if (ModelInstall.JOB_KIND.equals(j.path("kind").asText("")) || CodeZaiku.JOB_KIND.equals(j.path("kind").asText(""))) {
+                    try { result = runner.run(j, drive); }
+                    catch (Hold h) { hold(id, h); continue; }
+                    catch (Failure f) { result = f.getMessage(); error = true; }
+                    catch (Throwable t) { result = "job error: " + t; error = true; }
+                } else {
                 try (ModelsAwake.Hold awake = ModelsAwake.hold(j.path("kind").asText(""), entry != null ? entry.drive() : drive, entry != null ? entry.model() : null)) { result = runner.run(j, drive); }
                 catch (Hold h) { hold(id, h); continue; }   // the run waits for the person's yes; the finally takes it off the running set
                 catch (Failure f) { result = f.getMessage(); error = true; }   // the runner's own statement, in plain words
@@ -1738,6 +1744,7 @@ public final class Jobs {
                     // a model that was away, met outside the wait the calls make (a runner's own check of its model): parked as a long wait is, when the kind resumes
                     String away = ModelWait.away(t);
                     if (away != null && PARKS.contains(j.path("kind").asText()) && !personStopped(id)) park(id, System.currentTimeMillis(), drive, away);
+                }
                 }
                 // the bookkeeping must never depend on the file still being where it was: another
                 // process may have moved it (a client migrating the layout under a running daemon,

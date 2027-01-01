@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.8.12
+
+What's new: manage models and analyze local codebases from chat, rescue open-access copies of paywalled papers, follow live feeds and scholarly metadata filters, stronger research reliability, and account-service operator controls.
+
+### New
+
+- **Manage models from chat.** On a personal library, you can switch hosted models or servers, look up available models, and download and install local models directly in chat.
+- **Deep codebase analysis with CodeZaiku.** When CodeZaiku is installed on your machine, ResearchZosho can ask it to inspect a codebase, explore HTML reports, audit UIs, or hand off specifications. Every paid analysis shows the spending cap (default $5) and asks for your confirmation first.
+- **Open-access paywall rescue.** When a journal blocks a fetch or returns only a subscription preview, ResearchZosho looks up a legal open-access copy through OpenAlex, Unpaywall, Europe PMC, and optional CORE, and notes which manuscript version was read.
+- **Living serial channels.** Saved searches can follow RSS and Atom feeds (`rss`), arXiv categories (`arxiv`), GitHub releases (`github`), and Hacker News topics (`hn`) directly without API keys.
+- **Scholarly metadata filters.** Captured pages record DOI, venue, and retraction status, and you can filter searches by them across the web app, terminal, API, and AI assistants.
+- **Stronger citation checks and deeper runs.** Claims with numbers no longer auto-pass without matching the full claim, PDF tables are preserved more cleanly, workers guard against stalled loops and re-read cached page slices without re-fetching, and long runs compact context cleanly.
+- **Optional model fallback chains.** Configure backup models to try if your main model server is unavailable (off by default).
+- **Leaner tool discovery for AI assistants.** Overflow tools can be loaded on demand so assistants keep their main tool list focused.
+- **Operator controls for account services.** Whoever runs an account service can manage it from chat (confirming each change on the service's own page), decide what files and content accounts may bring in, and link to the service's terms and privacy policy.
+
+### Bug fixes
+
+- The revision pass after checks no longer dropped proposed fixes when a model omitted the sentence number.
+- Process bullets under "How each point was checked" were no longer flagged as unsupported source claims.
+- URLs quoted in cite-check notes no longer produced duplicate entries with trailing colons in "Sources cited".
+- Keys and connected apps belonging to a released library were no longer shown as active.
+- Files uploaded from a browser no longer carried folder paths in their entry names, and library pages can no longer be framed inside another site.
+- Date-sensitive tests no longer failed when the calendar year rolled over.
+
 ## 0.8.11
 
 What's new: ResearchZosho now updates itself, and the nightly review of your findings works again.

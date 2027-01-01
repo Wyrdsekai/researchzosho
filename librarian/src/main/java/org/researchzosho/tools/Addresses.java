@@ -117,6 +117,61 @@ public final class Addresses {
         return (h.matches("\\d{1,3}(\\.\\d{1,3}){3}") || h.indexOf(':') >= 0) && numeric(h) != null;
     }
 
+    /**
+     * What a WHATWG browser or {@code getaddrinfo} reads as an IPv4/IPv6 literal, without DNS: covers
+     * {@link #numeric(String)} plus 1-to-4-part IPv4 shorthand, octal ({@code 0177.0.0.1}), and hexadecimal
+     * ({@code 0x7f.0.0.1}, {@code 0x7f000001}) spellings. Returns null for ordinary hostnames.
+     */
+    public static InetAddress browserNumeric(String host) {
+        if (host == null) return null;
+        String h = host.strip();
+        if (h.isEmpty()) return null;
+        if (h.endsWith(".")) h = h.substring(0, h.length() - 1);
+        if (h.isEmpty()) return null;
+        if (h.indexOf(':') >= 0) return numeric(h);
+        String[] parts = h.split("\\.", -1);
+        if (parts.length < 1 || parts.length > 4) return null;
+        long[] vals = new long[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            Long v = parseIpv4Part(parts[i]);
+            if (v == null) return null;
+            vals[i] = v;
+        }
+        int last = vals.length - 1;
+        long maxLast = 1L << (8 * (4 - last));
+        if (vals[last] >= maxLast) return null;
+        for (int i = 0; i < last; i++) if (vals[i] > 255) return null;
+        long ipv4 = vals[last];
+        for (int i = 0; i < last; i++) ipv4 |= vals[i] << (8 * (3 - i));
+        try {
+            return InetAddress.getByAddress(new byte[]{
+                    (byte) (ipv4 >>> 24), (byte) (ipv4 >>> 16), (byte) (ipv4 >>> 8), (byte) ipv4});
+        } catch (UnknownHostException e) {
+            return null;
+        }
+    }
+
+    private static Long parseIpv4Part(String p) {
+        if (p == null || p.isEmpty()) return null;
+        try {
+            if (p.startsWith("0x") || p.startsWith("0X")) {
+                if (p.length() == 2 || p.length() > 10) return null;
+                for (int i = 2; i < p.length(); i++) if (Character.digit(p.charAt(i), 16) < 0) return null;
+                return Long.parseLong(p.substring(2), 16);
+            }
+            if (p.length() > 1 && p.charAt(0) == '0') {
+                if (p.length() > 12) return null;
+                for (int i = 1; i < p.length(); i++) if (p.charAt(i) < '0' || p.charAt(i) > '7') return null;
+                return Long.parseLong(p, 8);
+            }
+            if (p.length() > 10) return null;
+            for (int i = 0; i < p.length(); i++) if (p.charAt(i) < '0' || p.charAt(i) > '9') return null;
+            return Long.parseLong(p, 10);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     /** The setting a library in a container is given: its web goes through its node's gate, which checks every address itself. */
     public static final String THROUGH_GATE = "RESEARCHZOSHO_WEB_GATE";
 }
